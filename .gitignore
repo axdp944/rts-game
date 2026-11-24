@@ -1,0 +1,12 @@
+# Unreal-generated files and local build output
+/Binaries/
+/Builds/
+/DerivedDataCache/
+/Intermediate/
+/Saved/
+/.vs/
+/ModernCombatRTS.sln
+/Build/*/FileOpenOrder/*.log
+
+# Python asset tooling
+__pycache__/

@@ -1,0 +1,64 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+class USceneComponent;
+
+enum class ERiverfrontTeam : uint8 { Alpha, Bravo };
+enum class ERiverfrontSquadRole : uint8 { SquadLeader, TeamLeader, Rifleman, AutomaticRifleman, Grenadier };
+enum class ERiverfrontSquadWeapon : uint8 { M4A1, M249SAW, M16A1WithM203 };
+enum class ERiverfrontIdlePose : uint8 { Scan, Wander, Pack, Kneel, Rest };
+
+struct FRiverfrontSoldierSpec
+{
+    ERiverfrontTeam Team;
+    ERiverfrontSquadRole Role;
+    ERiverfrontSquadWeapon Weapon;
+    ERiverfrontIdlePose IdlePose;
+    double X;
+    double Y;
+};
+
+inline constexpr FRiverfrontSoldierSpec RiverfrontSquadRoster[] = {
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::SquadLeader, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan, 1.25, 0.0},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::TeamLeader, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan, 0.25, -1.42},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Wander, -0.85, -2.45},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, -1.88, -1.35},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::AutomaticRifleman, ERiverfrontSquadWeapon::M249SAW, ERiverfrontIdlePose::Pack, -3.00, -2.50},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Grenadier, ERiverfrontSquadWeapon::M16A1WithM203, ERiverfrontIdlePose::Rest, -4.08, -1.38},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::TeamLeader, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan, 0.45, 1.44},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Wander, -0.74, 2.62},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, -1.91, 1.35},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::AutomaticRifleman, ERiverfrontSquadWeapon::M249SAW, ERiverfrontIdlePose::Rest, -4.00, 2.68},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Grenadier, ERiverfrontSquadWeapon::M16A1WithM203, ERiverfrontIdlePose::Pack, -2.77, 2.40},
+};
+
+inline constexpr int32 RiverfrontSquadSize = UE_ARRAY_COUNT(RiverfrontSquadRoster);
+inline constexpr int32 RiverfrontAlphaLeader = 1;
+inline constexpr int32 RiverfrontBravoLeader = 6;
+
+// The actor owns these components through AddInstanceComponent.
+struct FRiverfrontSoldierVisual
+{
+    USceneComponent* Root = nullptr;
+    USceneComponent* Hips = nullptr;
+    USceneComponent* Torso = nullptr;
+    USceneComponent* Head = nullptr;
+    USceneComponent* Pack = nullptr;
+    USceneComponent* Weapon = nullptr;
+    USceneComponent* Arms[2] = {};
+    USceneComponent* Forearms[2] = {};
+    USceneComponent* Thighs[2] = {};
+    USceneComponent* Shins[2] = {};
+    FVector MuzzleOffset = FVector::ZeroVector;
+    FVector SupportGrip = FVector::ZeroVector;
+    FVector2D Placement = FVector2D::ZeroVector;
+    double LastShotAt = -10.0;
+    double LastGrenadeAt = -10.0;
+    double GrenadeReadyAt = -1.0;
+    double Phase = 0.0;
+    double IdleBlend = 0.0;
+    double ProneBlend = 0.0;
+    double CoverBlend = 0.0;
+    double ConcealmentBlend = 0.0;
+};

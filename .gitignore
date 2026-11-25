@@ -10,3 +10,6 @@
 
 # Python asset tooling
 __pycache__/
+
+# Local Riverfront reference media
+/ReferenceArchive/

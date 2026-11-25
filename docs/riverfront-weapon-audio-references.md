@@ -25,3 +25,5 @@ Review **3:57–4:37** of the Military Footage Archive video for the contrast be
 The game uses edited shot recordings from the original footage, *Live Fire Training* by Ruediger Hess, U.S. Army. DVIDS identifies the footage as public domain. The three `SW_AutomaticRoll` clips in [RiverfrontAudio](../Tools/RiverfrontAudio) are brief bursts with matching muzzle flashes. Alpha and Bravo gunners alternate within each squad. The squad dialogue currently uses authored lines with synthesized voices. [DVIDS recording](https://www.dvidshub.net/video/742133/live-fire-training)
 
 The appearance of U.S. Department of War (DoW) visual information does not imply or constitute DoW endorsement. [DVIDS usage notice](https://www.dvidshub.net/about/copyright)
+
+[Riverfront model reference archive](riverfront-model-references.md)

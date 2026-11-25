@@ -34,6 +34,22 @@ inline constexpr FRiverfrontSoldierSpec RiverfrontSquadRoster[] = {
     {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Grenadier, ERiverfrontSquadWeapon::M16A1WithM203, ERiverfrontIdlePose::Pack, -2.77, 2.40},
 };
 
+struct FRiverfrontCarbineArt
+{
+    const TCHAR* Mesh;
+    const TCHAR* Label;
+    bool bForegrip;
+};
+
+inline constexpr FRiverfrontCarbineArt RiverfrontCarbines[] = {
+    {TEXT("USM4_ACOG"), TEXT("M4A1 / ACOG"), true},
+    {TEXT("USM4_Holo"), TEXT("M4A1 / EXPS-style"), true},
+    {TEXT("USM4_RedDot"), TEXT("M4A1 / Aimpoint-style"), false},
+    {TEXT("USM4_Iron"), TEXT("M4A1 / Iron sights"), false},
+};
+
+inline constexpr int32 RiverfrontIronCarbine = UE_ARRAY_COUNT(RiverfrontCarbines) - 1;
+
 inline constexpr int32 RiverfrontSquadSize = UE_ARRAY_COUNT(RiverfrontSquadRoster);
 inline constexpr int32 RiverfrontAlphaLeader = 1;
 inline constexpr int32 RiverfrontBravoLeader = 6;
@@ -68,6 +84,14 @@ struct FRiverfrontSoldierVisual
     double GrenadeReadyAt = -1.0;
     double Phase = 0.0;
     double IdleBlend = 0.0;
+    double RestBlend = 0.0;
+    double FootTravel = 0.0;
+    double WanderGait = 0.0;
+    FRandomStream WanderRandom;
+    FVector2D WanderDestination = FVector2D::ZeroVector;
+    double WanderNextDecision = 0.0;
+    double WanderSpeed = 0.0;
+    bool bWanderWalking = false;
     double ProneBlend = 0.0;
     double CoverBlend = 0.0;
     double ConcealmentBlend = 0.0;

@@ -66,7 +66,7 @@ private:
     void BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Index);
     void BuildUSInfantryVisual(FRiverfrontSoldierVisual& Soldier, int32 Index);
     void AnimateSquad(double Now, float DeltaSeconds, bool bMoving);
-    void PoseSoldierArm(FRiverfrontSoldierVisual& Soldier, int32 Limb, const FRotator& RestPose, double GripBlend);
+    void PoseSoldierArm(FRiverfrontSoldierVisual& Soldier, int32 Limb, const FRotator& RestPose, double GripBlend, double Prone);
     void BuildArmoredVehicle();
     void BuildHumvee();
     void AnimateVehicle(double Now, float DeltaSeconds);

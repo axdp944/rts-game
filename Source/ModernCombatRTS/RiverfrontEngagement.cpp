@@ -279,8 +279,9 @@ void ARiverfrontController::RunSquadCapture()
 
 void ARiverfrontController::RunInfantryArtCapture()
 {
-    const int32 Reviews[] = {0, 4, 10};
-    const TCHAR* Filenames[] = {TEXT("infantry-m4a1"), TEXT("infantry-m249"), TEXT("infantry-grenadier")};
+    const int32 Reviews[] = {0, 1, 2, 3, 4, 10};
+    const TCHAR* Filenames[] = {TEXT("infantry-m4a1"), TEXT("infantry-m4a1-holo"), TEXT("infantry-m4a1-reddot"),
+        TEXT("infantry-m4a1-iron"), TEXT("infantry-m249"), TEXT("infantry-grenadier")};
     if (CaptureStage >= UE_ARRAY_COUNT(Reviews))
     {
         return;

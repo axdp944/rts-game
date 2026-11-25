@@ -11,6 +11,7 @@
 #include "GameFramework/WorldSettings.h"
 #include "HAL/FileManager.h"
 #include "InputCoreTypes.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
@@ -26,6 +27,11 @@ const FLinearColor Muted(0.59f, 0.71f, 0.72f, 1.0f);
 const FLinearColor Cyan(0.18f, 0.90f, 0.84f, 1.0f);
 const FLinearColor Slate(0.025f, 0.042f, 0.045f, 0.88f);
 const FLinearColor Warm(0.98f, 0.76f, 0.41f, 1.0f);
+
+FBox2D ExitButtonBounds(double ViewWidth)
+{
+    return FBox2D(FVector2D(ViewWidth - 105.0, 77.0), FVector2D(ViewWidth - 17.0, 107.0));
+}
 
 FString FormatTime(double Seconds)
 {
@@ -233,8 +239,24 @@ int32 ARiverfrontController::SoldierAtCursor(const ARiverfrontUnit& Unit) const
     return Closest;
 }
 
+bool ARiverfrontController::IsExitButtonHovered() const
+{
+    FVector2D Mouse;
+    int32 Width = 0;
+    int32 Height = 0;
+    GetViewportSize(Width, Height);
+    return Width > 105 && Height > 107
+        && GetMousePosition(Mouse.X, Mouse.Y) && ExitButtonBounds(Width).IsInsideOrOn(Mouse);
+}
+
 void ARiverfrontController::SelectUnit()
 {
+    if (IsExitButtonHovered())
+    {
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EXIT_BUTTON screen=%s"), bOperational ? TEXT("supply") : TEXT("tactical"));
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        return;
+    }
     if (bOperational)
     {
         return;
@@ -249,7 +271,7 @@ void ARiverfrontController::SelectUnit()
 
 void ARiverfrontController::OrderAtCursor()
 {
-    if (bOperational || bEncounterEnded || !Selected)
+    if (bOperational || bEncounterEnded || !Selected || IsExitButtonHovered())
     {
         return;
     }
@@ -305,14 +327,18 @@ void ARiverfrontController::UpdateCamera(float DeltaSeconds, bool bSnap)
     {
         Angle = CaptureTime >= 1.90 ? FRotator(-13.0, -143.0, 0) : FRotator(-27.0, 151.0, 0);
     }
-    const double Distance = (bLowAngle ? 198.0 : 229.0) * Zoom;
+    else
+    {
+        Angle.Yaw = FRotator::NormalizeAxis(Angle.Yaw + CameraYawOffset);
+    }
+    const double Distance = (bLowAngle ? 198.0 : 229.0) * Zoom * Metre;
     const double LowCameraHeight = bTurretDetail ? 2.58 : 0.88 + 4.5 * Zoom;
     const double Height = bLowAngle ? Environment->SurfaceZ(Focus) + LowCameraHeight : 2.5;
     const FVector Target = FVector(Focus.X, Focus.Y, Height) * Metre;
-    const FVector NewPosition = Target - Angle.Vector() * Distance * Metre;
-    const FVector Position = bSnap ? NewPosition : FMath::VInterpTo(TacticalCamera->GetActorLocation(), NewPosition, DeltaSeconds, 3.8f);
+    CameraTarget = bSnap ? Target : FMath::VInterpTo(CameraTarget, Target, DeltaSeconds, 3.8f);
+    CameraDistance = bSnap ? Distance : FMath::FInterpTo(CameraDistance, Distance, DeltaSeconds, 3.8f);
     const FRotator Rotation = bSnap ? Angle : FMath::RInterpTo(TacticalCamera->GetActorRotation(), Angle, DeltaSeconds, 4.7f);
-    TacticalCamera->SetActorLocationAndRotation(Position, Rotation);
+    TacticalCamera->SetActorLocationAndRotation(CameraTarget - Rotation.Vector() * CameraDistance, Rotation);
 }
 
 void ARiverfrontController::PlayerTick(float DeltaSeconds)
@@ -328,6 +354,10 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
     }
     if (!bOperational)
     {
+        // Positive camera yaw turns the world counterclockwise on screen.
+        const int32 Orbit = int32(IsInputKeyDown(EKeys::Q)) - int32(IsInputKeyDown(EKeys::E));
+        constexpr double OrbitDegreesPerSecond = 75.0;
+        CameraYawOffset = FRotator::NormalizeAxis(CameraYawOffset + Orbit * OrbitDegreesPerSecond * DeltaSeconds);
         const double Longitudinal = int32(IsInputKeyDown(EKeys::W) || IsInputKeyDown(EKeys::Up))
             - int32(IsInputKeyDown(EKeys::S) || IsInputKeyDown(EKeys::Down));
         const double Lateral = int32(IsInputKeyDown(EKeys::D) || IsInputKeyDown(EKeys::Right))
@@ -370,7 +400,7 @@ void ARiverfrontController::RunCapture(float DeltaSeconds)
     if (bCaptureSquad)
     {
         RunSquadCapture();
-        if (bCaptureFrames && ((CaptureTime >= 3.7 && CaptureTime < 4.6) || (CaptureTime >= 6.35 && CaptureTime < 8.75)) &&
+        if (bCaptureFrames && ((CaptureTime >= 0.80 && CaptureTime < 3.15) || (CaptureTime >= 3.7 && CaptureTime < 4.6) || (CaptureTime >= 6.35 && CaptureTime < 8.75)) &&
             CaptureTime >= NextFrameCapture && !FScreenshotRequest::IsScreenshotRequested())
         {
             Capture(FString::Printf(TEXT("squad-frame-%03d"), FrameIndex++));
@@ -462,8 +492,17 @@ void ARiverfrontHUD::DrawHUD()
     {
         DrawTactical(*Controller);
     }
-}
 
+    if (Canvas->ClipX > 105 && Canvas->ClipY > 107)
+    {
+        const FBox2D Button = ExitButtonBounds(Canvas->ClipX);
+        const bool bHovered = Controller->IsExitButtonHovered();
+        DrawRect(bHovered ? FLinearColor(0.075f, 0.13f, 0.14f, 0.99f) : Slate,
+            Button.Min.X, Button.Min.Y, Button.GetSize().X, Button.GetSize().Y);
+        DrawRect(bHovered ? Cyan : Muted, Button.Min.X, Button.Min.Y, 2.0f, Button.GetSize().Y);
+        Text(TEXT("Exit"), {Button.GetCenter().X, Button.Min.Y + 7.0}, Pale, 1.10f, true);
+    }
+}
 
 void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
 {
@@ -570,7 +609,7 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
     }
     Text(EncounterStatus, {StatusX + 12, 48}, Pale, 0.96f);
 
-    const FString Controls = TEXT("WASD Pan    1 / 2 Camera    F Focus    RMB Move / attack    X Stop    R Restart    Tab Supply");
+    const FString Controls = TEXT("WASD Pan    Q / E Rotate    1 / 2 Camera    F Focus    RMB Move / attack    X Stop    R Restart    Tab Supply");
     if (Canvas->ClipX > 880)
     {
         float Width = 0.0f;

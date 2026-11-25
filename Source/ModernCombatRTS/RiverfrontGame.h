@@ -63,6 +63,7 @@ public:
     bool IsOperationalMapOpen() const { return bOperational; }
     bool IsLowAngle() const { return bLowAngle; }
     bool IsInspectingSquad() const { return bLowAngle && Zoom <= 0.24; }
+    bool IsExitButtonHovered() const;
     int32 SoldierAtCursor(const ARiverfrontUnit& Unit) const;
 
 protected:
@@ -152,6 +153,9 @@ private:
     bool bVoiceReply = false;
     FVector2D Focus = FVector2D(-4.0, -15.0);
     double Zoom = 1.0;
+    double CameraYawOffset = 0.0;
+    FVector CameraTarget = FVector::ZeroVector;
+    double CameraDistance = 0.0;
     double CaptureTime = 0.0;
     double NextFrameCapture = 0.0;
     int32 FrameIndex = 0;

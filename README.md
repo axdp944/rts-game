@@ -41,6 +41,7 @@ Run `Builds/RiverfrontUSInfantryWin64/Windows/ModernCombatRTS.exe` to open the p
 | Input | Action |
 | --- | --- |
 | W, A, S, D or arrow keys | Pan |
+| Hold Q / E | Rotate the tactical view counterclockwise / clockwise |
 | Mouse wheel | Zoom |
 | 1 / 2 | Elevated tactical view / lower riverfront view |
 | F | Center the lower camera on the selected unit and zoom in |
@@ -51,6 +52,7 @@ Run `Builds/RiverfrontUSInfantryWin64/Windows/ModernCombatRTS.exe` to open the p
 | X | Stop the selected unit’s current order |
 | R | Restart the encounter |
 | Tab | Inspect the division shipment or return to the tactical view |
+| Exit button | Close the game from either view |
 
 The Allied force has six blue units and OPFOR has three red units. Attack orders move the Allied unit into range and clear sight before firing. OPFOR returns fire at opposing units in range after the first Allied volley. Warehouses, containers, and storage tanks block shots. Health bars and tracers show the exchange, and the encounter ends when either side runs out of active units.
 

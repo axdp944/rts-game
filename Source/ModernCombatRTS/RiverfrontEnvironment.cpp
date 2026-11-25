@@ -127,6 +127,13 @@ void ARiverfrontEnvironment::Build()
         checkf(Mesh, TEXT("Missing Riverfront infantry mesh %s"), Name);
         InfantryMeshes.Add(FName(Name), Mesh);
     }
+    for (const FRiverfrontCarbineArt& Art : RiverfrontCarbines)
+    {
+        const FString Path = FString::Printf(TEXT("/Game/Riverfront/Infantry/Carbines/SM_%s.SM_%s"), Art.Mesh, Art.Mesh);
+        UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *Path);
+        checkf(Mesh, TEXT("Missing Riverfront carbine mesh %s"), Art.Mesh);
+        InfantryMeshes.Add(FName(Art.Mesh), Mesh);
+    }
     Surfaces.Add("InfantryPaint", LoadObject<UMaterialInterface>(nullptr,
         TEXT("/Game/Riverfront/Materials/M_InfantryPaint.M_InfantryPaint")));
     Surfaces.Add("InfantryOpfor", LoadObject<UMaterialInterface>(nullptr,

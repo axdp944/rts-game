@@ -397,7 +397,7 @@ FVector ARiverfrontUnit::FireVisual(int32 SoldierIndex, const ARiverfrontUnit& T
         TurretAimYaw = Aim.Yaw;
         Turret->SetWorldRotation(Aim);
         BarrelSlide->SetRelativeLocation(FVector::ZeroVector);
-        return BarrelSlide->GetComponentTransform().TransformPosition(FVector(IsHumvee() ? 62 : 168, 0, 0));
+        return BarrelSlide->GetComponentTransform().TransformPosition(FVector(IsHumvee() ? 90.8 : 168, 0, 0));
     }
     FRiverfrontSoldierVisual& Soldier = Soldiers[SoldierIndex];
     Soldier.LastShotAt = Now;

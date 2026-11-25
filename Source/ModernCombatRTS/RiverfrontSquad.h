@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 
 class USceneComponent;
+class UPoseableMeshComponent;
 
 enum class ERiverfrontTeam : uint8 { Alpha, Bravo };
 enum class ERiverfrontSquadRole : uint8 { SquadLeader, TeamLeader, Rifleman, AutomaticRifleman, Grenadier };
@@ -50,6 +51,15 @@ struct FRiverfrontSoldierVisual
     USceneComponent* Forearms[2] = {};
     USceneComponent* Thighs[2] = {};
     USceneComponent* Shins[2] = {};
+    UPoseableMeshComponent* USBody = nullptr;
+    struct FBodyJoint
+    {
+        USceneComponent* Pivot;
+        int32 BoneIndex;
+        FQuat BindRotation;
+    };
+    TArray<FBodyJoint, TInlineAllocator<11>> BodyJoints;
+    FTransform BodyRigRoot = FTransform::Identity;
     FVector MuzzleOffset = FVector::ZeroVector;
     FVector SupportGrip = FVector::ZeroVector;
     FVector2D Placement = FVector2D::ZeroVector;

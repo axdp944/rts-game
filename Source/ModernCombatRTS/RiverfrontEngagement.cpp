@@ -310,7 +310,7 @@ void ARiverfrontController::RunHumveeCapture()
         }
         Selected = *Humvee;
         FocusSelected();
-        Zoom = 0.038;
+        Zoom = 0.048;
         UpdateCamera(0.0f, true);
         CaptureStage = 1;
     }
@@ -319,24 +319,46 @@ void ARiverfrontController::RunHumveeCapture()
         Capture(TEXT("humvee-closeup"));
         CaptureStage = 2;
     }
-    else if (CaptureStage == 2 && CaptureTime >= 2.35)
+    else if (CaptureStage == 2 && CaptureTime >= 1.90)
     {
-        IssueMove({-5.0, -13.0});
+        UpdateCamera(0.0f, true);
         CaptureStage = 3;
     }
-    else if (CaptureStage == 3 && !Selected->IsMoving())
+    else if (CaptureStage == 3 && CaptureTime >= 3.65)
+    {
+        Capture(TEXT("humvee-front-quarter"));
+        CaptureStage = 4;
+    }
+    else if (CaptureStage == 4 && CaptureTime >= 4.20)
+    {
+        Zoom = 0.016;
+        CaptureStage = 5;
+        UpdateCamera(0.0f, true);
+    }
+    else if (CaptureStage == 5 && CaptureTime >= 5.70)
+    {
+        Capture(TEXT("humvee-turret-detail"));
+        CaptureStage = 6;
+    }
+    else if (CaptureStage == 6 && CaptureTime >= 6.10)
+    {
+        Zoom = 0.048;
+        CaptureStage = 7;
+        IssueMove({-5.0, -13.0});
+    }
+    else if (CaptureStage == 7 && !Selected->IsMoving())
     {
         ARiverfrontUnit& Target = *Units[6];
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_HUMVEE_READY x=%.2f y=%.2f target_hp=%d"),
             Selected->GetGroundPosition().X, Selected->GetGroundPosition().Y, Target.GetCombat().Health);
         IssueAttack(Target);
         Focus = (Selected->GetGroundPosition() + Target.GetGroundPosition()) * 0.5;
-        Zoom = 0.24;
+        Zoom = 0.28;
         HighAngle();
-        CaptureStage = 4;
+        CaptureStage = 8;
         UpdateCamera(0.0f, true);
     }
-    else if (CaptureStage == 4)
+    else if (CaptureStage == 8)
     {
         const double Now = GetWorld()->GetTimeSeconds();
         if (PendingGrenades.ContainsByPredicate([this, Now](const FRiverfrontPendingGrenade& Grenade)
@@ -345,7 +367,7 @@ void ARiverfrontController::RunHumveeCapture()
         }))
         {
             Capture(TEXT("humvee-engagement"));
-            CaptureStage = 5;
+            CaptureStage = 9;
         }
     }
 }

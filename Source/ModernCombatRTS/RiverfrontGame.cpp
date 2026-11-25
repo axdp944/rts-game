@@ -292,16 +292,22 @@ void ARiverfrontController::IssueMove(FVector2D Destination)
 void ARiverfrontController::UpdateCamera(float DeltaSeconds, bool bSnap)
 {
     FRotator Angle = bLowAngle ? FRotator(-14.0, -59.0, 0) : FRotator(-57.0, -70.0, 0);
+    const bool bTurretDetail = bCaptureHumvee && (CaptureStage == 5 || CaptureStage == 6);
     if (bCaptureInfantryArt)
     {
         Angle = FRotator(-14.0, -127.0, 0);
     }
-    else if (bCaptureHumvee && CaptureStage < 4)
+    else if (bTurretDetail)
     {
-        Angle = FRotator(-23.0, -127.0, 0);
+        Angle = FRotator(-17.0, 119.0, 0);
+    }
+    else if (bCaptureHumvee && CaptureStage < 5)
+    {
+        Angle = CaptureTime >= 1.90 ? FRotator(-13.0, -143.0, 0) : FRotator(-27.0, 151.0, 0);
     }
     const double Distance = (bLowAngle ? 198.0 : 229.0) * Zoom;
-    const double Height = bLowAngle ? Environment->SurfaceZ(Focus) + 0.88 + 4.5 * Zoom : 2.5;
+    const double LowCameraHeight = bTurretDetail ? 2.58 : 0.88 + 4.5 * Zoom;
+    const double Height = bLowAngle ? Environment->SurfaceZ(Focus) + LowCameraHeight : 2.5;
     const FVector Target = FVector(Focus.X, Focus.Y, Height) * Metre;
     const FVector NewPosition = Target - Angle.Vector() * Distance * Metre;
     const FVector Position = bSnap ? NewPosition : FMath::VInterpTo(TacticalCamera->GetActorLocation(), NewPosition, DeltaSeconds, 3.8f);
@@ -503,7 +509,10 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
     const float PanelOffset = bInspecting ? 36.0f : (bSquadSelected ? 18.0f : 0.0f);
     DrawRect(Slate, 17, Height - 91 - PanelOffset, 284, 73 + PanelOffset);
     DrawRect(Cyan, 17, Height - 91 - PanelOffset, 2, 73 + PanelOffset);
-    Text(SelectedUnit ? SelectedUnit->GetCallsign() : TEXT("No Allied unit selected"), {29, Height - 83 - PanelOffset}, Pale, 1.36f);
+    const FString SelectionLabel = bSquadSelected && SelectedUnit->GetSide() == ERiverfrontSide::Allied
+        ? SelectedUnit->GetCallsign() + TEXT("  /  US INFANTRY")
+        : (SelectedUnit ? SelectedUnit->GetCallsign() : TEXT("No Allied unit selected"));
+    Text(SelectionLabel, {29, Height - 83 - PanelOffset}, Pale, 1.36f);
 
     if (SelectedUnit)
     {

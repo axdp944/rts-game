@@ -163,7 +163,7 @@ class Model:
             for a, b in zip(row, row[1:]):
                 self.tri(center, a, b)
 
-    def export(self, name):
+    def export(self, name, output=OUTPUT, include_tangents=False):
         data = bytearray()
         views = []
         accessors = []
@@ -186,18 +186,26 @@ class Model:
         positions = append([(x, z, y) for x, y, z in self.positions], "VEC3", 5126, "f", 3, True)
         normals = append([(x, z, y) for x, y, z in self.normals], "VEC3", 5126, "f", 3)
         colors = append(self.colors, "VEC4", 5126, "f", 4)
+        attributes = {"POSITION": positions, "NORMAL": normals, "COLOR_0": colors}
+        if include_tangents:
+            # Object-space projected materials do not have a UV derivative to build a tangent from.
+            tangents = []
+            for n in self.normals:
+                axis = (0, 0, 1) if abs(n[2]) < 0.90 else (0, 1, 0)
+                x, y, z = normalise(cross(axis, n))
+                tangents.append((x, z, y, -1.0))
+            attributes["TANGENT"] = append(tangents, "VEC4", 5126, "f", 4)
         indices = append(self.indices, "SCALAR", 5123, "H", 1)
-        gltf = {"asset": {"version": "2.0", "generator": "Riverfront infantry art"},
+        gltf = {"asset": {"version": "2.0", "generator": "Riverfront mesh tools"},
                 "scenes": [{"nodes": [0]}], "scene": 0,
                 "nodes": [{"name": name, "mesh": 0}],
-                "meshes": [{"name": name, "primitives": [{"attributes": {"POSITION": positions, "NORMAL": normals,
-                           "COLOR_0": colors}, "indices": indices}]}],
+                "meshes": [{"name": name, "primitives": [{"attributes": attributes, "indices": indices}]}],
                 "buffers": [{"byteLength": len(data)}], "bufferViews": views, "accessors": accessors}
         description = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
         description += b" " * (-len(description) % 4)
         data += b"\0" * (-len(data) % 4)
         size = 28 + len(description) + len(data)
-        path = OUTPUT / f"{name}.glb"
+        path = output / f"{name}.glb"
         with path.open("wb") as out:
             out.write(struct.pack("<4sII", b"glTF", 2, size))
             out.write(struct.pack("<I4s", len(description), b"JSON") + description)

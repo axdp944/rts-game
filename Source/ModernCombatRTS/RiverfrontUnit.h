@@ -64,6 +64,7 @@ private:
     void Part(ERiverShape Shape, FName Material, FVector Location, FVector Size,
         FRotator Rotation = FRotator::ZeroRotator, USceneComponent* Parent = nullptr);
     void BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Index);
+    void BuildUSInfantryVisual(FRiverfrontSoldierVisual& Soldier, int32 Index);
     void AnimateSquad(double Now, float DeltaSeconds, bool bMoving);
     void PoseSoldierArm(FRiverfrontSoldierVisual& Soldier, int32 Limb, const FRotator& RestPose, double GripBlend);
     void BuildArmoredVehicle();

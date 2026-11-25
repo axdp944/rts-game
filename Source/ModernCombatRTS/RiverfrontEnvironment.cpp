@@ -13,6 +13,8 @@
 #include "Components/SkyAtmosphereComponent.h"
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/SkeletalMesh.h"
+#include "RiverfrontSquad.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
@@ -94,6 +96,28 @@ void ARiverfrontEnvironment::Build()
         Surfaces.Add(FName(Name), Material);
     }
 
+    const FString USFolder = TEXT("/Game/Riverfront/Infantry/US/");
+    USInfantryBody = LoadObject<USkeletalMesh>(nullptr, *(USFolder + TEXT("SK_USInfantry.SK_USInfantry")));
+    check(USInfantryBody);
+    USInfantryHeads.Reset(RiverfrontSquadSize);
+    for (int32 Index = 0; Index < RiverfrontSquadSize; ++Index)
+    {
+        const FString Name = FString::Printf(TEXT("SM_USHead%02d"), Index + 1);
+        UStaticMesh* Head = LoadObject<UStaticMesh>(nullptr, *(USFolder + Name + TEXT(".") + Name));
+        checkf(Head, TEXT("Missing US infantry head %s"), *Name);
+        USInfantryHeads.Add(Head);
+    }
+    const FString GearPath = USFolder + TEXT("M_USGear.M_USGear");
+    UMaterialInterface* USGear = LoadObject<UMaterialInterface>(nullptr, *GearPath);
+    check(USGear);
+    Surfaces.Add("USGear", USGear);
+    for (const TCHAR* Rank : {TEXT("PFC"), TEXT("SPC"), TEXT("SGT"), TEXT("SSG")})
+    {
+        const FString Name = FString(TEXT("MI_Uniform_")) + Rank;
+        UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *(USFolder + Name + TEXT(".") + Name));
+        checkf(Material, TEXT("Missing US infantry uniform %s"), Rank);
+        Surfaces.Add(FName(Rank), Material);
+    }
     static const TCHAR* InfantryNames[] = {TEXT("Torso"), TEXT("Head"), TEXT("Pack"), TEXT("Sleeve"), TEXT("Forearm"),
         TEXT("Pelvis"), TEXT("Thigh"), TEXT("Shin"), TEXT("M4A1"), TEXT("M249"), TEXT("M16A1_M203")};
     for (const TCHAR* Name : InfantryNames)

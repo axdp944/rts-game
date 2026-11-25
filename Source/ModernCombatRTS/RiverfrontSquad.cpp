@@ -1,6 +1,8 @@
 #include "RiverfrontSquad.h"
 
 #include "Components/SceneComponent.h"
+#include "Components/PoseableMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "RiverfrontEnvironment.h"
 #include "RiverfrontUnit.h"
 
@@ -36,17 +38,6 @@ void ARiverfrontUnit::BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Ind
     Soldier.Pack = Pivot(Soldier.Torso, StowedPack / Cm);
     Soldier.Weapon = Pivot(Soldier.Torso, {0.275, 0.135, 0.33});
 
-    UMaterialInterface* Uniform = Environment->GetSurface(Side == ERiverfrontSide::Opfor ? "InfantryOpfor" : "InfantryPaint");
-    const FName TeamPatch = Spec.Team == ERiverfrontTeam::Alpha ? FName("Sand") : FName("Steel");
-    auto Clothing = [this, Uniform](FName Name, USceneComponent* Joint)
-    {
-        MeshPart(Environment->GetInfantryMesh(Name), Uniform, FTransform::Identity, Joint);
-    };
-    Clothing("Torso", Soldier.Torso);
-    Clothing("Pack", Soldier.Pack);
-    Clothing("Head", Soldier.Head);
-    Clothing("Pelvis", Soldier.Hips);
-
     for (int32 Limb = 0; Limb < 2; ++Limb)
     {
         const double Lateral = Limb == 0 ? -1.0 : 1.0;
@@ -54,21 +45,89 @@ void ARiverfrontUnit::BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Ind
         Soldier.Forearms[Limb] = Pivot(Soldier.Torso, FVector::ZeroVector);
         Soldier.Thighs[Limb] = Pivot(Soldier.Hips, {0, Lateral * 0.108, 0});
         Soldier.Shins[Limb] = Pivot(Soldier.Thighs[Limb], {0, 0, -0.43});
-        Clothing("Sleeve", Soldier.Arms[Limb]);
-        Clothing("Forearm", Soldier.Forearms[Limb]);
-        Clothing("Thigh", Soldier.Thighs[Limb]);
-        Clothing("Shin", Soldier.Shins[Limb]);
     }
-    Part(ERiverShape::Box, TeamPatch, {0, -0.068, -0.075}, {0.066, 0.012, 0.059}, FRotator::ZeroRotator, Soldier.Arms[0]);
+
+    if (Side == ERiverfrontSide::Allied)
+    {
+        BuildUSInfantryVisual(Soldier, Index);
+    }
+    else
+    {
+        UMaterialInterface* Uniform = Environment->GetSurface("InfantryOpfor");
+        auto Clothing = [this, Uniform](FName Name, USceneComponent* Joint)
+        {
+            MeshPart(Environment->GetInfantryMesh(Name), Uniform, FTransform::Identity, Joint);
+        };
+        Clothing("Torso", Soldier.Torso);
+        Clothing("Pack", Soldier.Pack);
+        Clothing("Head", Soldier.Head);
+        Clothing("Pelvis", Soldier.Hips);
+        for (int32 Limb = 0; Limb < 2; ++Limb)
+        {
+            Clothing("Sleeve", Soldier.Arms[Limb]);
+            Clothing("Forearm", Soldier.Forearms[Limb]);
+            Clothing("Thigh", Soldier.Thighs[Limb]);
+            Clothing("Shin", Soldier.Shins[Limb]);
+        }
+        const FName TeamPatch = Spec.Team == ERiverfrontTeam::Alpha ? FName("Sand") : FName("Steel");
+        Part(ERiverShape::Box, TeamPatch, {0, -0.068, -0.075}, {0.066, 0.012, 0.059}, FRotator::ZeroRotator, Soldier.Arms[0]);
+    }
 
     const FWeaponArt& Art = WeaponArt[static_cast<int32>(Spec.Weapon)];
     Soldier.MuzzleOffset = Art.Muzzle;
     Soldier.SupportGrip = Art.SupportGrip;
-    MeshPart(Environment->GetInfantryMesh(Art.Mesh), nullptr, FTransform::Identity, Soldier.Weapon);
+    UMaterialInterface* WeaponFinish = Side == ERiverfrontSide::Allied ? Environment->GetSurface("USGear") : nullptr;
+    MeshPart(Environment->GetInfantryMesh(Art.Mesh), WeaponFinish, FTransform::Identity, Soldier.Weapon);
     if (Spec.Role == ERiverfrontSquadRole::SquadLeader || Spec.Role == ERiverfrontSquadRole::TeamLeader)
     {
-        Part(ERiverShape::Box, "Dark", {-0.07, 0.10, 0.26}, {0.038, 0.035, 0.32}, FRotator(-10, 0, 0), Soldier.Pack);
+        if (Side == ERiverfrontSide::Allied)
+        {
+            Part(ERiverShape::Cylinder, "Dark", {-0.05, 0.075, 0.22}, {0.006, 0.006, 0.28}, FRotator(-8, 0, 0), Soldier.Pack);
+        }
+        else
+        {
+            Part(ERiverShape::Box, "Dark", {-0.07, 0.10, 0.26}, {0.038, 0.035, 0.32}, FRotator(-10, 0, 0), Soldier.Pack);
+        }
     }
+}
+
+void ARiverfrontUnit::BuildUSInfantryVisual(FRiverfrontSoldierVisual& Soldier, int32 Index)
+{
+    static const FName UniformRanks[] = {"SSG", "SGT", "PFC", "SPC", "SPC", "PFC", "SGT", "PFC", "SPC", "SPC", "PFC"};
+    static_assert(UE_ARRAY_COUNT(UniformRanks) == RiverfrontSquadSize);
+    MeshPart(Environment->GetUSInfantryHead(Index), nullptr, FTransform::Identity, Soldier.Head);
+    UPoseableMeshComponent* Body = NewObject<UPoseableMeshComponent>(this);
+    Body->SetupAttachment(Soldier.Root);
+    Body->SetSkinnedAssetAndUpdate(Environment->GetUSInfantryBody());
+    Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Body->SetMaterialByName(TEXT("Uniform"), Environment->GetSurface(UniformRanks[Index]));
+    AddInstanceComponent(Body);
+    Body->RegisterComponent();
+    Body->AddTickPrerequisiteActor(this);
+    Soldier.USBody = Body;
+
+    // The skin's joints are siblings under USRig. Copy each animated pivot into
+    // that space once per frame, then refresh the skinned mesh once per soldier.
+    const int32 Rig = Body->GetBoneIndex(TEXT("USRig"));
+    check(Rig != INDEX_NONE);
+    Soldier.BodyRigRoot = Body->GetBoneTransform(Rig, FTransform::Identity);
+    auto Bind = [&](FName Name, USceneComponent* Pivot)
+    {
+        const int32 Bone = Body->GetBoneIndex(Name);
+        checkf(Bone != INDEX_NONE && Body->GetParentBone(Name) == TEXT("USRig"), TEXT("Invalid US infantry bone %s"), *Name.ToString());
+        Soldier.BodyJoints.Add({Pivot, Bone, Body->GetBoneTransform(Bone, FTransform::Identity).GetRotation()});
+    };
+    Bind("Pelvis", Soldier.Hips);
+    Bind("Torso", Soldier.Torso);
+    Bind("Ruck", Soldier.Pack);
+    Bind("ArmL", Soldier.Arms[0]);
+    Bind("ForeL", Soldier.Forearms[0]);
+    Bind("ThighL", Soldier.Thighs[0]);
+    Bind("ShinL", Soldier.Shins[0]);
+    Bind("ArmR", Soldier.Arms[1]);
+    Bind("ForeR", Soldier.Forearms[1]);
+    Bind("ThighR", Soldier.Thighs[1]);
+    Bind("ShinR", Soldier.Shins[1]);
 }
 
 FVector ARiverfrontUnit::SoldierDisplayPosition(int32 SoldierIndex) const
@@ -217,6 +276,17 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
             const FRotator RestArm(Arm - (Limb == 0 ? 1.0 : -1.0) * 39.0 * FMath::Sin(Pack * UE_DOUBLE_PI),
                 0, Lateral * (10.0 + 18.0 * Pack));
             PoseSoldierArm(Soldier, Limb, RestArm, GripBlend);
+        }
+        if (Soldier.USBody)
+        {
+            const FTransform RigWorld = Soldier.BodyRigRoot * Soldier.Root->GetComponentTransform();
+            for (const FRiverfrontSoldierVisual::FBodyJoint& Joint : Soldier.BodyJoints)
+            {
+                FTransform Pose = Joint.Pivot->GetComponentTransform().GetRelativeTransform(RigWorld);
+                Pose.SetRotation(Pose.GetRotation() * Joint.BindRotation);
+                Soldier.USBody->BoneSpaceTransforms[Joint.BoneIndex] = Pose;
+            }
+            Soldier.USBody->MarkRefreshTransformDirty();
         }
     }
 }

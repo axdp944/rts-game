@@ -30,11 +30,11 @@ Open the project in Unreal Editor after the build succeeds.
 ## Package and launch
 
 ```powershell
-$archive = Join-Path (Get-Location).Path 'Builds/RiverfrontHumveeWin64'
+$archive = Join-Path (Get-Location).Path 'Builds/RiverfrontUSInfantryWin64'
 & "$engineRoot/Build/BatchFiles/RunUAT.bat" BuildCookRun "-project=$projectFile" -platform=Win64 -clientconfig=Development -build -cook -stage -package -pak -iostore -archive "-archivedirectory=$archive" -nop4 -unattended -utf8output -nodebuginfo
 ```
 
-Run `Builds/RiverfrontHumveeWin64/Windows/ModernCombatRTS.exe` to open the packaged Riverfront map. Keep the entire packaged folder together when moving or sharing the build.
+Run `Builds/RiverfrontUSInfantryWin64/Windows/ModernCombatRTS.exe` to open the packaged Riverfront map. Keep the entire packaged folder together when moving or sharing the build.
 
 ## Riverfront controls
 
@@ -56,7 +56,7 @@ The Allied force has six blue units and OPFOR has three red units. Attack orders
 
 **Jackal 1** is the Allied Humvee with a roof-mounted MK 19 40 mm grenade launcher. It starts between Bravo and Rover 1 and uses the same move and attack controls. The Humvee moves faster and has less health than the armored vehicles. Its launcher traverses independently and fires short three-grenade bursts with visible arcs, a distinct sound, and damage on impact.
 
-Infantry squads have six soldiers in Alpha and five in Bravo. Alpha includes the squad leader. Each team has a team leader and two riflemen with M4A1s, an automatic rifleman with an M249 SAW, and a grenadier with an M16A1 and M203. The squad leader carries an M4A1 for this prototype. The separate infantry meshes include shaped uniforms, helmets, vests, packs, gloves, and boots. The M4A1 has a compact silhouette, the M249 has a broad olive ammunition pouch, and the grenadier rifle has a longer profile with a visible underbarrel attachment.
+Infantry squads have six soldiers in Alpha and five in Bravo. Alpha includes the squad leader. Each team has a team leader and two riflemen with M4A1s, an automatic rifleman with an M249 SAW, and a grenadier with an M16A1 and M203. The squad leader carries an M4A1 for this prototype. Alpha, Bravo, and Charlie are US infantry squads. Each fields the approved eleven-person roster with fitted carriers, soft packs, covered ACH helmets, ComTac-style headsets, sleeve ranks, and individual faces. Six soldiers have mustaches and three wear wraparound sunglasses. The M4A1 has a compact silhouette, the M249 has a broad olive ammunition pouch, and the grenadier rifle has a longer profile with a visible underbarrel attachment.
 
 Idle soldiers scan, wander close to the formation, kneel, set down packs, or lie back to rest. Each soldier has a separate stride and recoil pose. In combat, soldiers lie prone in the open, duck and lean near concrete barriers, or crouch into brush. Solid cover modestly reduces incoming squad damage when soldiers occupy it. Brush provides visual concealment, and the tactical markers stay visible.
 
@@ -68,13 +68,19 @@ The shipment demonstration remains available under Tab. Combat currently uses he
 
 The Unreal automation test `ModernCombatRTS.Riverfront.ShipmentCreditsOnce` checks that the cargo is unavailable in transit and credits the receiving unit exactly once. The packaged build accepts `-RiverfrontCaptureDir=<absolute-path>` to exercise a squad move, both cameras, and the shipment handoff. Add `-RiverfrontFrames` to capture the review sequence as numbered PNGs or `-RiverfrontHumveeProof` to capture Jackal 1 moving and engaging a target.
 
-The industrial geometry, terrain layout, vehicles, and squad silhouettes are original prototype geometry. The M16, MK 19, and armor effects and the temporary squad voices are synthesized. To regenerate the voices, run `Tools/create_riverfront_squad_voice.ps1`, then run `Tools/create_riverfront_weapon_audio.py` with the Unreal Python commandlet. The import script reads the three M4 shots and three M249 bursts in `Tools/RiverfrontAudio` and saves them as uncompressed PCM Sound Waves. The imported surface maps and tree are CC0 assets from Poly Haven. The tree was simplified for real-time use. The included Unreal assets are sufficient to build and run. [Poly Haven license](https://polyhaven.com/license)
+The industrial geometry, terrain layout, vehicles, and OPFOR squad silhouettes are original prototype geometry. The M16, MK 19, and armor effects and the temporary squad voices are synthesized. To regenerate the voices, run `Tools/create_riverfront_squad_voice.ps1`, then run `Tools/create_riverfront_weapon_audio.py` with the Unreal Python commandlet. The import script reads the three M4 shots and three M249 bursts in `Tools/RiverfrontAudio` and saves them as uncompressed PCM Sound Waves. The imported surface maps and tree are CC0 assets from Poly Haven. The tree was simplified for real-time use. The included Unreal assets are sufficient to build and run. [Poly Haven license](https://polyhaven.com/license)
 
 The recorded M4 and M249 cues come from footage by Ruediger Hess, U.S. Army, identified as public domain by DVIDS. [M4 and M249 audio references and source credits](docs/riverfront-weapon-audio-references.md)
 
 The appearance of U.S. Department of War (DoW) visual information does not imply or constitute DoW endorsement. [DVIDS usage notice](https://www.dvidshub.net/about/copyright)
 
-The infantry and weapon meshes are original game art. To rebuild them, run `python Tools/create_riverfront_squad_models.py`, then use the Unreal Python commandlet to run `Tools/import_riverfront_squad_models.py` with PythonScriptPlugin and EditorScriptingUtilities enabled.
+The US heads and uniform are adapted from Microsoft Rocketbox and use the projectâ€™s field equipment. The packaged game includes the [Rocketbox license](Content/ThirdPartyNotices/Microsoft-Rocketbox.txt). To reimport the US art, run `Tools/import_riverfront_us_infantry.py` with the Unreal Python commandlet and PythonScriptPlugin and EditorScriptingUtilities enabled. The script reads the import-ready meshes and baked textures in `Tools/RiverfrontUSInfantryArt.zip`.
+
+The modular OPFOR infantry and weapon meshes are original game art. To rebuild them, run `python Tools/create_riverfront_squad_models.py`, then use the Unreal Python commandlet to run `Tools/import_riverfront_squad_models.py` with PythonScriptPlugin and EditorScriptingUtilities enabled.
+
+To rebuild the Humvee art, run `python Tools/create_riverfront_humvee_models.py` and `python Tools/create_riverfront_humvee_textures.py` (the texture generator uses NumPy and Pillow 10.1 or later). Import the results with `Tools/import_riverfront_humvee_models.py` using the same Unreal commandlet and plugins.
+
+The turret art combines the flared sand-colored side plates from the project reference with a separate forward shield. The vehicle photo informed the spacing around the gunner, and the side profile informed the launcher's stepped cover and barrel silhouette. [USMC Humvee at Yuma](https://www.dvidshub.net/image/2677566/sand-sharks-hone-skills-with-crew-served-weapons) · [USMC MK 19 side profile](https://www.dvidshub.net/image/5619115/mk-19-range)
 
 - Surface maps from [Leafy Grass](https://polyhaven.com/a/leafy_grass), [Asphalt 06](https://polyhaven.com/a/asphalt_06), [Concrete Floor 02](https://polyhaven.com/a/concrete_floor_02), [Brick Wall 001](https://polyhaven.com/a/brick_wall_001), [Corrugated Iron](https://polyhaven.com/a/corrugated_iron), [Factory Wall](https://polyhaven.com/a/factory_wall), and [Dry River Pebbles](https://polyhaven.com/a/dry_river_pebbles).
 - Near-field trees from [Tree Small 02](https://polyhaven.com/a/tree_small_02).

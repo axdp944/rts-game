@@ -1,0 +1,23 @@
+{
+  "model": "DShK M1938 AA tripod with gunner/loader",
+  "coordinates": "metres, +X muzzle, +Z up; GLB converts to Y up",
+  "source_fps": 120,
+  "video_fps": 24,
+  "review_seconds": 8,
+  "firing_rounds": 20,
+  "status": "Standalone model and animation; no game integration",
+  "static_export": {
+    "result": "PASS",
+    "mesh_count": 170,
+    "material_count": 13,
+    "unique_mesh_triangles": 106754,
+    "scene_triangles_including_instances": 116930,
+    "checks": [
+      "valid GLB header/length",
+      "embedded buffers",
+      "named gun and crew pivots",
+      "studio excluded",
+      "static export excludes firing effects"
+    ]
+  }
+}

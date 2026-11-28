@@ -1,0 +1,18 @@
+{
+  "model": "DShK M1938 AA tripod with gunner/loader",
+  "revision": 3,
+  "coordinates": "metres, +X muzzle, +Z up; GLB converts to Y up",
+  "source_fps": 120,
+  "video_fps": 24,
+  "review_seconds": 8,
+  "firing_rounds": 20,
+  "status": "Standalone model and animation; no game integration",
+  "static_export": {
+    "result": "PASS",
+    "embedded_wardrobe_textures": 4
+  },
+  "crew": [
+    "Slate turban gunner",
+    "Woodland pakol loader"
+  ]
+}

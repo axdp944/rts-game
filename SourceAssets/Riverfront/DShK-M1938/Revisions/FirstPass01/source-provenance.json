@@ -1,0 +1,61 @@
+{
+  "directly_reused_source": {
+    "path": "Tools/RiverfrontUSInfantryArt.zip",
+    "bytes": 21540829,
+    "sha256": "9ea16b0064c2462476ec03cdbb2250c0fa82ba99541767861e934c7c310161fe"
+  },
+  "source_snapshots": [
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/StandardInfantry/SK_USInfantry.glb",
+      "bytes": 2395440,
+      "sha256": "f1a18424ddf92f76b29579548d8b085a9f926537697e793a446d2fbc64ad5aab"
+    },
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/StandardInfantry/SM_USHead02.glb",
+      "bytes": 1276280,
+      "sha256": "9f3436e3b0711d0fd11c0bbdb298b07935e4f360909758a617f22c599f3368f8"
+    },
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/StandardInfantry/SM_USHead07.glb",
+      "bytes": 1239460,
+      "sha256": "92d0556879045b3b01f39900d7b81ab4a1b95ce1dcf6a9953bbc235d54c236e4"
+    },
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/StandardInfantry/T_Face02.png",
+      "bytes": 1212273,
+      "sha256": "f2ad727f5ac64f93cd8c57a2441e6d22e244e498d65da2a88fbc3e42312425d4"
+    },
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/StandardInfantry/T_Face07.png",
+      "bytes": 1110533,
+      "sha256": "880c957541fc05ee01a7f0f5f2fd24e7ebc67077de477b8c5a2f5fd456f14a5f"
+    },
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/StandardInfantry/T_Uniform_PFC.png",
+      "bytes": 1396669,
+      "sha256": "8167a7dcf2f2328908e85bd617b93f8b56794b0157b3b21e8c2c6322f476c589"
+    },
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/StandardInfantry/T_Helmet.png",
+      "bytes": 222439,
+      "sha256": "c10cacbab5ed2695f6693445e54fb8dec28edeaf30d2a4a91e05237dc59958be"
+    },
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/StandardInfantry/Microsoft-Rocketbox.txt",
+      "bytes": 1066,
+      "sha256": "17474e386e0b9e1a700cc3d06b2b0882a2c376d9c6b49c7f8274409b8f8d2352"
+    }
+  ],
+  "reuse": "Current standard infantry body and full textured heads/covered helmets, equipment and backpacks. Native skinning retained in Blender; posed meshes baked for static GLB.",
+  "credit": "Microsoft Rocketbox, Copyright (c) 2020 Microsoft, MIT; license included beside asset",
+  "model_generator": {
+    "path": "Tools/create_riverfront_dshk.py",
+    "bytes": 30322,
+    "sha256": "0e1cd8915bbeb9d14aa614a40c2bc203ebffb9596c157c3c9f39e3c55174c6bd"
+  },
+  "crew_adapter": {
+    "path": "Tools/dshk_standard_crew.py",
+    "bytes": 5976,
+    "sha256": "e32c3cc0e26dd0f3d9ed9a8572fcc282754c0768057e65697dc207e789933dec"
+  }
+}

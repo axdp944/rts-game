@@ -1,0 +1,45 @@
+{
+  "character_source": {
+    "path": "Tools/review_riverfront_taliban_infantry.py",
+    "bytes": 21901,
+    "sha256": "c59b7541c97c3d50f16fe47d58405ef85abae61751beec7628d6c019b45f957d"
+  },
+  "exporter": {
+    "path": "Tools/export_riverfront_taliban_crew.py",
+    "bytes": 4020,
+    "sha256": "e16f0748e50461d0ff5e65f10ad21e9761c9eb176449e7b1d8f1f03f97b3490f"
+  },
+  "inputs": [
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/TalibanCrew/pakol-cloth.jpg",
+      "bytes": 264418,
+      "sha256": "ad33c21241fbeec7891d380239f4e40fc19c72cae68e491bdd4726ac85122f23"
+    },
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/TalibanCrew/pakol-face.jpg",
+      "bytes": 300668,
+      "sha256": "f942bb7ecfb53747c7d0df3ddb8ea39a19b72fbadd1581afe19341830989402c"
+    },
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/TalibanCrew/pakol.npz",
+      "bytes": 913946,
+      "sha256": "0405892dd83a4d8056b102c39540c578bb9a3fe0b962107b8dc1c7f6ed593a9e"
+    },
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/TalibanCrew/turban-cloth.jpg",
+      "bytes": 208264,
+      "sha256": "10283d787296720b86da04d4805d56468ff21d736719e2cd7bdca6400c0ba592"
+    },
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/TalibanCrew/turban-face.jpg",
+      "bytes": 342079,
+      "sha256": "30cdbfbb7be21c01f4ab7d4886cd023c322cab7d214b5891c3d01e432f6baeb4"
+    },
+    {
+      "path": "SourceAssets/Riverfront/DShK-M1938/Inputs/TalibanCrew/turban.npz",
+      "bytes": 891635,
+      "sha256": "c99046fe388d20c8ef658be04685a7975b4d2a17163b6e715134241e3257539f"
+    }
+  ],
+  "credit": "Microsoft Rocketbox, Copyright (c) 2020 Microsoft, MIT, with Riverfront wardrobe and surface art."
+}

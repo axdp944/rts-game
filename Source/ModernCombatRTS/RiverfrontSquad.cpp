@@ -21,8 +21,8 @@ struct FWeaponArt
 
 const FWeaponArt WeaponArt[] = {
     {TEXT("M4A1"), TEXT("M4A1"), {39.4, 0, 0.2}, {10.5, -3.0, -3.0}},
-    {TEXT("M249"), TEXT("M249 SAW"), {53.2, 0, 0.9}, {11.5, -4.3, -5.4}},
-    {TEXT("M16A1_M203"), TEXT("M16A1 + M203"), {49.0, 0, 1.1}, {11.0, -3.8, -8.6}},
+    {TEXT("M249_Art"), TEXT("M249 SAW"), {53.2, 0, 0.9}, {11.5, -4.3, -5.4}},
+    {TEXT("M16A1_M203_Art"), TEXT("M16A1 + M203"), {49.0, 0, 1.1}, {11.0, -3.8, -8.6}},
     {TEXT("OPFOR_AK47"), TEXT("AK-47"), {45.4, 0, 0}, {15.0, -2.0, -4.0}},
     {TEXT("OPFOR_PKM"), TEXT("PKM"), {66.3, 0, 0}, {14.5, -2.0, -6.2}},
     {TEXT("OPFOR_SVD"), TEXT("SVD Dragunov"), {72.8, 0, 0}, {16.0, -2.0, -4.5}},
@@ -107,7 +107,6 @@ void ARiverfrontUnit::BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Ind
     const FWeaponArt& Art = WeaponArt[static_cast<int32>(Spec.Weapon)];
     Soldier.MuzzleOffset = Art.Muzzle;
     Soldier.SupportGrip = Art.SupportGrip;
-    UMaterialInterface* WeaponFinish = Side == ERiverfrontSide::Allied ? Environment->GetSurface("USGear") : nullptr;
     if (Spec.Weapon == ERiverfrontSquadWeapon::M4A1)
     {
         const int32 Variant = Side == ERiverfrontSide::Allied ? Index % UE_ARRAY_COUNT(RiverfrontCarbines) : RiverfrontIronCarbine;
@@ -117,7 +116,7 @@ void ARiverfrontUnit::BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Ind
     }
     else
     {
-        MeshPart(Environment->GetInfantryMesh(Art.Mesh), WeaponFinish, FTransform::Identity, Soldier.Weapon);
+        MeshPart(Environment->GetInfantryMesh(Art.Mesh), nullptr, FTransform::Identity, Soldier.Weapon);
     }
     if (Spec.Weapon == ERiverfrontSquadWeapon::RPG)
     {

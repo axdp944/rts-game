@@ -80,6 +80,8 @@ The US heads and uniform are adapted from Microsoft Rocketbox and use the projec
 
 The modular OPFOR infantry and weapon meshes are original game art. To rebuild them, run `python Tools/create_riverfront_squad_models.py`, then use the Unreal Python commandlet to run `Tools/import_riverfront_squad_models.py` with PythonScriptPlugin and EditorScriptingUtilities enabled.
 
+The M249 prop uses a separate mesh and shares the carbine finish. To rebuild it, run `python Tools/create_riverfront_m249_prop.py` and import it with the Unreal Python commandlet using `Tools/import_riverfront_m249_prop.py`. See the [model reference archive](docs/riverfront-model-references.md) for the photo gallery.
+
 To rebuild the Humvee art, run `python Tools/create_riverfront_humvee_models.py` and `python Tools/create_riverfront_humvee_textures.py` (the texture generator uses NumPy and Pillow 10.1 or later). Import the results with `Tools/import_riverfront_humvee_models.py` using the same Unreal commandlet and plugins.
 
 The turret art combines the flared sand-colored side plates from the project reference with a separate forward shield. The vehicle photo informed the spacing around the gunner, and the side profile informed the launcher's stepped cover and barrel silhouette. [USMC Humvee at Yuma](https://www.dvidshub.net/image/2677566/sand-sharks-hone-skills-with-crew-served-weapons) · [USMC MK 19 side profile](https://www.dvidshub.net/image/5619115/mk-19-range)

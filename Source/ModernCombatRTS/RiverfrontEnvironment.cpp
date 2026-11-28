@@ -119,7 +119,7 @@ void ARiverfrontEnvironment::Build()
         Surfaces.Add(FName(Rank), Material);
     }
     static const TCHAR* InfantryNames[] = {TEXT("Torso"), TEXT("Head"), TEXT("Pack"), TEXT("Sleeve"), TEXT("Forearm"),
-        TEXT("Pelvis"), TEXT("Thigh"), TEXT("Shin"), TEXT("M4A1"), TEXT("M249"), TEXT("M16A1_M203")};
+        TEXT("Pelvis"), TEXT("Thigh"), TEXT("Shin"), TEXT("M4A1"), TEXT("M249_Art"), TEXT("M16A1_M203_Art")};
     for (const TCHAR* Name : InfantryNames)
     {
         const FString Path = FString::Printf(TEXT("/Game/Riverfront/Infantry/SM_%s.SM_%s"), Name, Name);

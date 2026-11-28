@@ -32,6 +32,10 @@ const FWeaponArt WeaponArt[] = {
 
 TConstArrayView<FRiverfrontSoldierSpec> ARiverfrontUnit::GetSoldierRoster() const
 {
+    if (IsMortar())
+    {
+        return MakeArrayView(RiverfrontMortarRoster);
+    }
     return IsOpforInfantry() ? MakeArrayView(RiverfrontOpforRoster) : MakeArrayView(RiverfrontSquadRoster);
 }
 
@@ -104,6 +108,10 @@ void ARiverfrontUnit::BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Ind
         Part(ERiverShape::Box, TeamPatch, {0, -0.068, -0.075}, {0.066, 0.012, 0.059}, FRotator::ZeroRotator, Soldier.Arms[0]);
     }
 
+    if (IsMortar())
+    {
+        return;
+    }
     const FWeaponArt& Art = WeaponArt[static_cast<int32>(Spec.Weapon)];
     Soldier.MuzzleOffset = Art.Muzzle;
     Soldier.SupportGrip = Art.SupportGrip;
@@ -236,7 +244,7 @@ void ARiverfrontUnit::PoseSoldierArm(FRiverfrontSoldierVisual& Soldier, int32 Li
 
 void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
 {
-    const bool bAlert = Now < AlertUntil || (AttackTarget && !IsAttackRouteBlocked());
+    const bool bAlert = !IsMortar() && (Now < AlertUntil || (AttackTarget && !IsAttackRouteBlocked()));
     if (bMoving || bAlert)
     {
         IdleSince = Now;
@@ -249,6 +257,10 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
 
     for (int32 Index = 0; Index < Soldiers.Num(); ++Index)
     {
+        if (IsMortarSplit() && Index >= 3)
+        {
+            continue;
+        }
         FRiverfrontSoldierVisual& Soldier = Soldiers[Index];
         const FRiverfrontSoldierSpec& Spec = GetSoldierSpec(Index);
         const bool bWanders = Spec.IdlePose == ERiverfrontIdlePose::Wander;
@@ -443,7 +455,7 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
             Soldier.Weapon->SetRelativeRotation(FQuat::Slerp(FRotator(12.0, -20.0, 0).Quaternion(), LowRotation, Prone));
         }
 
-        const double GripBlend = 1.0 - Pack * 0.87;
+        const double GripBlend = IsMortar() ? 0.0 : 1.0 - Pack * 0.87;
         for (int32 Limb = 0; Limb < 2; ++Limb)
         {
             const double Lateral = Limb == 0 ? -1.0 : 1.0;

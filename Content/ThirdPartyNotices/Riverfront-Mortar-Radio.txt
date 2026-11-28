@@ -1,0 +1,20 @@
+Riverfront mortar dialogue and sound credits
+
+The current original dialogue was performed with the preset speakers and style
+direction in Qwen3-TTS-12Hz-1.7B-CustomVoice (Qwen Team, Apache 2.0).
+https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice
+Earlier listening previews used Piper and LibriTTS-R (CC BY 4.0).
+https://www.openslr.org/141/
+
+The three launch effects contain edited audio from V1/3 Mortar Range
+B-Roll, U.S. Marine Corps video by Cpl. Hassanen Attabi, February 2, 2022.
+DVIDS identifies the footage as public domain. Game edits include isolated
+transients, resonance, pitch and time changes, and reflected sound.
+https://www.dvidshub.net/video/830405/v1-3-mortar-range-b-roll
+The three impact effects contain edited detonation audio from Explosion B-Roll,
+Paul Criner, Bureau of Alcohol, Tobacco, Firearms and Explosives, May 4, 2016.
+https://www.dvidshub.net/video/462158/explosion-b-roll
+
+The appearance of U.S. Department of Defense visual information does not
+imply or constitute DoD endorsement.
+https://www.dvidshub.net/about/copyright

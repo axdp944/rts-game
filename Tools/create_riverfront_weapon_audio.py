@@ -4,6 +4,7 @@ from array import array
 from math import exp, pi, sin, tanh
 from pathlib import Path
 from random import Random
+from runpy import run_path
 import wave
 
 import unreal
@@ -16,7 +17,7 @@ DESTINATION = "/Game/Riverfront/Audio"
 def make_sound(path, seconds, shots, tone):
     rng = Random(sum(map(ord, tone)))
     samples = [0.0] * round(seconds * RATE)
-    bassy = tone in ("armor", "launch", "mounted_launch", "impact")
+    bassy = tone in ("armor", "launch", "mounted_launch")
     for onset, gain in shots:
         start = round(onset * RATE)
         filtered = 0.0
@@ -25,10 +26,9 @@ def make_sound(path, seconds, shots, tone):
             noise = rng.uniform(-1.0, 1.0)
             filtered += (noise - filtered) * (0.10 if bassy else 0.24)
             attack = min(t * 4000.0, 1.0)
-            if tone in ("launch", "impact"):
-                frequency, decay = (120.0, 44.0) if tone == "launch" else (61.0, 12.0)
+            if tone == "launch":
                 crack = 0.35 * noise * exp(-t * 105.0)
-                body = (1.14 * sin(2 * pi * (frequency * t - 17.0 * t * t)) + 1.28 * filtered) * exp(-t * decay)
+                body = (1.14 * sin(2 * pi * (120.0 * t - 17.0 * t * t)) + 1.28 * filtered) * exp(-t * 44.0)
                 tail = 0.22 * filtered * exp(-t * 7.2)
             elif tone == "mounted_launch":
                 crack = 0.74 * (noise - filtered) * exp(-t * 151.0)
@@ -67,7 +67,6 @@ weapons = (
     ("SW_RifleShot", 0.23, ((0.0, 0.98),), "rifle"),
     ("SW_GrenadeLaunch", 0.29, ((0.0, 0.88),), "launch"),
     ("SW_MK19Launch", 0.32, ((0.0, 1.05),), "mounted_launch"),
-    ("SW_GrenadeImpact", 0.63, ((0.0, 1.11), (0.11, 0.17), (0.20, 0.08)), "impact"),
     ("SW_ArmorFire", 0.70, ((0.0, 1.2), (0.093, 0.12), (0.17, 0.06)), "armor"),
 )
 for name, duration, shots, tone in weapons:
@@ -93,3 +92,5 @@ for path in paths:
         if not unreal.EditorAssetLibrary.save_loaded_asset(sound, False):
             raise RuntimeError(f"Could not save weapon recording: {name}")
     unreal.log(f"RIVERFRONT_AUDIO_IMPORTED {name} {sound.get_editor_property('duration'):.2f}s")
+
+run_path(str(Path(__file__).with_name("create_riverfront_grenade_impact_audio.py")))["import_impacts"](unreal)

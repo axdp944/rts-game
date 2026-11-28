@@ -33,6 +33,12 @@ FBox2D ExitButtonBounds(double ViewWidth)
     return FBox2D(FVector2D(ViewWidth - 105.0, 77.0), FVector2D(ViewWidth - 17.0, 107.0));
 }
 
+FBox2D MortarModeBounds(double ViewHeight, int32 Index)
+{
+    const double X = 29.0 + 88.0 * Index;
+    return FBox2D(FVector2D(X, ViewHeight - 104.0), FVector2D(X + 82.0, ViewHeight - 82.0));
+}
+
 FString FormatTime(double Seconds)
 {
     const int32 Rounded = FMath::CeilToInt(FMath::Max(0.0, Seconds));
@@ -105,6 +111,7 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         {TEXT("FLINT"), {24, -34}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
         {TEXT("LANCER"), {60, -12}, ERiverfrontUnitType::Armor, ERiverfrontSide::Opfor},
         {TEXT("JACKAL 1"), {-13, -11}, ERiverfrontUnitType::Humvee},
+        {TEXT("MORTAR 1"), {-25, -33}, ERiverfrontUnitType::Mortar},
     };
     int32 SoldierCount = 0;
     for (const FPlacements& Placement : Placements)
@@ -112,20 +119,28 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         ARiverfrontUnit* Unit = GetWorld()->SpawnActor<ARiverfrontUnit>();
         Unit->Initialize(Environment, Placement.Name, Placement.Position, Placement.Type, Placement.Side);
         Units.Add(Unit);
+        if (Unit->IsMortar())
+        {
+            MortarSection = Unit;
+        }
         SoldierCount += Unit->GetSoldierCount();
     }
     Selected = Units[0];
     LoadWeaponAudio();
+    LoadMortarRadio();
 
     if (FParse::Value(FCommandLine::Get(), TEXT("RiverfrontCaptureDir="), CaptureDirectory))
     {
         CaptureDirectory = FPaths::ConvertRelativePathToFull(CaptureDirectory);
         IFileManager::Get().MakeDirectory(*CaptureDirectory, true);
         bCaptureFrames = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontFrames"));
+        bCaptureGrenadeFrames = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontGrenadeFrames"));
         bCaptureCombat = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontCombatProof"));
         bCaptureSquad = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontSquadProof"));
         bCaptureInfantryArt = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontInfantryArtProof"));
         bCaptureHumvee = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontHumveeProof"));
+        bCaptureMortar = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontMortarProof"));
+        bCaptureMortarRadio = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontMortarRadioProof"));
         Shipment.TotalTravelTime = 6.5;
         Shipment.TimeRemaining = Shipment.TotalTravelTime;
     }
@@ -138,6 +153,9 @@ void ARiverfrontController::SetupInputComponent()
     Super::SetupInputComponent();
     InputComponent->BindKey(EKeys::One, IE_Pressed, this, &ARiverfrontController::HighAngle);
     InputComponent->BindKey(EKeys::Two, IE_Pressed, this, &ARiverfrontController::LowAngle);
+    InputComponent->BindKey(EKeys::Three, IE_Pressed, this, &ARiverfrontController::MortarGeneral);
+    InputComponent->BindKey(EKeys::Four, IE_Pressed, this, &ARiverfrontController::MortarDirect);
+    InputComponent->BindKey(EKeys::Five, IE_Pressed, this, &ARiverfrontController::MortarAttached);
     InputComponent->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &ARiverfrontController::ZoomIn);
     InputComponent->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &ARiverfrontController::ZoomOut);
     InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ARiverfrontController::SelectUnit);
@@ -261,6 +279,23 @@ void ARiverfrontController::SelectUnit()
     {
         return;
     }
+    if (Selected && Selected->IsMortar())
+    {
+        FVector2D Mouse;
+        int32 Width = 0, Height = 0;
+        GetViewportSize(Width, Height);
+        if (GetMousePosition(Mouse.X, Mouse.Y))
+        {
+            for (int32 Mode = 0; Mode < 3; ++Mode)
+            {
+                if (MortarModeBounds(Height, Mode).IsInsideOrOn(Mouse))
+                {
+                    SelectMortarMode(static_cast<ERiverfrontMortarMode>(Mode));
+                    return;
+                }
+            }
+        }
+    }
     ARiverfrontUnit* Unit = FindUnitAtCursor();
     if (!Unit || Unit->GetSide() == ERiverfrontSide::Allied)
     {
@@ -275,9 +310,23 @@ void ARiverfrontController::OrderAtCursor()
     {
         return;
     }
-    if (ARiverfrontUnit* Unit = FindUnitAtCursor(); Unit && Selected->IsOpponent(*Unit))
+    ARiverfrontUnit* Unit = FindUnitAtCursor();
+    const bool bFireRequest = (Selected->IsMortar() || Selected->IsInfantry()) &&
+        (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift));
+    if (Unit && Selected->IsOpponent(*Unit))
     {
-        IssueAttack(*Unit);
+        if (bFireRequest && Selected->IsInfantry())
+        {
+            RequestMortarFire(Unit->GetGroundPosition(), Selected.Get());
+        }
+        else
+        {
+            IssueAttack(*Unit);
+        }
+        return;
+    }
+    if (Selected->IsMortar() && Unit && AssignMortarSupport(*Unit))
+    {
         return;
     }
     FVector Origin, Direction;
@@ -293,7 +342,15 @@ void ARiverfrontController::OrderAtCursor()
         Time = (Environment->SurfaceZ(FVector2D(Spot.X, Spot.Y)) * Metre - Origin.Z) / Direction.Z;
     }
     const FVector Point = (Origin + Direction * Time) / Metre;
-    IssueMove(FVector2D(Point.X, Point.Y));
+    const FVector2D Ground(Point.X, Point.Y);
+    if (bFireRequest)
+    {
+        RequestMortarFire(Ground, Selected->IsInfantry() ? Selected.Get() : nullptr);
+    }
+    else
+    {
+        IssueMove(Ground);
+    }
 }
 
 void ARiverfrontController::IssueMove(FVector2D Destination)
@@ -306,6 +363,14 @@ void ARiverfrontController::IssueMove(FVector2D Destination)
     {
         Notice = TEXT("No route to that location");
         return;
+    }
+    if (Selected->IsMortar())
+    {
+        CancelMortarMission();
+        if (MortarMode == ERiverfrontMortarMode::Attached)
+        {
+            MortarSupportSquad.Reset();
+        }
     }
     Notice.Reset();
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MOVE_ACCEPTED unit=%s x=%.1f y=%.1f"), *Selected->GetCallsign(), Destination.X, Destination.Y);
@@ -392,6 +457,22 @@ void ARiverfrontController::RunCapture(float DeltaSeconds)
     }
 
     CaptureTime += DeltaSeconds;
+    if (bCaptureMortarRadio)
+    {
+        RunMortarRadioCapture();
+        return;
+    }
+    if (bCaptureMortar)
+    {
+        RunMortarCapture();
+        return;
+    }
+    if (bCaptureGrenadeFrames && ((bCaptureHumvee && CaptureStage >= 8) || (bCaptureSquad && CaptureStage >= 6)) &&
+        CaptureTime >= NextFrameCapture && !FScreenshotRequest::IsScreenshotRequested())
+    {
+        Capture(FString::Printf(TEXT("grenade-frame-%03d"), FrameIndex++));
+        NextFrameCapture = CaptureTime + 0.044;
+    }
     if (bCaptureHumvee)
     {
         RunHumveeCapture();
@@ -405,7 +486,8 @@ void ARiverfrontController::RunCapture(float DeltaSeconds)
     if (bCaptureSquad)
     {
         RunSquadCapture();
-        if (bCaptureFrames && ((CaptureTime >= 0.80 && CaptureTime < 3.15) || (CaptureTime >= 3.7 && CaptureTime < 4.6) || (CaptureTime >= 6.35 && CaptureTime < 8.75)) &&
+        if (bCaptureFrames && !bCaptureGrenadeFrames &&
+            ((CaptureTime >= 0.80 && CaptureTime < 3.15) || (CaptureTime >= 3.7 && CaptureTime < 4.6) || (CaptureTime >= 6.35 && CaptureTime < 8.75)) &&
             CaptureTime >= NextFrameCapture && !FScreenshotRequest::IsScreenshotRequested())
         {
             Capture(FString::Printf(TEXT("squad-frame-%03d"), FrameIndex++));
@@ -521,6 +603,13 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
 
     for (const ARiverfrontUnit* Unit : Controller.GetUnits())
     {
+        FVector2D Reserve;
+        if (Unit->IsAlive() && Unit->IsMortarSplit() &&
+            Controller.ProjectWorldLocationToScreen(Unit->MortarReserveMarker(), Reserve) &&
+            Reserve.X >= 45 && Reserve.Y >= 22 && Reserve.X <= Canvas->ClipX - 45 && Reserve.Y <= Canvas->ClipY - 22)
+        {
+            Text(TEXT("RESERVE TEAM"), Reserve, Allied, .9f, true);
+        }
         FVector2D Point;
         if (!Unit->IsAlive() || !Controller.ProjectWorldLocationToScreen(Unit->MarkerPosition(), Point) ||
             Point.X < 14 || Point.Y < 14 || Point.X > Canvas->ClipX - 14 || Point.Y > Canvas->ClipY - 14)
@@ -541,16 +630,17 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         DrawRect(Slate, Point.X - BarWidth * 0.5f, Point.Y + 10, BarWidth, 4);
         DrawRect(Mark, Point.X - BarWidth * 0.5f + 1, Point.Y + 11,
             (BarWidth - 2.0f) * (float(Combat.Health) / Combat.MaxHealth), 2);
-        if (bSelected || bEnemy || Unit->IsHumvee())
+        if (bSelected || bEnemy || Unit->IsHumvee() || Unit->IsMortar())
         {
             Text(Unit->GetCallsign(), Point + FVector2D(0, -24), Mark, 1.0f, true);
         }
     }
 
     const float Height = Canvas->ClipY;
-    const bool bSquadSelected = SelectedUnit && !SelectedUnit->IsVehicle();
+    const bool bMortarSelected = SelectedUnit && SelectedUnit->IsMortar();
+    const bool bSquadSelected = SelectedUnit && SelectedUnit->IsInfantry();
     const bool bInspecting = bSquadSelected && Controller.IsInspectingSquad();
-    const float PanelOffset = bInspecting ? 36.0f : (bSquadSelected ? 18.0f : 0.0f);
+    const float PanelOffset = bMortarSelected ? 94.0f : (bInspecting ? 36.0f : (bSquadSelected ? 18.0f : 0.0f));
     DrawRect(Slate, 17, Height - 91 - PanelOffset, 284, 73 + PanelOffset);
     DrawRect(Cyan, 17, Height - 91 - PanelOffset, 2, 73 + PanelOffset);
     const FString SelectionLabel = bSquadSelected && SelectedUnit->GetSide() == ERiverfrontSide::Allied
@@ -558,7 +648,50 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         : (SelectedUnit ? SelectedUnit->GetCallsign() : TEXT("No Allied unit selected"));
     Text(SelectionLabel, {29, Height - 83 - PanelOffset}, Pale, 1.36f);
 
-    if (SelectedUnit)
+    if (bMortarSelected)
+    {
+        const FRiverfrontCombatState& Combat = SelectedUnit->GetCombat();
+        Text(FString::Printf(TEXT("M224 LIGHT MORTAR   /   HP %d / %d"), Combat.Health, Combat.MaxHealth),
+            {29, Height - 156}, Muted, 1.01f);
+        Text(FString::Printf(TEXT("ROUNDS %d   /   %s"), Controller.GetMortarAmmo(), *Controller.GetMortarDetail()),
+            {29, Height - 134}, Pale, .91f);
+        const TCHAR* Modes[] = {TEXT("3 General"), TEXT("4 Direct"), TEXT("5 Attached")};
+        for (int32 Index = 0; Index < UE_ARRAY_COUNT(Modes); ++Index)
+        {
+            const FBox2D Bounds = MortarModeBounds(Height, Index);
+            const bool bActive = Index == static_cast<int32>(Controller.GetMortarMode());
+            DrawRect(bActive ? FLinearColor(.11f,.28f,.27f,.97f) : FLinearColor(.06f,.10f,.11f,.98f),
+                Bounds.Min.X, Bounds.Min.Y, Bounds.GetSize().X, Bounds.GetSize().Y);
+            Text(Modes[Index], {Bounds.GetCenter().X, Bounds.Min.Y + 4}, bActive ? Cyan : Muted, .94f, true);
+        }
+        Text(TEXT("RMB enemy  /  Shift+RMB ground"), {29, Height - 71}, Muted, .99f);
+        Text(Controller.GetMortarStatus(), {29, Height - 41}, Warm, 1.04f);
+        FVector AimPoint;
+        if (Controller.GetMortarAimPoint(AimPoint))
+        {
+            constexpr int32 Segments = 24;
+            FVector2D Prior = FVector2D::ZeroVector;
+            bool bPrior = false;
+            for (int32 Index = 0; Index <= Segments; ++Index)
+            {
+                const double Angle = 2.0 * UE_PI * Index / Segments;
+                const double Radius = RiverfrontMortarMarkedRadius * Metre;
+                FVector2D Screen;
+                const bool bVisible = Controller.ProjectWorldLocationToScreen(
+                    AimPoint + FVector(FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius, 0), Screen);
+                if (bVisible && bPrior)
+                {
+                    DrawLine(Prior.X, Prior.Y, Screen.X, Screen.Y, Warm, 1.7f);
+                }
+                bPrior = bVisible;
+                if (bVisible)
+                {
+                    Prior = Screen;
+                }
+            }
+        }
+    }
+    else if (SelectedUnit)
     {
         const FRiverfrontCombatState& Combat = SelectedUnit->GetCombat();
         const FString UnitType = bSquadSelected ? FString::Printf(TEXT("%d SOLDIERS"), SelectedUnit->GetSoldierCount())
@@ -606,6 +739,17 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
     DrawRect(Slate, 17, 17, 197, 43);
     Text(TEXT("RIVERFRONT"), {28, 22}, Pale, 1.35f);
     Text(Controller.IsLowAngle() ? TEXT("LOW CAMERA") : TEXT("TACTICAL OVERVIEW"), {28, 42}, Muted, 0.95f);
+    if (!Controller.GetMortarRadioCaption().IsEmpty())
+    {
+        float Width = 0.0f;
+        float LineHeight = 0.0f;
+        const FString& Caption = Controller.GetMortarRadioCaption();
+        GetTextSize(Caption, Width, LineHeight, GEngine->GetSmallFont(), 1.0f);
+        const float RadioScale = FMath::Min(1.06f, FMath::Max(0.0f, Canvas->ClipX - 155.0f) / FMath::Max(Width, 1.0f));
+        DrawRect(Slate, 17, 71, Width * RadioScale + 24, 28);
+        DrawRect(Cyan, 17, 71, 2, 28);
+        Text(Caption, {29, 77}, Pale, RadioScale);
+    }
     const int32 AlliedCount = Controller.GetActiveCount(ERiverfrontSide::Allied);
     const int32 OpforCount = Controller.GetActiveCount(ERiverfrontSide::Opfor);
     const float StatusX = Canvas->ClipX - 227.0f;
@@ -620,7 +764,9 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
     }
     Text(EncounterStatus, {StatusX + 12, 48}, Pale, 0.96f);
 
-    const FString Controls = TEXT("WASD Pan    Q / E Rotate    1 / 2 Camera    F Focus    RMB Move / attack    X Stop    R Restart    Tab Supply");
+    const FString Controls = bSquadSelected
+        ? TEXT("WASD Pan    Q / E Rotate    1 / 2 Camera    F Focus    Shift+RMB Request mortar    X Stop    R Restart    Tab Supply")
+        : TEXT("WASD Pan    Q / E Rotate    1 / 2 Camera    F Focus    RMB Move / attack    X Stop    R Restart    Tab Supply");
     if (Canvas->ClipX > 880)
     {
         float Width = 0.0f;

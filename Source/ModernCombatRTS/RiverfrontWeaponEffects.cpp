@@ -4,7 +4,9 @@
 #include "Engine/Canvas.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
+#include "RiverfrontEnvironment.h"
 #include "RiverfrontGame.h"
+#include "RiverfrontGrenadeImpact.h"
 #include "RiverfrontUnit.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
@@ -23,6 +25,11 @@ constexpr FAutomaticRoll AutomaticRolls[] = {
     {TEXT("SW_AutomaticRollLong"), 4},
 };
 constexpr double MinimumAutomaticBurstInterval = 1.75;
+// Prototype balance values in Unreal units. The same landing point drives the
+// arc, impact effect, spatial audio, and check against the assigned target.
+constexpr double GrenadeHitReach = 260.0;
+constexpr float GrenadierHitChance = 0.65f;
+constexpr float MountedHitChance = 0.55f;
 
 void Glow(UCanvas& Canvas, FVector2D Center, double Radius, FLinearColor Color)
 {
@@ -51,7 +58,29 @@ void ARiverfrontController::LoadWeaponAudio()
     }
     GrenadeLaunchSound = LoadObject<USoundBase>(nullptr, TEXT("/Game/Riverfront/Audio/SW_GrenadeLaunch.SW_GrenadeLaunch"));
     MountedGrenadeLaunchSound = LoadObject<USoundBase>(nullptr, TEXT("/Game/Riverfront/Audio/SW_MK19Launch.SW_MK19Launch"));
-    GrenadeImpactSound = LoadObject<USoundBase>(nullptr, TEXT("/Game/Riverfront/Audio/SW_GrenadeImpact.SW_GrenadeImpact"));
+    for (const TCHAR* Name : {TEXT("SW_GrenadeImpact"), TEXT("SW_GrenadeImpact02"), TEXT("SW_GrenadeImpact03")})
+    {
+        const FString Path = FString::Printf(TEXT("/Game/Riverfront/Audio/%s.%s"), Name, Name);
+        if (USoundBase* Sound = LoadObject<USoundBase>(nullptr, *Path))
+        {
+            GrenadeImpactSounds.Add(Sound);
+        }
+    }
+    auto LoadMortarBank = [](const TCHAR* Type, TArray<TObjectPtr<USoundBase>>& Bank)
+    {
+        for (int32 Take = 1; Take <= 3; ++Take)
+        {
+            const FString Name = FString::Printf(TEXT("SW_Mortar%s%02d"), Type, Take);
+            const FString Path = FString::Printf(TEXT("/Game/Riverfront/Audio/Mortar/%s.%s"), *Name, *Name);
+            if (USoundBase* Sound = LoadObject<USoundBase>(nullptr, *Path))
+            {
+                Bank.Add(Sound);
+            }
+        }
+    };
+    LoadMortarBank(TEXT("Launch"), MortarLaunchSounds);
+    LoadMortarBank(TEXT("Impact"), MortarImpactSounds);
+    LoadMortarBank(TEXT("Local"), MortarLocalVoices);
     for (int32 Pair = 1; Pair <= 6; ++Pair)
     {
         const FString Call = FString::Printf(TEXT("/Game/Riverfront/Audio/SW_SquadCall%02d.SW_SquadCall%02d"), Pair, Pair);
@@ -71,6 +100,11 @@ void ARiverfrontController::LoadWeaponAudio()
     Settings.bSpatialize = true;
     Settings.AttenuationShapeExtents = FVector(13500.0, 0, 0);
     Settings.FalloffDistance = 32000.0f;
+
+    LocalVoiceAttenuation = NewObject<USoundAttenuation>(this);
+    LocalVoiceAttenuation->Attenuation = Settings;
+    LocalVoiceAttenuation->Attenuation.AttenuationShapeExtents = FVector(3800.0f, 0, 0);
+    LocalVoiceAttenuation->Attenuation.FalloffDistance = 12500.0f;
 }
 
 void ARiverfrontController::PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverfrontUnit& Target, double Now)
@@ -176,7 +210,7 @@ void ARiverfrontController::UpdateCombatPresentation(double Now)
     });
 
     const ARiverfrontUnit* Speaker = SpeakingSquad.Get();
-    if (!Speaker || !Speaker->IsAlive() || Now < NextVoiceLineAt)
+    if (!Speaker || !Speaker->IsAlive() || Now < NextVoiceLineAt || Now < MortarRadioTail)
     {
         return;
     }
@@ -255,7 +289,11 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
 {
     const bool bMounted = Attacker.IsHumvee();
     const FVector Muzzle = Attacker.FireVisual(SoldierIndex, Target, Now, true);
-    const FVector Impact = Target.GetActorLocation() + FVector(0, 0, 20.0);
+    const bool bAimNearTarget = FMath::FRand() < (bMounted ? MountedHitChance : GrenadierHitChance);
+    const double Angle = FMath::FRandRange(0.0f, 2.0f * UE_PI);
+    const double Offset = bAimNearTarget ? FMath::FRandRange(45.0f, 225.0f) : FMath::FRandRange(325.0f, 815.0f);
+    const FVector2D Ground = Target.GetGroundPosition() + (Offset / 100.0) * FVector2D(FMath::Cos(Angle), FMath::Sin(Angle));
+    const FVector Impact(Ground.X * 100.0, Ground.Y * 100.0, Environment->SurfaceZ(Ground) * 100.0 + 4.0);
     ShotEffects.Add({Muzzle, Impact, Now, Attacker.GetSide(), ERiverfrontShotKind::Grenade});
     PendingGrenades.Add({&Attacker, &Target, Impact, Now + RiverfrontGrenadeFlight, Damage});
     USoundBase* LaunchSound = bMounted ? MountedGrenadeLaunchSound.Get() : GrenadeLaunchSound.Get();
@@ -266,8 +304,22 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
     }
     const TCHAR* Team = bMounted ? TEXT("MOUNT") :
         (Attacker.GetSoldierSpec(SoldierIndex).Team == ERiverfrontTeam::Alpha ? TEXT("ALPHA") : TEXT("BRAVO"));
-    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_GRENADE_LAUNCH squad=%s team=%s target=%s time=%.3f"),
-        *Attacker.GetCallsign(), Team, *Target.GetCallsign(), Now);
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_GRENADE_LAUNCH squad=%s team=%s target=%s time=%.3f near=%d x=%.2f y=%.2f"),
+        *Attacker.GetCallsign(), Team, *Target.GetCallsign(), Now, bAimNearTarget, Ground.X, Ground.Y);
+}
+
+USoundBase* ARiverfrontController::PlaySpatialTake(const TArray<TObjectPtr<USoundBase>>& Bank, int32& Last,
+    const FVector& Position, float Volume, USoundAttenuation* Attenuation)
+{
+    if (Bank.IsEmpty())
+    {
+        return nullptr;
+    }
+    Last = Bank.Num() > 1 && Last != INDEX_NONE ? (Last + FMath::RandRange(1, Bank.Num() - 1)) % Bank.Num()
+                                                : FMath::RandHelper(Bank.Num());
+    USoundBase* Sound = Bank[Last];
+    UGameplayStatics::PlaySoundAtLocation(this, Sound, Position, Volume, 1.0f, 0.0f, Attenuation);
+    return Sound;
 }
 
 void ARiverfrontController::ResolveGrenadeImpacts(double Now)
@@ -279,20 +331,39 @@ void ARiverfrontController::ResolveGrenadeImpacts(double Now)
             return false;
         }
         const ARiverfrontUnit* Attacker = Grenade.Attacker.Get();
-        if (GrenadeImpactSound)
-        {
-            const float Volume = Attacker && Attacker->IsHumvee() ? 0.38f : 0.54f;
-            UGameplayStatics::PlaySoundAtLocation(this, GrenadeImpactSound, Grenade.Impact, Volume, 1.0f, 0.0f, WeaponAttenuation);
-        }
+        GetWorld()->SpawnActor<ARiverfrontGrenadeImpact>(Grenade.Impact, FRotator::ZeroRotator);
         ARiverfrontUnit* Target = Grenade.Target.Get();
+        if (Grenade.Kind == ERiverfrontShotKind::Mortar)
+        {
+            USoundBase* Cue = PlaySpatialTake(MortarImpactSounds, LastMortarImpact, Grenade.Impact, 1.f, WeaponAttenuation);
+            int32 Affected = 0;
+            if (!bEncounterEnded)
+            {
+                for (ARiverfrontUnit* Unit : Units)
+                {
+                    if (Unit->IsAlive() && FVector::DistSquaredXY(Unit->GetActorLocation(), Grenade.Impact) <=
+                        FMath::Square(RiverfrontMortarEffectRadius * 100.0))
+                    {
+                        ApplyCombatDamage(*Unit, Attacker, Grenade.Damage);
+                        ++Affected;
+                    }
+                }
+            }
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_IMPACT affected=%d time=%.3f cue=%s"), Affected, Now, *GetNameSafe(Cue));
+            OnMortarImpact(Grenade.MortarMissionId, Grenade.Impact, Now);
+            return true;
+        }
+        const float Volume = Attacker && Attacker->IsHumvee() ? .71f : .85f;
+        USoundBase* ImpactCue = PlaySpatialTake(GrenadeImpactSounds, LastGrenadeImpactSound, Grenade.Impact, Volume, WeaponAttenuation);
         const bool bHit = !bEncounterEnded && Target && Target->IsAlive() &&
-            FVector::DistSquaredXY(Target->GetActorLocation(), Grenade.Impact) <= FMath::Square(260.0);
+            FVector::DistSquaredXY(Target->GetActorLocation(), Grenade.Impact) <= FMath::Square(GrenadeHitReach);
         if (bHit)
         {
             ApplyCombatDamage(*Target, Attacker, Grenade.Damage);
         }
-        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_GRENADE_IMPACT hit=%d time=%.3f attacker=%s target_hp=%d"),
-            bHit, Now, Attacker ? *Attacker->GetCallsign() : TEXT("UNKNOWN"), Target ? Target->GetCombat().Health : 0);
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_GRENADE_IMPACT hit=%d time=%.3f attacker=%s target_hp=%d cue=%s"),
+            bHit, Now, Attacker ? *Attacker->GetCallsign() : TEXT("UNKNOWN"), Target ? Target->GetCombat().Health : 0,
+            ImpactCue ? *ImpactCue->GetName() : TEXT("NONE"));
         return true;
     });
 }
@@ -313,8 +384,9 @@ void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
         const double HitAge = Age - Travel;
         const bool bArmor = Shot.Kind == ERiverfrontShotKind::Armor;
         const bool bAutomatic = Shot.Kind == ERiverfrontShotKind::Automatic;
-        const bool bGrenade = Shot.Kind == ERiverfrontShotKind::Grenade;
-        const double Scale = bGrenade ? 1.57 : (bArmor ? 1.0 : (bAutomatic ? 0.76 : 0.56));
+        const bool bArc = Shot.HasArc();
+        const bool bMortar = Shot.Kind == ERiverfrontShotKind::Mortar;
+        const double Scale = bArc ? 1.57 : (bArmor ? 1.0 : (bAutomatic ? 0.76 : 0.56));
         FVector2D Muzzle, Impact;
         const bool bMuzzleVisible = Controller.ProjectWorldLocationToScreen(Shot.Muzzle, Muzzle);
         const bool bImpactVisible = Controller.ProjectWorldLocationToScreen(Shot.Impact, Impact);
@@ -326,14 +398,15 @@ void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
             Glow(*Canvas, Muzzle, (2.0 + 3.0 * Flash) * Scale, FLinearColor(1.0f, 0.95f, 0.75f, Flash));
         }
 
-        if (bGrenade && Flight < 1.0)
+        if (bArc && Flight < 1.0)
         {
             FVector2D Previous = FVector2D::ZeroVector;
             bool bPreviousVisible = false;
             for (int32 Sample = 0; Sample <= 5; ++Sample)
             {
                 const double Progress = FMath::Max(0.0, Flight - (5 - Sample) * 0.039);
-                const FVector OnArc = FMath::Lerp(Shot.Muzzle, Shot.Impact, Progress) + FVector(0, 0, 2160.0 * Progress * (1.0 - Progress));
+                const double ArcHeight = bMortar ? 6800.0 : 2160.0;
+                const FVector OnArc = FMath::Lerp(Shot.Muzzle, Shot.Impact, Progress) + FVector(0, 0, ArcHeight * Progress * (1.0 - Progress));
                 FVector2D Point;
                 const bool bVisible = Controller.ProjectWorldLocationToScreen(OnArc, Point);
                 if (bVisible)
@@ -351,7 +424,7 @@ void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
                 bPreviousVisible = bVisible;
             }
         }
-        else if (!bGrenade && bMuzzleVisible && bImpactVisible && Flight < 1.38)
+        else if (!bArc && bMuzzleVisible && bImpactVisible && Flight < 1.38)
         {
             const FVector2D Tip = FMath::Lerp(Muzzle, Impact, FMath::Min(Flight + 0.32, 1.0));
             const FVector2D Tail = FMath::Lerp(Muzzle, Impact, FMath::Clamp(Flight - 0.44, 0.0, 1.0));
@@ -360,7 +433,7 @@ void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
             DrawLine(Tail.X, Tail.Y, Tip.X, Tip.Y, Streak, bArmor ? 2.4f : (bAutomatic ? 1.67f : 1.45f));
         }
 
-        if (bImpactVisible && HitAge >= 0.0)
+        if (!bArc && bImpactVisible && HitAge >= 0.0)
         {
             const double Fade = FMath::Clamp(1.0 - HitAge / Shot.ImpactDuration(), 0.0, 1.0);
             const FVector2D Dust = Impact + FVector2D(3.5, -11.0) * (1.0 - Fade) * Scale;
@@ -369,7 +442,7 @@ void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
 
             if (HitAge < 0.16)
             {
-                const float SparkScale = HitAge * (bArmor || bGrenade ? 103.0 : 61.0);
+                const float SparkScale = HitAge * (bArmor ? 103.0 : 61.0);
                 for (const FVector2D& Direction : {FVector2D(-0.91, -0.28), FVector2D(-0.31, -1.0),
                     FVector2D(0.35, -0.76), FVector2D(0.92, -0.37)})
                 {

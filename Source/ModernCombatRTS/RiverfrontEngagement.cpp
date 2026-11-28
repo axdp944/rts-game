@@ -16,6 +16,11 @@ int32 ARiverfrontController::GetActiveCount(ERiverfrontSide Side) const
 
 void ARiverfrontController::IssueAttack(ARiverfrontUnit& Target)
 {
+    if (Selected && Selected->IsMortar())
+    {
+        RequestMortarFire(Target.GetGroundPosition());
+        return;
+    }
     if (Selected && Selected->OrderAttack(Target))
     {
         Notice.Reset();
@@ -29,6 +34,14 @@ void ARiverfrontController::StopSelected()
     if (!bOperational && Selected)
     {
         Selected->StopOrders();
+        if (Selected->IsMortar())
+        {
+            CancelMortarMission();
+            if (MortarMode == ERiverfrontMortarMode::Attached)
+            {
+                MortarSupportSquad.Reset();
+            }
+        }
         Notice.Reset();
     }
 }
@@ -63,12 +76,14 @@ void ARiverfrontController::TickCombat()
     const double Now = GetWorld()->GetTimeSeconds();
     ShotEffects.RemoveAll([Now](const FRiverfrontShotEffect& Shot) { return Shot.EndTime() <= Now; });
     ResolveGrenadeImpacts(Now);
+    TickMortarRadio(Now);
     UpdateCombatPresentation(Now);
 
     if (bEncounterEnded)
     {
         return;
     }
+    UpdateMortarMission(Now);
 
     struct FVolley
     {
@@ -81,7 +96,7 @@ void ARiverfrontController::TickCombat()
     TArray<FVolley, TInlineAllocator<9>> Volleys;
     for (ARiverfrontUnit* Unit : Units)
     {
-        if (!Unit->IsAlive())
+        if (!Unit->IsAlive() || Unit->IsMortar())
         {
             continue;
         }
@@ -136,6 +151,7 @@ void ARiverfrontController::TickCombat()
     if (GetActiveCount(ERiverfrontSide::Allied) == 0 || GetActiveCount(ERiverfrontSide::Opfor) == 0)
     {
         bEncounterEnded = true;
+        CancelMortarMission();
         PendingShots.Reset();
         SpeakingSquad.Reset();
         for (ARiverfrontUnit* Unit : Units)
@@ -367,8 +383,8 @@ void ARiverfrontController::RunHumveeCapture()
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_HUMVEE_READY x=%.2f y=%.2f target_hp=%d"),
             Selected->GetGroundPosition().X, Selected->GetGroundPosition().Y, Target.GetCombat().Health);
         IssueAttack(Target);
-        Focus = (Selected->GetGroundPosition() + Target.GetGroundPosition()) * 0.5;
-        Zoom = 0.28;
+        Focus = FMath::Lerp(Selected->GetGroundPosition(), Target.GetGroundPosition(), bCaptureGrenadeFrames ? 0.60 : 0.50);
+        Zoom = bCaptureGrenadeFrames ? 0.34 : 0.28;
         HighAngle();
         CaptureStage = 8;
         UpdateCamera(0.0f, true);

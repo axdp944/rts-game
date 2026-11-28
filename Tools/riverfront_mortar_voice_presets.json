@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "model": {
+    "name": "Qwen3-TTS-12Hz-1.7B-CustomVoice",
+    "local_path": "Intermediate/RiverfrontMortarSound/qwen",
+    "speaker_preset": "Ryan",
+    "language": "English",
+    "runtime": {
+      "python": "3.11.18",
+      "qwen_tts": "0.1.1",
+      "pytorch": "2.7.1+cu126",
+      "device": "NVIDIA TITAN RTX",
+      "dtype": "float16",
+      "attention": "sdpa"
+    }
+  },
+  "presets": {
+    "observer_ryan_candidate_02": {
+      "status": "baseline_for_comparison",
+      "user_feedback": "The third transmission voice in sample 01 was preferred. The single-voice follow-up is okay but not great. Try a different voice approach next; retain this preset for comparison.",
+      "speaker_direction": "American English. Field observer on a radio. Lower-mid register with a slightly rough edge; calm and focused, compact procedural rhythm, restrained urgency. Speak naturally as if directing a teammate outdoors, not as an announcer. Keep the same voice identity and level of intensity. Enunciate coordinates in measured groups.",
+      "generation": {
+        "method": "generate_custom_voice",
+        "max_new_tokens": 128,
+        "seed_expression": "8010 + line_number (1-based)",
+        "other_sampling_parameters": "Qwen3-TTS library defaults"
+      },
+      "lines": [
+        "Steel Rain, this is Viper One. Adjust fire, polar. Over.",
+        "Direction one-six-zero-zero, distance eight hundred. Enemy squad in the open. Over.",
+        "Short and left. Correction: left fifty, add one hundred. Over."
+      ],
+      "radio_processing": {
+        "implementation": "Tools/create_riverfront_mortar_radio.py: radioise() then receiver_output()",
+        "handset_preset": "Alpha",
+        "handset_parameters": {
+          "band_low_hz": 360,
+          "band_high_hz": 3250,
+          "presence_center_hz": 1760,
+          "drive": 1.5,
+          "receiver_noise": 0.009
+        },
+        "output_sample_rate_hz": 24000,
+        "output_channels": 1,
+        "inter_line_gap_seconds": 0.42,
+        "background_bed": false
+      },
+      "review_artifact": "ReferenceArchive/Riverfront/M224-light-mortar/audio-reviews/riverfront-artillery-observer-voice-only-02.wav",
+      "review_sha256": "6eac00e21aa70aa17714893bc235cf982697ff11bd44f012245545cdc7946cb0"
+    }
+  }
+}

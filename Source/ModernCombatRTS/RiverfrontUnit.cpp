@@ -45,6 +45,12 @@ void ARiverfrontUnit::Initialize(ARiverfrontEnvironment* InEnvironment, FString 
         Combat.Range = 44.0f;
         Combat.Interval = 2.15;
     }
+    else if (IsMortar())
+    {
+        Combat.MaxHealth = 76;
+        Combat.Health = Combat.MaxHealth;
+        Combat.Damage = 0;
+    }
     SetActorLocation(FVector(Position.X, Position.Y, Environment->SurfaceZ(Position)) * Centimeters);
     SetActorRotation(FRotator(0, IsVehicle() ? 12.0 : -12.0, 0));
     TurretAimYaw = GetActorRotation().Yaw;
@@ -60,6 +66,11 @@ void ARiverfrontUnit::Initialize(ARiverfrontEnvironment* InEnvironment, FString 
         BuildArmoredVehicle();
         return;
     }
+    if (IsMortar())
+    {
+        BuildMortar();
+        return;
+    }
 
     const uint32 SquadHash = GetTypeHash(Callsign);
     Combat.Interval += 0.10 * double(SquadHash % 5) - 0.20;
@@ -71,6 +82,75 @@ void ARiverfrontUnit::Initialize(ARiverfrontEnvironment* InEnvironment, FString 
         BuildSoldier(Roster[Index], Index);
     }
     AnimateSquad(GetWorld()->GetTimeSeconds(), 0.25f, false);
+}
+
+void ARiverfrontUnit::BuildMortar()
+{
+    for (const double SideOffset : {-1.65, 1.60})
+    {
+        USceneComponent* Station = Pivot(GetRootComponent(), {0.2, SideOffset, 0});
+        MeshPart(Environment->GetInfantryMesh("LightMortar"), nullptr, FTransform::Identity, Station);
+        MortarStations.Add(Station);
+    }
+    Soldiers.Reserve(UE_ARRAY_COUNT(RiverfrontMortarRoster));
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(RiverfrontMortarRoster); ++Index)
+    {
+        BuildSoldier(RiverfrontMortarRoster[Index], Index);
+    }
+    AnimateSquad(GetWorld()->GetTimeSeconds(), .25f, false);
+    UpdateMortarVisual(GetWorld()->GetTimeSeconds());
+}
+
+void ARiverfrontUnit::SetMortarAttached(bool bAttached)
+{
+    if (bMortarAttached == bAttached)
+    {
+        return;
+    }
+    bMortarAttached = bAttached;
+    if (bAttached)
+    {
+        MortarRallyPoint = GroundPosition;
+        MortarReserveTransforms.Add(MortarStations[1]->GetComponentTransform());
+        for (int32 Index = 3; Index < Soldiers.Num(); ++Index)
+        {
+            MortarReserveTransforms.Add(Soldiers[Index].Root->GetComponentTransform());
+        }
+    }
+    else
+    {
+        MortarStations[1]->SetRelativeLocation(FVector(20, 160, 0));
+        MortarReserveTransforms.Reset();
+    }
+    MortarReadyAt = GetWorld()->GetTimeSeconds() + 0.85;
+    UpdateMortarVisual(GetWorld()->GetTimeSeconds());
+}
+
+void ARiverfrontUnit::UpdateMortarVisual(double Now)
+{
+    for (int32 Index = 0; Index < MortarStations.Num(); ++Index)
+    {
+        USceneComponent* Station = MortarStations[Index];
+        if (Index == 1 && bMortarAttached)
+        {
+            Station->SetWorldTransform(MortarReserveTransforms[0]);
+            Station->SetVisibility(true, true);
+            for (int32 Crew = 3; Crew < Soldiers.Num(); ++Crew)
+            {
+                Soldiers[Crew].Root->SetWorldTransform(MortarReserveTransforms[Crew - 2]);
+            }
+            continue;
+        }
+        const FVector World = Station->GetComponentLocation() / Centimeters;
+        Station->SetRelativeLocation(FVector(Station->GetRelativeLocation().X, Station->GetRelativeLocation().Y,
+            (Environment->SurfaceZ({World.X, World.Y}) - GetActorLocation().Z / Centimeters) * Centimeters));
+        Station->SetVisibility(IsMortarReady(Now), true);
+    }
+}
+
+FVector ARiverfrontUnit::MortarLaunchPoint(int32 TeamIndex) const
+{
+    return MortarStations[TeamIndex]->GetComponentTransform().TransformPosition(FVector(57, 0, 111));
 }
 
 void ARiverfrontUnit::AdvanceAutomaticBurst(double NextAt)
@@ -151,7 +231,7 @@ bool ARiverfrontUnit::OrderMove(FVector2D Destination)
 
 bool ARiverfrontUnit::PlanMove(FVector2D Destination)
 {
-    const float Clearance = IsHumvee() ? 1.32f : (IsVehicle() ? 1.55f : 0.95f);
+    const float Clearance = IsHumvee() ? 1.32f : ((IsVehicle() || IsMortar()) ? 1.55f : 0.95f);
     TArray<FVector2D> NewPath = FindRiverfrontPath(*Environment, GroundPosition, Destination, Clearance);
     if (NewPath.IsEmpty())
     {
@@ -159,13 +239,17 @@ bool ARiverfrontUnit::PlanMove(FVector2D Destination)
     }
     Path = MoveTemp(NewPath);
     NextPoint = 0;
+    if (IsMortar())
+    {
+        MortarReadyAt = GetWorld()->GetTimeSeconds() + 0.85;
+    }
     return true;
 }
 
 void ARiverfrontUnit::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
-    const double Speed = IsHumvee() ? 12.5 : (IsVehicle() ? 9.2 : 5.1);
+    const double Speed = IsHumvee() ? 12.5 : (IsVehicle() ? 9.2 : (IsMortar() ? 5.4 : 5.1));
     double Step = DeltaSeconds * Speed;
     FVector2D Direction = FVector2D::ZeroVector;
     while (IsMoving() && Step > 0)
@@ -204,6 +288,14 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
         }
     }
     const double Now = GetWorld()->GetTimeSeconds();
+    if (IsMortar())
+    {
+        if (!Direction.IsNearlyZero())
+        {
+            MortarReadyAt = Now + 0.85;
+        }
+        UpdateMortarVisual(Now);
+    }
     if (IsVehicle())
     {
         AnimateVehicle(Now, DeltaSeconds);
@@ -257,7 +349,7 @@ bool ARiverfrontUnit::IsOpponent(const ARiverfrontUnit& Other) const
 
 bool ARiverfrontUnit::OrderAttack(ARiverfrontUnit& Target)
 {
-    if (!IsAlive() || !Target.IsAlive() || !IsOpponent(Target))
+    if (IsMortar() || !IsAlive() || !Target.IsAlive() || !IsOpponent(Target))
     {
         return false;
     }
@@ -269,7 +361,7 @@ bool ARiverfrontUnit::OrderAttack(ARiverfrontUnit& Target)
 
 bool ARiverfrontUnit::CanDirectFire(const ARiverfrontUnit& Target) const
 {
-    return IsAlive() && Target.IsAlive() && IsOpponent(Target) && CanFireFrom(GroundPosition, Target);
+    return !IsMortar() && IsAlive() && Target.IsAlive() && IsOpponent(Target) && CanFireFrom(GroundPosition, Target);
 }
 
 bool ARiverfrontUnit::CanFireFrom(FVector2D From, const ARiverfrontUnit& Target) const

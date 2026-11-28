@@ -63,6 +63,15 @@ inline constexpr FRiverfrontSoldierSpec RiverfrontOpforRoster[] = {
     {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Launcher, ERiverfrontSquadWeapon::RPG, ERiverfrontIdlePose::Scan, -2.25, .02},
 };
 
+inline constexpr FRiverfrontSoldierSpec RiverfrontMortarRoster[] = {
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::TeamLeader, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan, -1.28, -3.00},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, 0.25, -2.45},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, -1.05, -1.03},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::TeamLeader, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan, -1.50, 2.80},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, 0.25, 2.40},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, -1.08, .95},
+};
+
 // The actor owns these components through AddInstanceComponent.
 struct FRiverfrontSoldierVisual
 {

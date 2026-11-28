@@ -12,7 +12,7 @@ class UStaticMesh;
 class USkeletalMesh;
 enum class ERiverShape : uint8;
 
-enum class ERiverfrontUnitType : uint8 { Infantry, Armor, Humvee };
+enum class ERiverfrontUnitType : uint8 { Infantry, Armor, Humvee, Mortar };
 
 UCLASS()
 class ARiverfrontUnit : public AActor
@@ -46,10 +46,17 @@ public:
     const FRiverfrontCombatState& GetCombat() const { return Combat; }
     ARiverfrontUnit* GetAttackTarget() const { return AttackTarget; }
     bool IsAttackRouteBlocked() const { return bAttackRouteBlocked; }
-    bool IsVehicle() const { return Type != ERiverfrontUnitType::Infantry; }
+    bool IsVehicle() const { return Type == ERiverfrontUnitType::Armor || IsHumvee(); }
     bool IsInfantry() const { return Type == ERiverfrontUnitType::Infantry; }
     bool IsOpforInfantry() const { return IsInfantry() && Side == ERiverfrontSide::Opfor; }
+    bool IsMortar() const { return Type == ERiverfrontUnitType::Mortar; }
     bool IsHumvee() const { return Type == ERiverfrontUnitType::Humvee; }
+    void SetMortarAttached(bool bAttached);
+    bool IsMortarSplit() const { return bMortarAttached; }
+    FVector2D GetMortarRallyPoint() const { return MortarRallyPoint; }
+    FVector MortarReserveMarker() const { return MortarReserveTransforms[0].GetLocation() + FVector(0, 0, 190); }
+    bool IsMortarReady(double Now) const { return !IsMoving() && Now >= MortarReadyAt; }
+    FVector MortarLaunchPoint(int32 TeamIndex) const;
     bool IsMoving() const { return NextPoint < Path.Num(); }
     int32 GetSoldierCount() const { return Soldiers.Num(); }
     const FRiverfrontSoldierSpec& GetSoldierSpec(int32 Index) const;
@@ -76,6 +83,8 @@ private:
     void PoseSoldierArm(FRiverfrontSoldierVisual& Soldier, int32 Limb, const FRotator& RestPose, double GripBlend, double Prone);
     void BuildArmoredVehicle();
     void BuildHumvee();
+    void BuildMortar();
+    void UpdateMortarVisual(double Now);
     void AnimateVehicle(double Now, float DeltaSeconds);
 
     UPROPERTY()
@@ -92,6 +101,9 @@ private:
 
     UPROPERTY()
     TArray<TObjectPtr<USceneComponent>> HumveeWheels;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USceneComponent>> MortarStations;
 
     FRiverfrontCombatState Combat;
     TArray<FRiverfrontSoldierVisual> Soldiers;
@@ -112,4 +124,8 @@ private:
     uint32 OrderRevision = 0;
     ERiverfrontUnitType Type = ERiverfrontUnitType::Infantry;
     double HumveeWheelPitch = 0.0;
+    double MortarReadyAt = 0.0;
+    bool bMortarAttached = false;
+    FVector2D MortarRallyPoint = FVector2D::ZeroVector;
+    TArray<FTransform, TInlineAllocator<4>> MortarReserveTransforms;
 };

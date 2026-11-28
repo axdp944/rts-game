@@ -10,6 +10,7 @@
 
 # Python asset tooling
 __pycache__/
+/.venv-radio-fx/
 
 # Local Riverfront reference media
 /ReferenceArchive/

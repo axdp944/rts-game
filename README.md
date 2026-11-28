@@ -68,6 +68,8 @@ The shipment demonstration remains available under Tab. Combat currently uses he
 
 ## Verification and asset sources
 
+The standalone [radio effects CLI](docs/radio-fx-cli.md) analyzes reference recordings, prepares clean dry speech through an optional TTS backend hook, and applies configurable tactical handset DSP using `radio_fx.py`.
+
 The Unreal automation test `ModernCombatRTS.Riverfront.ShipmentCreditsOnce` checks that the cargo is unavailable in transit and credits the receiving unit exactly once. The packaged build accepts `-RiverfrontCaptureDir=<absolute-path>` to exercise a squad move, both cameras, and the shipment handoff. Add `-RiverfrontFrames` to capture the review sequence as numbered PNGs or `-RiverfrontHumveeProof` to capture Jackal 1 moving and engaging a target.
 
 The industrial geometry, terrain layout, vehicles, and OPFOR squad silhouettes are original prototype geometry. The M16, MK 19, and armor effects and the temporary squad voices are synthesized. To regenerate the voices, run `Tools/create_riverfront_squad_voice.ps1`, then run `Tools/create_riverfront_weapon_audio.py` with the Unreal Python commandlet. The import script reads the three M4 shots and three M249 bursts in `Tools/RiverfrontAudio` and saves them as uncompressed PCM Sound Waves. The imported surface maps and tree are CC0 assets from Poly Haven. The tree was simplified for real-time use. The included Unreal assets are sufficient to build and run. [Poly Haven license](https://polyhaven.com/license)

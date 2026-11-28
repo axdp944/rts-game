@@ -5,6 +5,7 @@ The [local archive](../ReferenceArchive/Riverfront/) preserves the original refe
 | Model or system | Archived material |
 | --- | --- |
 | [US infantry](../ReferenceArchive/Riverfront/US-infantry/) | Soldier faces, packs, plate carriers, covered ACH helmets, ComTac-style headsets, eyewear, and rank patches. Includes headgear photo references, the humanoid pipeline guide and example recording, studio previews, and in-game posture and idle-walk reviews. [Headgear source notes](../ReferenceArchive/Riverfront/US-infantry/source-notes.md) |
+| [Taliban infantry](../ReferenceArchive/Riverfront/Taliban-infantry/) | Three wardrobe studies and a six-person OPFOR squad with four small-arms props and a spare-rocket pack. [Reference gallery](../ReferenceArchive/Riverfront/Taliban-infantry/visual-references.md) · [Character studies](model-notes/taliban-infantry.md) · [Squad model and import notes](model-notes/riverfront-opfor-squad.md) |
 | [M4A1](../ReferenceArchive/Riverfront/M4A1/) | Reference photos for the receiver, stock, magazines, optics, handguards, accessories, and carry poses. Includes the four-variant comparison and packaged close-ups. [Video references](../ReferenceArchive/Riverfront/M4A1/video-references.md) |
 | [M249 SAW](../ReferenceArchive/Riverfront/M249/) | Close-ups and automatic-weapon audio review captures. [Video references](../ReferenceArchive/Riverfront/M249/video-references.md) |
 | [M16A1 + M203](../ReferenceArchive/Riverfront/M16A1-M203/) | Grenadier close-ups from the infantry art, posture, and carbine review builds. |

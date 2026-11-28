@@ -279,15 +279,29 @@ void ARiverfrontController::RunSquadCapture()
 
 void ARiverfrontController::RunInfantryArtCapture()
 {
-    const int32 Reviews[] = {0, 1, 2, 3, 4, 10};
-    const TCHAR* Filenames[] = {TEXT("infantry-m4a1"), TEXT("infantry-m4a1-holo"), TEXT("infantry-m4a1-reddot"),
+    const bool bOpfor = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontOpforArt"));
+    static constexpr int32 Reviews[] = {0, 1, 2, 3, 4, 10};
+    static const TCHAR* Filenames[] = {TEXT("infantry-m4a1"), TEXT("infantry-m4a1-holo"), TEXT("infantry-m4a1-reddot"),
         TEXT("infantry-m4a1-iron"), TEXT("infantry-m249"), TEXT("infantry-grenadier")};
-    if (CaptureStage >= UE_ARRAY_COUNT(Reviews))
+    if (CaptureStage >= (bOpfor ? UE_ARRAY_COUNT(RiverfrontOpforRoster) : UE_ARRAY_COUNT(Reviews)))
     {
         return;
     }
-    Selected = Units[2];
-    ReviewSoldier = Reviews[CaptureStage];
+    if (bOpfor)
+    {
+        const auto* Unit = Units.FindByPredicate([](const ARiverfrontUnit* Search) { return Search->IsOpforInfantry(); });
+        if (!Unit)
+        {
+            return;
+        }
+        Selected = *Unit;
+        ReviewSoldier = CaptureStage;
+    }
+    else
+    {
+        Selected = Units[2];
+        ReviewSoldier = Reviews[CaptureStage];
+    }
     const FVector Subject = Selected->SoldierDisplayPosition(ReviewSoldier) / 100.0;
     Focus = {Subject.X, Subject.Y};
     bLowAngle = true;
@@ -295,7 +309,7 @@ void ARiverfrontController::RunInfantryArtCapture()
     UpdateCamera(0.0f, true);
     if (CaptureTime >= 1.7 + CaptureStage * 1.14)
     {
-        Capture(Filenames[CaptureStage]);
+        Capture(bOpfor ? FString::Printf(TEXT("opfor-%02d"), ReviewSoldier + 1) : FString(Filenames[CaptureStage]));
         ++CaptureStage;
     }
 }

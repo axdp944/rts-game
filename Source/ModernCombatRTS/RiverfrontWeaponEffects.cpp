@@ -81,13 +81,13 @@ void ARiverfrontController::PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverf
         return;
     }
 
-    const int32 OpeningSoldier = FMath::RandBool() ? RiverfrontAlphaLeader : RiverfrontBravoLeader;
+    const int32 OpeningSoldier = Attacker.GetTeamLeader(FMath::RandBool() ? ERiverfrontTeam::Alpha : ERiverfrontTeam::Bravo);
     const uint32 OrderRevision = Attacker.GetOrderRevision();
     PendingShots.Add({&Attacker, &Target, Now + FMath::FRandRange(0.23f, 0.30f), OrderRevision, OpeningSoldier});
     TArray<int32, TInlineAllocator<RiverfrontSquadSize>> FiringOrder;
     for (int32 Index = 0; Index < Attacker.GetSoldierCount(); ++Index)
     {
-        if (Index != OpeningSoldier)
+        if (Index != OpeningSoldier && Attacker.GetSoldierSpec(Index).Weapon != ERiverfrontSquadWeapon::RPG)
         {
             FiringOrder.Add(Index);
         }
@@ -98,12 +98,12 @@ void ARiverfrontController::PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverf
         const int32 Next = FMath::RandRange(0, FiringOrder.Num() - 1);
         const int32 SoldierIndex = FiringOrder[Next];
         FiringOrder.RemoveAtSwap(Next, EAllowShrinking::No);
-        const FRiverfrontSoldierSpec& Soldier = RiverfrontSquadRoster[SoldierIndex];
+        const FRiverfrontSoldierSpec& Soldier = Attacker.GetSoldierSpec(SoldierIndex);
         const ERiverfrontSquadWeapon Weapon = Soldier.Weapon;
-        if (Weapon == ERiverfrontSquadWeapon::M249SAW)
+        if (Weapon == ERiverfrontSquadWeapon::M249SAW || Weapon == ERiverfrontSquadWeapon::PKM)
         {
             // Put a single, alternating gunner in each volley at a steadier point in the mix.
-            if (Soldier.Team == Attacker.GetNextAutomaticTeam())
+            if (Weapon == ERiverfrontSquadWeapon::PKM || Soldier.Team == Attacker.GetNextAutomaticTeam())
             {
                 const double BurstTime = FMath::Max(Now + FMath::FRandRange(0.68f, 1.03f), Attacker.GetNextAutomaticBurstAt());
                 const int32 Variation = FMath::RandHelper(UE_ARRAY_COUNT(AutomaticRolls));
@@ -181,7 +181,7 @@ void ARiverfrontController::UpdateCombatPresentation(double Now)
         return;
     }
     USoundBase* Voice = bVoiceReply ? SquadVoiceReplies[VoicePair].Get() : SquadVoiceCalls[VoicePair].Get();
-    const int32 Leader = bVoiceReply ? RiverfrontBravoLeader : RiverfrontAlphaLeader;
+    const int32 Leader = Speaker->GetTeamLeader(bVoiceReply ? ERiverfrontTeam::Bravo : ERiverfrontTeam::Alpha);
     UGameplayStatics::PlaySoundAtLocation(this, Voice, Speaker->SpeakerPosition(Leader), 0.95f, 1.0f, 0.0f, WeaponAttenuation);
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SQUAD_VOICE squad=%s speaker=%s cue=%s"),
         *Speaker->GetCallsign(), bVoiceReply ? TEXT("BRAVO") : TEXT("ALPHA"), *Voice->GetName());
@@ -200,8 +200,9 @@ void ARiverfrontController::EmitShot(ARiverfrontUnit& Attacker, const ARiverfron
     double Now, int32 AudioVariation)
 {
     const bool bArmor = Attacker.IsVehicle();
-    const bool bAutomatic = !bArmor && RiverfrontSquadRoster[SoldierIndex].Weapon == ERiverfrontSquadWeapon::M249SAW;
-    const bool bCarbine = !bArmor && RiverfrontSquadRoster[SoldierIndex].Weapon == ERiverfrontSquadWeapon::M4A1;
+    const ERiverfrontSquadWeapon Weapon = bArmor ? ERiverfrontSquadWeapon::M4A1 : Attacker.GetSoldierSpec(SoldierIndex).Weapon;
+    const bool bAutomatic = Weapon == ERiverfrontSquadWeapon::M249SAW || Weapon == ERiverfrontSquadWeapon::PKM;
+    const bool bCarbine = !bArmor && Weapon == ERiverfrontSquadWeapon::M4A1;
     const FVector Impact = Target.GetActorLocation() + FVector(0, 0, Target.IsVehicle() ? 130 : 115)
         + (bArmor ? FVector::ZeroVector : FVector(FMath::FRandRange(-140.0f, 140.0f), FMath::FRandRange(-140.0f, 140.0f), -24.0));
     const FVector Muzzle = Attacker.FireVisual(SoldierIndex, Target, Now);
@@ -233,7 +234,7 @@ void ARiverfrontController::EmitShot(ARiverfrontUnit& Attacker, const ARiverfron
             if (bCaptureSquad)
             {
                 UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUTOMATIC_BURST squad=%s team=%s cue=%s start=%.3f duration=%.3f"),
-                    *Attacker.GetCallsign(), RiverfrontSquadRoster[SoldierIndex].Team == ERiverfrontTeam::Alpha ? TEXT("ALPHA") : TEXT("BRAVO"),
+                    *Attacker.GetCallsign(), Attacker.GetSoldierSpec(SoldierIndex).Team == ERiverfrontTeam::Alpha ? TEXT("ALPHA") : TEXT("BRAVO"),
                     *Sound->GetName(), Now, Sound->GetDuration());
             }
         }
@@ -264,7 +265,7 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
         UGameplayStatics::PlaySoundAtLocation(this, LaunchSound, Muzzle, bMounted ? 0.49f : 0.57f, Pitch, 0.0f, WeaponAttenuation);
     }
     const TCHAR* Team = bMounted ? TEXT("MOUNT") :
-        (RiverfrontSquadRoster[SoldierIndex].Team == ERiverfrontTeam::Alpha ? TEXT("ALPHA") : TEXT("BRAVO"));
+        (Attacker.GetSoldierSpec(SoldierIndex).Team == ERiverfrontTeam::Alpha ? TEXT("ALPHA") : TEXT("BRAVO"));
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_GRENADE_LAUNCH squad=%s team=%s target=%s time=%.3f"),
         *Attacker.GetCallsign(), Team, *Target.GetCallsign(), Now);
 }

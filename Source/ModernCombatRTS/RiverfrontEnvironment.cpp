@@ -134,6 +134,21 @@ void ARiverfrontEnvironment::Build()
         checkf(Mesh, TEXT("Missing Riverfront carbine mesh %s"), Art.Mesh);
         InfantryMeshes.Add(FName(Art.Mesh), Mesh);
     }
+    const FString OpforFolder = TEXT("/Game/Riverfront/Infantry/OPFOR/");
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(RiverfrontOpforRoster); ++Index)
+    {
+        const FString Name = FString::Printf(TEXT("SK_OPFOR_%02d"), Index + 1);
+        USkeletalMesh* Body = LoadObject<USkeletalMesh>(nullptr, *(OpforFolder + Name + TEXT(".") + Name));
+        checkf(Body, TEXT("Missing OPFOR infantry body %s"), *Name);
+        OpforInfantryBodies.Add(Body);
+    }
+    for (const TCHAR* Name : {TEXT("OPFOR_AK47"), TEXT("OPFOR_PKM"), TEXT("OPFOR_SVD"), TEXT("OPFOR_RPG"), TEXT("OPFOR_RPGPack")})
+    {
+        const FString Asset = FString(TEXT("SM_")) + Name;
+        UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *(OpforFolder + Asset + TEXT(".") + Asset));
+        checkf(Mesh, TEXT("Missing OPFOR equipment %s"), Name);
+        InfantryMeshes.Add(FName(Name), Mesh);
+    }
     Surfaces.Add("InfantryPaint", LoadObject<UMaterialInterface>(nullptr,
         TEXT("/Game/Riverfront/Materials/M_InfantryPaint.M_InfantryPaint")));
     Surfaces.Add("InfantryOpfor", LoadObject<UMaterialInterface>(nullptr,

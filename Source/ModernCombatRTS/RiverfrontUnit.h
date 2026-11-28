@@ -9,6 +9,7 @@
 class ARiverfrontEnvironment;
 class UMaterialInterface;
 class UStaticMesh;
+class USkeletalMesh;
 enum class ERiverShape : uint8;
 
 enum class ERiverfrontUnitType : uint8 { Infantry, Armor, Humvee };
@@ -46,9 +47,13 @@ public:
     ARiverfrontUnit* GetAttackTarget() const { return AttackTarget; }
     bool IsAttackRouteBlocked() const { return bAttackRouteBlocked; }
     bool IsVehicle() const { return Type != ERiverfrontUnitType::Infantry; }
+    bool IsInfantry() const { return Type == ERiverfrontUnitType::Infantry; }
+    bool IsOpforInfantry() const { return IsInfantry() && Side == ERiverfrontSide::Opfor; }
     bool IsHumvee() const { return Type == ERiverfrontUnitType::Humvee; }
     bool IsMoving() const { return NextPoint < Path.Num(); }
     int32 GetSoldierCount() const { return Soldiers.Num(); }
+    const FRiverfrontSoldierSpec& GetSoldierSpec(int32 Index) const;
+    int32 GetTeamLeader(ERiverfrontTeam Team) const;
     ERiverfrontTeam GetNextAutomaticTeam() const { return NextAutomaticTeam; }
     double GetNextAutomaticBurstAt() const { return NextAutomaticBurstAt; }
     uint32 GetOrderRevision() const { return OrderRevision; }
@@ -65,6 +70,8 @@ private:
         FRotator Rotation = FRotator::ZeroRotator, USceneComponent* Parent = nullptr);
     void BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Index);
     void BuildUSInfantryVisual(FRiverfrontSoldierVisual& Soldier, int32 Index);
+    UPoseableMeshComponent* BuildSkinnedInfantryVisual(FRiverfrontSoldierVisual& Soldier, USkeletalMesh* Mesh, bool bOpfor);
+    TConstArrayView<FRiverfrontSoldierSpec> GetSoldierRoster() const;
     void AnimateSquad(double Now, float DeltaSeconds, bool bMoving);
     void PoseSoldierArm(FRiverfrontSoldierVisual& Soldier, int32 Limb, const FRotator& RestPose, double GripBlend, double Prone);
     void BuildArmoredVehicle();

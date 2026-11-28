@@ -318,6 +318,11 @@ void ARiverfrontController::UpdateCamera(float DeltaSeconds, bool bSnap)
     if (bCaptureInfantryArt)
     {
         Angle = FRotator(-14.0, -127.0, 0);
+        if (FParse::Param(FCommandLine::Get(), TEXT("RiverfrontOpforArt")) &&
+            ReviewSoldier == UE_ARRAY_COUNT(RiverfrontOpforRoster) - 1)
+        {
+            Angle = FRotator(-15.0, 27.0, 0);
+        }
     }
     else if (bTurretDetail)
     {
@@ -562,7 +567,13 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
             Combat.Health, Combat.MaxHealth), {29, Height - 58 - PanelOffset}, Muted, 1.03f);
         if (bSquadSelected)
         {
-            Text(TEXT("ALPHA 6        BRAVO 5"), {29, Height - (bInspecting ? 76.0f : 58.0f)}, Muted, 1.0f);
+            int32 Alpha = 0;
+            for (int32 Index = 0; Index < SelectedUnit->GetSoldierCount(); ++Index)
+            {
+                Alpha += SelectedUnit->GetSoldierSpec(Index).Team == ERiverfrontTeam::Alpha;
+            }
+            Text(FString::Printf(TEXT("ALPHA %d        BRAVO %d"), Alpha, SelectedUnit->GetSoldierCount() - Alpha),
+                {29, Height - (bInspecting ? 76.0f : 58.0f)}, Muted, 1.0f);
         }
         if (bInspecting)
         {

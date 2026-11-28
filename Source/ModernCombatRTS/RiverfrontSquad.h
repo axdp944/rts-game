@@ -6,8 +6,8 @@ class USceneComponent;
 class UPoseableMeshComponent;
 
 enum class ERiverfrontTeam : uint8 { Alpha, Bravo };
-enum class ERiverfrontSquadRole : uint8 { SquadLeader, TeamLeader, Rifleman, AutomaticRifleman, Grenadier };
-enum class ERiverfrontSquadWeapon : uint8 { M4A1, M249SAW, M16A1WithM203 };
+enum class ERiverfrontSquadRole : uint8 { SquadLeader, TeamLeader, Rifleman, AutomaticRifleman, Grenadier, Marksman, Launcher };
+enum class ERiverfrontSquadWeapon : uint8 { M4A1, M249SAW, M16A1WithM203, AK47, PKM, SVD, RPG };
 enum class ERiverfrontIdlePose : uint8 { Scan, Wander, Pack, Kneel, Rest };
 
 struct FRiverfrontSoldierSpec
@@ -54,6 +54,15 @@ inline constexpr int32 RiverfrontSquadSize = UE_ARRAY_COUNT(RiverfrontSquadRoste
 inline constexpr int32 RiverfrontAlphaLeader = 1;
 inline constexpr int32 RiverfrontBravoLeader = 6;
 
+inline constexpr FRiverfrontSoldierSpec RiverfrontOpforRoster[] = {
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::SquadLeader, ERiverfrontSquadWeapon::AK47, ERiverfrontIdlePose::Scan, 1.25, 0.0},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::AK47, ERiverfrontIdlePose::Wander, 0.08, -1.54},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::TeamLeader, ERiverfrontSquadWeapon::AK47, ERiverfrontIdlePose::Scan, 0.02, 1.53},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::AutomaticRifleman, ERiverfrontSquadWeapon::PKM, ERiverfrontIdlePose::Kneel, -1.29, -2.17},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Marksman, ERiverfrontSquadWeapon::SVD, ERiverfrontIdlePose::Kneel, -1.26, 2.17},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Launcher, ERiverfrontSquadWeapon::RPG, ERiverfrontIdlePose::Scan, -2.25, .02},
+};
+
 // The actor owns these components through AddInstanceComponent.
 struct FRiverfrontSoldierVisual
 {
@@ -67,17 +76,18 @@ struct FRiverfrontSoldierVisual
     USceneComponent* Forearms[2] = {};
     USceneComponent* Thighs[2] = {};
     USceneComponent* Shins[2] = {};
-    UPoseableMeshComponent* USBody = nullptr;
+    UPoseableMeshComponent* SkinnedBody = nullptr;
     struct FBodyJoint
     {
         USceneComponent* Pivot;
         int32 BoneIndex;
         FQuat BindRotation;
     };
-    TArray<FBodyJoint, TInlineAllocator<11>> BodyJoints;
+    TArray<FBodyJoint, TInlineAllocator<12>> BodyJoints;
     FTransform BodyRigRoot = FTransform::Identity;
     FVector MuzzleOffset = FVector::ZeroVector;
     FVector SupportGrip = FVector::ZeroVector;
+    FVector PrimaryGrip = {-12.0, 0.0, -9.1};
     FVector2D Placement = FVector2D::ZeroVector;
     double LastShotAt = -10.0;
     double LastGrenadeAt = -10.0;

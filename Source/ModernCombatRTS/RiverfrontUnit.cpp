@@ -64,10 +64,11 @@ void ARiverfrontUnit::Initialize(ARiverfrontEnvironment* InEnvironment, FString 
     const uint32 SquadHash = GetTypeHash(Callsign);
     Combat.Interval += 0.10 * double(SquadHash % 5) - 0.20;
     NextAutomaticTeam = SquadHash % 2 == 0 ? ERiverfrontTeam::Alpha : ERiverfrontTeam::Bravo;
-    Soldiers.Reserve(RiverfrontSquadSize);
-    for (int32 Index = 0; Index < RiverfrontSquadSize; ++Index)
+    const TConstArrayView<FRiverfrontSoldierSpec> Roster = GetSoldierRoster();
+    Soldiers.Reserve(Roster.Num());
+    for (int32 Index = 0; Index < Roster.Num(); ++Index)
     {
-        BuildSoldier(RiverfrontSquadRoster[Index], Index);
+        BuildSoldier(Roster[Index], Index);
     }
     AnimateSquad(GetWorld()->GetTimeSeconds(), 0.25f, false);
 }
@@ -334,7 +335,7 @@ int32 ARiverfrontUnit::TakeReadyGrenadier(double Now)
 {
     for (int32 Index = 0; Index < Soldiers.Num(); ++Index)
     {
-        const FRiverfrontSoldierSpec& Spec = RiverfrontSquadRoster[Index];
+        const FRiverfrontSoldierSpec& Spec = GetSoldierSpec(Index);
         if (Spec.Role != ERiverfrontSquadRole::Grenadier)
         {
             continue;

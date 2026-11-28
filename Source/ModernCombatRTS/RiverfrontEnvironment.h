@@ -34,6 +34,7 @@ public:
     UMaterialInterface* GetSurface(FName Name) const;
     USkeletalMesh* GetUSInfantryBody() const { return USInfantryBody; }
     UStaticMesh* GetUSInfantryHead(int32 Index) const { return USInfantryHeads[Index]; }
+    USkeletalMesh* GetOpforInfantryBody(int32 Index) const { return OpforInfantryBodies[Index]; }
     UStaticMesh* GetShape(ERiverShape Shape) const;
     UStaticMesh* GetInfantryMesh(FName Name) const { return InfantryMeshes.FindRef(Name); }
 
@@ -61,6 +62,9 @@ private:
 
     UPROPERTY()
     TArray<TObjectPtr<UStaticMesh>> USInfantryHeads;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USkeletalMesh>> OpforInfantryBodies;
 
     UPROPERTY()
     TArray<TObjectPtr<UStaticMesh>> Shapes;

@@ -1,0 +1,12 @@
+{
+  "shell_revision": 2,
+  "objects": 594,
+  "mesh_triangles": 48732,
+  "coordinates": "metres, +X nose, +Z up; GLB is Y-up",
+  "pivots": [
+    "MainRotor_PIVOT",
+    "TailRotor_PIVOT",
+    "ChinGun_PIVOT"
+  ],
+  "status": "Revised flared avionics fairings and compact squared engines; standalone art."
+}

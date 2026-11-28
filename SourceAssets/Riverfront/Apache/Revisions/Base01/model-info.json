@@ -1,0 +1,12 @@
+{
+  "objects": 588,
+  "mesh_triangles": 43304,
+  "coordinates": "metres, +X nose, +Z up; GLB exporter converts to glTF Y-up",
+  "pivots": [
+    "AH64_Apache_ART_ROOT",
+    "MainRotor_PIVOT",
+    "TailRotor_PIVOT",
+    "ChinGun_PIVOT"
+  ],
+  "status": "Standalone art study. No game import, gameplay or balance changes."
+}

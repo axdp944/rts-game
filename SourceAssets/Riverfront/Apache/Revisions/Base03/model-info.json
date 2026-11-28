@@ -1,0 +1,9 @@
+{
+  "shell_revision": 3,
+  "crew_count": 2,
+  "side_windows_per_side": 2,
+  "objects": 771,
+  "mesh_triangles": 108208,
+  "coordinates": "metres, +X nose, +Z up; GLB Y-up",
+  "status": "Corrected transparent cockpit with tandem crew; flared fairings and revised engines retained."
+}

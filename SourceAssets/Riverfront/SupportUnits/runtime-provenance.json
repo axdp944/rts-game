@@ -1,0 +1,11 @@
+{
+  "apache_source": "SourceAssets/Riverfront/Apache/AH64_Apache.blend",
+  "dshk_source": "SourceAssets/Riverfront/DShK-M1938/Revisions/SecondPass02/DShK_M1938.blend",
+  "crew": "Tools/review_riverfront_dshk_taliban.py setup/pose_team with archived approved wardrobe inputs",
+  "gunner_pose_samples": 74,
+  "pitch_range_degrees": [
+    -8,
+    64
+  ],
+  "coordinates": "GLB metres with Unreal import (x,-y,z); pose table centimetres, Unreal axes"
+}

@@ -1,0 +1,86 @@
+[
+  {
+    "name": "SM_Wreck_Hilux",
+    "label": "Burned-out Toyota Hilux Technical",
+    "dims_m": {
+      "x": 2.038,
+      "y": 5.527,
+      "z": 1.815
+    },
+    "triangles": 15276,
+    "materials": 6,
+    "glb": "SourceAssets/Riverfront/CoverProps/SM_Wreck_Hilux.glb",
+    "blend": "SourceAssets/Riverfront/CoverProps/SM_Wreck_Hilux.blend",
+    "review": "ReferenceArchive/Riverfront/CoverProps/studio-reviews/SM_Wreck_Hilux_review.png"
+  },
+  {
+    "name": "SM_Wreck_T72",
+    "label": "Knocked-out Soviet T-72 MBT",
+    "dims_m": {
+      "x": 3.65,
+      "y": 9.136,
+      "z": 2.555
+    },
+    "triangles": 17812,
+    "materials": 4,
+    "glb": "SourceAssets/Riverfront/CoverProps/SM_Wreck_T72.glb",
+    "blend": "SourceAssets/Riverfront/CoverProps/SM_Wreck_T72.blend",
+    "review": "ReferenceArchive/Riverfront/CoverProps/studio-reviews/SM_Wreck_T72_review.png"
+  },
+  {
+    "name": "SM_Wreck_BMP2",
+    "label": "Destroyed Soviet BMP-2 IFV",
+    "dims_m": {
+      "x": 3.116,
+      "y": 7.59,
+      "z": 2.338
+    },
+    "triangles": 13748,
+    "materials": 4,
+    "glb": "SourceAssets/Riverfront/CoverProps/SM_Wreck_BMP2.glb",
+    "blend": "SourceAssets/Riverfront/CoverProps/SM_Wreck_BMP2.blend",
+    "review": "ReferenceArchive/Riverfront/CoverProps/studio-reviews/SM_Wreck_BMP2_review.png"
+  },
+  {
+    "name": "SM_CamoNet",
+    "label": "Draped Military Camouflage Net Blind",
+    "dims_m": {
+      "x": 3.919,
+      "y": 5.959,
+      "z": 2.407
+    },
+    "triangles": 2700,
+    "materials": 4,
+    "glb": "SourceAssets/Riverfront/CoverProps/SM_CamoNet.glb",
+    "blend": "SourceAssets/Riverfront/CoverProps/SM_CamoNet.blend",
+    "review": "ReferenceArchive/Riverfront/CoverProps/studio-reviews/SM_CamoNet_review.png"
+  },
+  {
+    "name": "SM_DenseBrush",
+    "label": "Leafy Woodland Hedgerow / Dense Brush",
+    "dims_m": {
+      "x": 2.388,
+      "y": 6.027,
+      "z": 1.471
+    },
+    "triangles": 12480,
+    "materials": 2,
+    "glb": "SourceAssets/Riverfront/CoverProps/SM_DenseBrush.glb",
+    "blend": "SourceAssets/Riverfront/CoverProps/SM_DenseBrush.blend",
+    "review": "ReferenceArchive/Riverfront/CoverProps/studio-reviews/SM_DenseBrush_review.png"
+  },
+  {
+    "name": "SM_Cornfield",
+    "label": "Walkable Rural Cornfield (4 Rows)",
+    "dims_m": {
+      "x": 4.644,
+      "y": 6.693,
+      "z": 1.996
+    },
+    "triangles": 20872,
+    "materials": 5,
+    "glb": "SourceAssets/Riverfront/CoverProps/SM_Cornfield.glb",
+    "blend": "SourceAssets/Riverfront/CoverProps/SM_Cornfield.blend",
+    "review": "ReferenceArchive/Riverfront/CoverProps/studio-reviews/SM_Cornfield_review.png"
+  }
+]

@@ -4,10 +4,13 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/HUD.h"
 #include "GameFramework/PlayerController.h"
+#include "RiverfrontEnvironment.h"
+#include "RiverfrontUnit.h"
 #include "RiverfrontWeaponEffects.h"
 #include "RiverfrontGame.generated.h"
 
 class ACameraActor;
+class ARiverfrontBulletPuffSystem;
 class ARiverfrontEnvironment;
 class ARiverfrontUnit;
 class USoundAttenuation;
@@ -58,6 +61,17 @@ struct FRiverfrontPendingShot
     uint32 OrderRevision;
     int32 SoldierIndex;
     int32 AudioVariation = 0; // INDEX_NONE marks a visual pulse within an ongoing burst.
+    bool bSuppressive = false;
+    FVector2D SuppressGround = FVector2D::ZeroVector;
+};
+
+struct FRiverfrontPendingBulletImpact
+{
+    FVector ImpactPosCm = FVector::ZeroVector;
+    FVector SurfaceNormal = FVector::UpVector;
+    ERiverfrontImpactSurface Surface = ERiverfrontImpactSurface::Dirt;
+    double ArrivesAt = 0.0;
+    bool bCanPockmark = false;
 };
 
 struct FRiverfrontPendingGrenade
@@ -69,6 +83,9 @@ struct FRiverfrontPendingGrenade
     int32 Damage;
     ERiverfrontShotKind Kind = ERiverfrontShotKind::Grenade;
     uint32 MortarMissionId = 0;
+    double LandedAt = 0.0;
+    bool bBounceCuePlayed = false;
+    FVector2D ThrowDir = FVector2D(1.0, 0.0);
 };
 
 UCLASS()
@@ -79,10 +96,12 @@ class ARiverfrontController : public APlayerController
 public:
     ARiverfrontController();
     void SetUpRiverfront(ARiverfrontEnvironment* InEnvironment);
+    const ARiverfrontEnvironment* GetEnvironment() const { return Environment; }
     virtual void PlayerTick(float DeltaSeconds) override;
     const TArray<TObjectPtr<ARiverfrontUnit>>& GetUnits() const { return Units; }
     const ARiverfrontUnit* GetSelected() const { return Selected; }
     const TArray<FRiverfrontShotEffect>& GetShotEffects() const { return ShotEffects; }
+    const TArray<FRiverfrontPendingGrenade>& GetPendingGrenades() const { return PendingGrenades; }
     int32 GetActiveCount(ERiverfrontSide Side) const;
     bool HasCombatStarted() const { return bOppositionAlerted; }
     bool HasEncounterEnded() const { return bEncounterEnded; }
@@ -92,6 +111,25 @@ public:
     bool IsLowAngle() const { return bLowAngle; }
     bool IsInspectingSquad() const { return bLowAngle && Zoom <= 0.24; }
     bool IsExitButtonHovered() const;
+    bool IsMapSwitchButtonHovered() const;
+    bool IsSandboxMode() const;
+    double GetSandboxSize() const;
+    bool IsSandboxAIEnabled() const { return bSandboxAIEnabled; }
+    bool IsSandboxPlacing() const { return bSandboxPlacing; }
+    bool IsSandboxPlacingWall() const { return bSandboxPlacingWall; }
+    bool IsSandboxPlacingConcealment() const { return bSandboxPlacingConcealment; }
+    bool IsSandboxWallNorthSouth() const { return bSandboxWallNorthSouth; }
+    ERiverfrontCoverType GetSandboxCoverType() const { return SandboxCoverType; }
+    ERiverfrontConcealmentType GetSandboxConcealmentType() const { return SandboxConcealmentType; }
+    bool IsBoundOrderMode() const { return bBoundOrderMode; }
+    bool IsFragOrderMode() const { return bFragOrderMode; }
+    bool IsSmokeOrderMode() const { return bSmokeOrderMode; }
+    bool IsSuppressOrderMode() const { return bSuppressOrderMode; }
+    bool IsAT4OrderMode() const { return bAT4OrderMode; }
+    double GetSurfaceZ(FVector2D Ground) const;
+    ERiverfrontSide GetSandboxSpawnSide() const { return SandboxSpawnSide; }
+    ERiverfrontUnitType GetSandboxSpawnType() const { return SandboxSpawnType; }
+    bool GetGroundPointAtCursor(FVector2D& OutGround) const;
     int32 SoldierAtCursor(const ARiverfrontUnit& Unit) const;
     ERiverfrontMortarMode GetMortarMode() const { return MortarMode; }
     int32 GetMortarAmmo() const { return MortarAmmo; }
@@ -99,6 +137,8 @@ public:
     FString GetMortarStatus() const;
     bool GetMortarAimPoint(FVector& Point) const;
     const FString& GetMortarRadioCaption() const { return MortarRadioCaption; }
+    void TriggerCameraShake(const FVector& WorldPosCm, float Strength);
+    void NotifyMajorExplosion(const FVector& WorldPosCm, float CraterRadiusM, float ShakeStrength, bool bPlayVehicleCookoff = false);
 
 protected:
     virtual void SetupInputComponent() override;
@@ -113,14 +153,52 @@ private:
     void OrderAtCursor();
     ARiverfrontUnit* FindUnitAtCursor() const;
     void StopSelected();
+    void UnloadTransport();
+    void ToggleBoundOrderMode();
+    void IssueBoundMove(FVector2D Destination);
+    void ToggleFragOrderMode();
+    void IssueHandGrenade(FVector2D TargetGround);
+    void ToggleSmokeOrderMode();
+    void IssueSmokeGrenade(FVector2D TargetGround);
+    void ToggleSuppressOrderMode();
+    void IssueSuppressiveFire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit = nullptr);
+    void ToggleAT4OrderMode();
+    void IssueAT4Fire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit = nullptr);
+    void OrderSelectedBuddyAid();
     void RestartEncounter();
+    void SwitchMap();
     void ToggleOperationalMap();
+    void DeleteSelectedSandboxUnit();
+    void CancelSandboxPlacement();
+    void SetUpSandboxRoster();
+    ARiverfrontUnit* SpawnSandboxUnit(ERiverfrontUnitType Type, ERiverfrontSide Side, FVector2D Position);
+    void DeleteUnit(ARiverfrontUnit* Target);
+    void ClearAllSandboxUnits();
+    void SetSandboxArenaSize(double NewSizeMetres);
+    bool HandleSandboxClick(FVector2D Mouse, int32 ViewWidth, int32 ViewHeight);
+    bool IsSandboxUIHovered() const;
+    void RunSandboxCapture();
+    void RunBoundCapture();
+    void RunInjuryCapture();
+    void RunFragCapture();
+    void RunSmokeCapture();
+    void RunCoverShowcaseCapture();
+    void RunFluidMoveCapture();
+    void RunGunfireCapture();
+    void RunVaultCapture();
+    void RunWeaponStanceCapture();
+    void RunAT4Capture();
+    void RunTechnicalCapture();
+    void RunOrdnanceCapture();
     void UpdateCamera(float DeltaSeconds, bool bSnap = false);
     void RunCapture(float DeltaSeconds);
     void RunCombatCapture();
     void RunSquadCapture();
     void RunInfantryArtCapture();
     void RunHumveeCapture();
+    void RunBlackHawkCapture();
+    void RunRPGCapture();
+    void RunSupportUnitsCapture();
     void Capture(const FString& Name);
     void IssueMove(FVector2D Destination);
     void IssueAttack(ARiverfrontUnit& Target);
@@ -143,19 +221,27 @@ private:
     void RunMortarCapture();
     void RunMortarRadioCapture();
     void TickCombat();
-    void ApplyCombatDamage(ARiverfrontUnit& Target, const ARiverfrontUnit* Source, int32 Damage);
+    void ApplyCombatDamage(ARiverfrontUnit& Target, const ARiverfrontUnit* Source, int32 Damage,
+        bool bExplosive = false, ERiverfrontDamageClass DamageClass = ERiverfrontDamageClass::SmallArms);
     void LoadWeaponAudio();
     USoundBase* PlaySpatialTake(const TArray<TObjectPtr<USoundBase>>& Bank, int32& Last,
         const FVector& Position, float Volume, USoundAttenuation* Attenuation);
     void PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverfrontUnit& Target, double Now);
+    void PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now);
     void UpdateCombatPresentation(double Now);
     void EmitShot(ARiverfrontUnit& Attacker, const ARiverfrontUnit& Target, int32 SoldierIndex, double Now, int32 AudioVariation = 0);
+    void EmitSuppressiveShot(ARiverfrontUnit& Attacker, FVector2D TargetGround, const ARiverfrontUnit* TargetUnit, int32 SoldierIndex, double Now, int32 AudioVariation = 0);
     void LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfrontUnit& Target, int32 SoldierIndex, double Now, int32 Damage = 6);
+    void LaunchHandGrenade(ARiverfrontUnit& Attacker, const FVector& ReleasePos, FVector2D TargetGround, int32 SoldierIndex, double Now, bool bIsSmoke = false);
+    void LaunchAT4(ARiverfrontUnit& Attacker, const FVector& MuzzlePos, const FVector& VenturiPos, const FVector& TargetPos, int32 SoldierIndex, ARiverfrontUnit* TargetUnit, double Now);
     void ResolveGrenadeImpacts(double Now);
     ARiverfrontUnit* FindGuardTarget(const ARiverfrontUnit& Unit) const;
 
     UPROPERTY()
     TObjectPtr<ARiverfrontEnvironment> Environment;
+
+    UPROPERTY()
+    TObjectPtr<ARiverfrontBulletPuffSystem> BulletPuffSystem;
 
     UPROPERTY()
     TObjectPtr<ACameraActor> TacticalCamera;
@@ -176,10 +262,50 @@ private:
     TArray<TObjectPtr<USoundBase>> CarbineFireSounds;
 
     UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> AKFireSounds;
+
+    UPROPERTY()
     TObjectPtr<USoundBase> ArmorFireSound;
 
     UPROPERTY()
     TArray<TObjectPtr<USoundBase>> AutomaticFireSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> PKMFireSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> DShKFireSounds;
+
+    int32 LastM4Sound = INDEX_NONE;
+    int32 LastAKSound = INDEX_NONE;
+    int32 LastPKMSound = INDEX_NONE;
+    int32 LastDShKSound = INDEX_NONE;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> ApacheGunSounds;
+
+    int32 LastApacheGunSound = INDEX_NONE;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> RPGLaunchSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> RPGImpactSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> AT4LaunchSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> AT4ImpactSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> VehicleCookoffSounds;
+
+    int32 LastRPGLaunchSound = INDEX_NONE;
+    int32 LastRPGImpactSound = INDEX_NONE;
+    int32 LastAT4LaunchSound = INDEX_NONE;
+    int32 LastAT4ImpactSound = INDEX_NONE;
+    int32 LastVehicleCookoffSound = INDEX_NONE;
 
     UPROPERTY()
     TObjectPtr<USoundBase> GrenadeLaunchSound;
@@ -220,6 +346,7 @@ private:
     FRiverfrontShipment Shipment;
     TArray<FRiverfrontShotEffect> ShotEffects;
     TArray<FRiverfrontPendingShot> PendingShots;
+    TArray<FRiverfrontPendingBulletImpact> PendingBulletImpacts;
     TArray<FRiverfrontPendingGrenade> PendingGrenades;
     TWeakObjectPtr<ARiverfrontUnit> MortarSupportSquad;
     FRiverfrontMortarMission MortarMission;
@@ -244,6 +371,8 @@ private:
     double CameraYawOffset = 0.0;
     FVector CameraTarget = FVector::ZeroVector;
     double CameraDistance = 0.0;
+    double CameraShakeEnergy = 0.0;
+    double CameraShakePhase = 0.0;
     double CaptureTime = 0.0;
     double NextFrameCapture = 0.0;
     int32 FrameIndex = 0;
@@ -259,10 +388,41 @@ private:
     bool bCaptureSquad = false;
     bool bCaptureInfantryArt = false;
     bool bCaptureHumvee = false;
+    bool bCaptureBlackHawk = false;
+    bool bCaptureRPG = false;
+    bool bCaptureSupportUnits = false;
     bool bCaptureMortar = false;
     bool bCaptureMortarRadio = false;
+    bool bCaptureSandbox = false;
+    bool bCaptureBound = false;
+    bool bCaptureInjury = false;
+    bool bCaptureFrag = false;
+    bool bCaptureSmoke = false;
+    bool bCaptureCoverShowcase = false;
+    bool bCaptureFluidMove = false;
+    bool bCaptureGunfire = false;
+    bool bCaptureWeaponStance = false;
+    bool bCaptureVault = false;
+    bool bCaptureAT4 = false;
+    bool bCaptureTechnical = false;
+    bool bCaptureOrdnance = false;
     bool bOppositionAlerted = false;
     bool bEncounterEnded = false;
+    bool bBoundOrderMode = false;
+    bool bFragOrderMode = false;
+    bool bSmokeOrderMode = false;
+    bool bSuppressOrderMode = false;
+    bool bAT4OrderMode = false;
+    bool bSandboxAIEnabled = false;
+    bool bSandboxPlacing = false;
+    bool bSandboxPlacingWall = false;
+    bool bSandboxPlacingConcealment = false;
+    bool bSandboxWallNorthSouth = true;
+    ERiverfrontCoverType SandboxCoverType = ERiverfrontCoverType::JerseyWall;
+    ERiverfrontConcealmentType SandboxConcealmentType = ERiverfrontConcealmentType::TallGrass;
+    ERiverfrontSide SandboxSpawnSide = ERiverfrontSide::Allied;
+    ERiverfrontUnitType SandboxSpawnType = ERiverfrontUnitType::Infantry;
+    int32 SandboxSpawnCounter = 0;
 };
 
 UCLASS()
@@ -276,6 +436,7 @@ public:
 private:
     void DrawTactical(const ARiverfrontController& Controller);
     void DrawOperational(const ARiverfrontController& Controller);
+    void DrawSandboxControls(const ARiverfrontController& Controller);
     void DrawShotEffects(const ARiverfrontController& Controller);
     void Text(const FString& Value, FVector2D Point, FLinearColor Color, float Scale, bool bCentered = false);
 };

@@ -9,6 +9,10 @@ enum class ERiverfrontTeam : uint8 { Alpha, Bravo };
 enum class ERiverfrontSquadRole : uint8 { SquadLeader, TeamLeader, Rifleman, AutomaticRifleman, Grenadier, Marksman, Launcher };
 enum class ERiverfrontSquadWeapon : uint8 { M4A1, M249SAW, M16A1WithM203, AK47, PKM, SVD, RPG };
 enum class ERiverfrontIdlePose : uint8 { Scan, Wander, Pack, Kneel, Rest };
+enum class ERiverfrontSoldierHealth : uint8 { Healthy, Limping, Incapacitated, Killed };
+enum class ERiverfrontInjuryType : uint8 { None, LimbTourniquet, ChestSeal, FieldBandage };
+enum class ERiverfrontWallIdle : uint8 { RadioCall, BinoScan, BackToWallSmoke, CanteenDrink, EatMRE, LoadMagazine, CleanRifle, WallOverwatch, CornerPeekWatch };
+enum class ERiverfrontFireStance : uint8 { ShoulderedAim, HipFire, OverheadBlindFire };
 
 struct FRiverfrontSoldierSpec
 {
@@ -20,18 +24,19 @@ struct FRiverfrontSoldierSpec
     double Y;
 };
 
+// Doctrinal dispersed rifle-squad spacing (~3.2-4.2 m between soldiers) to avoid clumping under frag/mortar fire
 inline constexpr FRiverfrontSoldierSpec RiverfrontSquadRoster[] = {
-    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::SquadLeader, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan, 1.25, 0.0},
-    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::TeamLeader, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan, 0.25, -1.42},
-    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Wander, -0.85, -2.45},
-    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, -1.88, -1.35},
-    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::AutomaticRifleman, ERiverfrontSquadWeapon::M249SAW, ERiverfrontIdlePose::Pack, -3.00, -2.50},
-    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Grenadier, ERiverfrontSquadWeapon::M16A1WithM203, ERiverfrontIdlePose::Rest, -4.08, -1.38},
-    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::TeamLeader, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan, 0.45, 1.44},
-    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Wander, -0.74, 2.62},
-    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, -1.91, 1.35},
-    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::AutomaticRifleman, ERiverfrontSquadWeapon::M249SAW, ERiverfrontIdlePose::Rest, -4.00, 2.68},
-    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Grenadier, ERiverfrontSquadWeapon::M16A1WithM203, ERiverfrontIdlePose::Pack, -2.77, 2.40},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::SquadLeader, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan, 2.20, -0.60},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::TeamLeader, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan, 0.85, -3.40},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Wander, -1.25, -6.10},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, -2.75, -2.50},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::AutomaticRifleman, ERiverfrontSquadWeapon::M249SAW, ERiverfrontIdlePose::Pack, -4.60, -5.60},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Grenadier, ERiverfrontSquadWeapon::M16A1WithM203, ERiverfrontIdlePose::Rest, -6.10, -2.10},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::TeamLeader, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan, 1.05, 3.20},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Wander, -1.10, 6.20},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, -2.85, 2.40},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::AutomaticRifleman, ERiverfrontSquadWeapon::M249SAW, ERiverfrontIdlePose::Rest, -5.80, 5.90},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Grenadier, ERiverfrontSquadWeapon::M16A1WithM203, ERiverfrontIdlePose::Pack, -4.10, 4.30},
 };
 
 struct FRiverfrontCarbineArt
@@ -55,12 +60,12 @@ inline constexpr int32 RiverfrontAlphaLeader = 1;
 inline constexpr int32 RiverfrontBravoLeader = 6;
 
 inline constexpr FRiverfrontSoldierSpec RiverfrontOpforRoster[] = {
-    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::SquadLeader, ERiverfrontSquadWeapon::AK47, ERiverfrontIdlePose::Scan, 1.25, 0.0},
-    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::AK47, ERiverfrontIdlePose::Wander, 0.08, -1.54},
-    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::TeamLeader, ERiverfrontSquadWeapon::AK47, ERiverfrontIdlePose::Scan, 0.02, 1.53},
-    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::AutomaticRifleman, ERiverfrontSquadWeapon::PKM, ERiverfrontIdlePose::Kneel, -1.29, -2.17},
-    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Marksman, ERiverfrontSquadWeapon::SVD, ERiverfrontIdlePose::Kneel, -1.26, 2.17},
-    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Launcher, ERiverfrontSquadWeapon::RPG, ERiverfrontIdlePose::Scan, -2.25, .02},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::SquadLeader, ERiverfrontSquadWeapon::AK47, ERiverfrontIdlePose::Scan, 2.10, 0.0},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::AK47, ERiverfrontIdlePose::Wander, 0.25, -3.10},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::TeamLeader, ERiverfrontSquadWeapon::AK47, ERiverfrontIdlePose::Scan, 0.15, 3.05},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::AutomaticRifleman, ERiverfrontSquadWeapon::PKM, ERiverfrontIdlePose::Kneel, -2.20, -4.35},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Marksman, ERiverfrontSquadWeapon::SVD, ERiverfrontIdlePose::Kneel, -2.15, 4.30},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Launcher, ERiverfrontSquadWeapon::RPG, ERiverfrontIdlePose::Scan, -3.75, 0.10},
 };
 
 inline constexpr FRiverfrontSoldierSpec RiverfrontMortarRoster[] = {
@@ -81,6 +86,35 @@ struct FRiverfrontSoldierVisual
     USceneComponent* Head = nullptr;
     USceneComponent* Pack = nullptr;
     USceneComponent* Weapon = nullptr;
+    USceneComponent* LoadedRocket = nullptr;
+    USceneComponent* ReloadRocket = nullptr;
+    // Applied casualty dressings, blood stains/pools, & medic handheld TCCC supplies
+    USceneComponent* TourniquetProp = nullptr;
+    USceneComponent* ChestSealProp = nullptr;
+    USceneComponent* BandageProp = nullptr;
+    USceneComponent* LegBloodStainProp = nullptr;
+    USceneComponent* ChestBloodStainProp = nullptr;
+    USceneComponent* ArmBloodStainProp = nullptr;
+    USceneComponent* BloodPoolProp = nullptr;
+    USceneComponent* MedicTourniquetProp = nullptr;
+    USceneComponent* MedicChestSealProp = nullptr;
+    USceneComponent* MedicBandageProp = nullptr;
+    // Non-combat behind-cover lull props
+    USceneComponent* CigaretteProp = nullptr;
+    USceneComponent* SmokePuffProp = nullptr;
+    USceneComponent* SpareMagProp = nullptr;
+    USceneComponent* CleanRagProp = nullptr;
+    USceneComponent* CanteenProp = nullptr;
+    USceneComponent* BinocularsProp = nullptr;
+    USceneComponent* RadioHandsetProp = nullptr;
+    USceneComponent* MrePouchProp = nullptr;
+    USceneComponent* MreSpoonProp = nullptr;
+    USceneComponent* HandGrenadeProp = nullptr;
+    USceneComponent* SmokeGrenadeProp = nullptr;
+    USceneComponent* AT4TubeProp = nullptr;
+    bool bCarriesAT4 = false;
+    FVector SmoothedAT4Loc = FVector(-34.5, 0.0, 38.0);
+    FQuat SmoothedAT4Quat = FQuat::Identity;
     USceneComponent* Arms[2] = {};
     USceneComponent* Forearms[2] = {};
     USceneComponent* Thighs[2] = {};
@@ -98,6 +132,27 @@ struct FRiverfrontSoldierVisual
     FVector SupportGrip = FVector::ZeroVector;
     FVector PrimaryGrip = {-12.0, 0.0, -9.1};
     FVector2D Placement = FVector2D::ZeroVector;
+    // Independent world-space steering & inertial locomotion (decouples individual soldiers from rigid squad-actor rotation!)
+    bool bWorldLocomotionInit = false;
+    FVector2D WorldPos = FVector2D::ZeroVector;
+    FVector2D WorldVel = FVector2D::ZeroVector;
+    double WorldYaw = 0.0;
+    double MoveTurnBank = 0.0;
+    double StrideDistance = 0.0;
+    double PaceScale = 1.0;
+    double TurnRateScale = 1.0;
+    double MoveReactionUntil = 0.0;
+    bool bWasSquadMoving = false;
+    // Athletic low-cover wall vault / hurdle hop state
+    bool bVaulting = false;
+    double VaultStartAt = -10.0;
+    double VaultDuration = 0.82;
+    FVector2D VaultStartPos = FVector2D::ZeroVector;
+    FVector2D VaultEndPos = FVector2D::ZeroVector;
+    double VaultWallHeightM = 1.20;
+    double VaultYaw = 0.0;
+    double VaultSideSign = 1.0;
+    double VaultCooldownUntil = -10.0;
     double LastShotAt = -10.0;
     double LastGrenadeAt = -10.0;
     double GrenadeReadyAt = -1.0;
@@ -114,4 +169,73 @@ struct FRiverfrontSoldierVisual
     double ProneBlend = 0.0;
     double CoverBlend = 0.0;
     double ConcealmentBlend = 0.0;
+    // Per-soldier asynchronous cover peek & independent behind-wall lull/security scheduler
+    int32 CoverStance = 0;
+    ERiverfrontWallIdle WallIdleActivity = ERiverfrontWallIdle::WallOverwatch;
+    bool bCoverPeeking = false;
+    double CoverPeekNextSwitch = 0.0;
+    double CoverPeekBlend = 0.0;
+    double WallIdleBlend = 0.0;
+    bool bWallLullActive = false;
+    double WallLullStartAt = -1.0;
+    double WallLullEndAt = -1.0;
+    bool bWallSecurityPeeking = false;
+    double WallSecurityNextAt = 0.0;
+    double WallSecurityBlend = 0.0;
+    bool bWallOpticAiming = false;
+    double WallOpticNextAt = 0.0;
+    double WallOpticBlend = 0.0;
+    // Combat weapon-handling & asymmetric firing stance state (US always ShoulderedAim; OPFOR mixes Aimed / HipFire / OverheadBlindFire)
+    ERiverfrontFireStance CombatFireStance = ERiverfrontFireStance::ShoulderedAim;
+    double FireStanceNextAt = 0.0;
+    double AimShoulderBlend = 0.0;
+    double HipFireBlend = 0.0;
+    double OverheadBlindBlend = 0.0;
+    double HeadScanYaw = 0.0;
+    double HeadScanTarget = 0.0;
+    double HeadScanNextAt = 0.0;
+    // Continuous per-soldier pose smoothing & multi-stage seated/posture choreography state
+    bool bPoseInitialized = false;
+    uint8 ActivePoseMode = 0;
+    double PoseTransitionTimer = 0.0;
+    double ActiveGaitBlend = 0.0;
+    double IdlePackBlend = 0.0;
+    double SeatedBlend = 0.0;
+    double PackDropBlend = 0.0;
+    FVector SmoothedHipsLoc = FVector(0.0, 0.0, 92.0);
+    FQuat SmoothedHipsQuat = FQuat::Identity;
+    FQuat SmoothedTorsoQuat = FQuat::Identity;
+    FQuat SmoothedHeadQuat = FQuat::Identity;
+    FVector SmoothedPackLoc = FVector(-22.0, 0.0, 33.0);
+    FQuat SmoothedPackQuat = FQuat::Identity;
+    FVector SmoothedWeaponLoc = FVector(27.5, 13.5, 33.0);
+    FQuat SmoothedWeaponQuat = FQuat::Identity;
+    FQuat SmoothedThighQuat[2] = {FQuat::Identity, FQuat::Identity};
+    FQuat SmoothedShinQuat[2] = {FQuat::Identity, FQuat::Identity};
+    FQuat SmoothedArmUpperQuat[2] = {FQuat::Identity, FQuat::Identity};
+    FQuat SmoothedForearmQuat[2] = {FQuat::Identity, FQuat::Identity};
+    ERiverfrontSoldierHealth Health = ERiverfrontSoldierHealth::Healthy;
+    ERiverfrontInjuryType InjuryType = ERiverfrontInjuryType::None;
+    bool bDressingApplied = false;
+    bool bHasBloodPool = false;
+    FVector2D BloodPoolWorldPos = FVector2D::ZeroVector;
+    double BloodPoolYaw = 0.0;
+    double BloodPoolScale = 0.0;
+    bool bDown = false;
+    double DownAt = -10.0;
+    double WoundedAt = -10.0;
+    FVector2D DownWorldPos = FVector2D::ZeroVector;
+    double DownYaw = 0.0;
+    FVector2D KnockbackDir = FVector2D::ZeroVector;
+    double DownStartHipZ = 82.0;
+    double DownStartProne = 0.0;
+    double DownSideSign = 1.0;
+    int32 DeathStyle = 0;
+    bool bKilledByBlast = false;
+
+    bool IsKilled() const { return Health == ERiverfrontSoldierHealth::Killed; }
+    bool IsIncapacitated() const { return Health == ERiverfrontSoldierHealth::Incapacitated; }
+    bool IsLimping() const { return Health == ERiverfrontSoldierHealth::Limping; }
+    bool IsWounded() const { return IsLimping() || IsIncapacitated(); }
+    bool IsDown() const { return IsIncapacitated() || IsKilled(); }
 };

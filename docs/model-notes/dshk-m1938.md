@@ -1,5 +1,9 @@
 # DShK M1938 AA tripod team
 
+Current game integration: [DSHK 1 and VIPER 1 behavior, import tools and review notes](apache-dshk-game-integration.md). Earlier sections below record the standalone art revisions.
+
+Latest presentation revision: [shadow readability correction and matched game review](dshk-shading.md).
+
 Created 2026-11-27 as the next standalone model after the Apache. The user requested an infantry-crewed adversary with the three-legged mount, prominent bullseye AA sight, moving ammunition belt, strong recoil, grey smoke and ejected brass. No gameplay integration or balance changes are included.
 
 The external model has a rounded M1938-style rotary-feed housing, rectangular receiver, ribbed barrel and lower gas tube, open-sided muzzle brake, ladder/front sights, five concentric AA rings with crosshairs, curved cradle plates, tripod braces and locking collars, wooden spade grips, shoulder supports and a side ammunition can. The [eight supplied references and source notes](../../ReferenceArchive/Riverfront/DShK-M1938/source-research/source-notes.md) record the mixed variants and the commercial-replica reference, plus the independently inspected Small Arms Survey/Royal Armouries identification sheet. The references guide authored exterior geometry; none of their pixels are used as textures.

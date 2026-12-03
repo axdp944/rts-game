@@ -1,0 +1,19 @@
+{
+  "revision": 2,
+  "variant": "US Army UH-60M/L Black Hawk troop transport with closable sliding doors and dual M134 7.62mm Miniguns",
+  "objects": 299,
+  "mesh_triangles": 74259,
+  "coordinates": "metres, +X nose, +Y port, +Z up; GLB exporter converts to glTF Y-up",
+  "pivots": [
+    "UH60_BlackHawk_ART_ROOT",
+    "MainRotor_PIVOT",
+    "TailRotor_PIVOT",
+    "PortTroopDoor_PIVOT",
+    "StarboardTroopDoor_PIVOT",
+    "PortMinigun_PIVOT",
+    "PortMinigun_BARREL_PIVOT",
+    "StarboardMinigun_PIVOT",
+    "StarboardMinigun_BARREL_PIVOT"
+  ],
+  "status": "Closed-door baseline with animated door pivots and modular UE part exports."
+}

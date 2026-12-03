@@ -1,5 +1,7 @@
 # Apache helicopter art study
 
+Current game integration: [VIPER 1 and DSHK 1 behavior, import tools and review notes](apache-dshk-game-integration.md). Earlier sections below record the standalone art revisions.
+
 Created 2026-11-27 as a standalone model for visual review. The user requested an Apache model and a preview in Codex; game integration was deferred. No unit behavior, abilities, resource costs, game imports or gameplay changes are part of this work.
 
 The model emphasizes the Apache silhouette at the tactical camera scale described in the [charter](../modern-combat-rts-charter-and-plan.md): a narrow stepped tandem cockpit, broad engine shoulders, stub wings, long tapered tail, wheeled undercarriage and four-blade main rotor. The radar-equipped configuration follows supplied images 3, 6, 7 and 8. Images 1, 2 and 4 informed the optical nose, engine intakes, landing gear and under-chin gun. Image 5 informed the rear silhouette and stabilator. Images 2 and 4 are different resolutions of the same photograph. Image 6 appears to be an illustration/render and was used only as a silhouette reference.

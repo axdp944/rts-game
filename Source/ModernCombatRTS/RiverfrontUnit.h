@@ -7,12 +7,39 @@
 #include "RiverfrontUnit.generated.h"
 
 class ARiverfrontEnvironment;
+class UAudioComponent;
+class UInstancedStaticMeshComponent;
+class UMaterialInstanceDynamic;
 class UMaterialInterface;
+class UPointLightComponent;
 class UStaticMesh;
+class UStaticMeshComponent;
 class USkeletalMesh;
 enum class ERiverShape : uint8;
+enum class ERiverfrontCoverType : uint8;
 
-enum class ERiverfrontUnitType : uint8 { Infantry, Armor, Humvee, Mortar };
+enum class ERiverfrontUnitType : uint8 { Infantry, Armor, Humvee, Mortar, BlackHawk, Apache, DShK, Technical };
+enum class ERiverfrontThrowKind : uint8 { Frag, Smoke };
+
+struct FRiverfrontTechnicalDamage
+{
+    bool bFlatTire[4] = {false, false, false, false}; // 0:FL, 1:FR, 2:RL, 3:RR
+    bool bGlassBroken = false;
+    bool bEngineDamaged = false;
+    bool bOnFire = false;
+    bool bDriverDown = false;
+    bool bGunnerDown = false;
+    bool bCatastrophicKill = false;
+    int32 BulletHoleCount = 0;
+    double IgnitedAt = -10.0;
+    double BurnAccumulator = 0.0;
+    double CatastrophicAt = -10.0;
+
+    int32 CountFlatTires() const
+    {
+        return (bFlatTire[0] ? 1 : 0) + (bFlatTire[1] ? 1 : 0) + (bFlatTire[2] ? 1 : 0) + (bFlatTire[3] ? 1 : 0);
+    }
+};
 
 UCLASS()
 class ARiverfrontUnit : public AActor
@@ -23,16 +50,98 @@ public:
     ARiverfrontUnit();
     void Initialize(ARiverfrontEnvironment* InEnvironment, FString Name, FVector2D Position, ERiverfrontUnitType InType, ERiverfrontSide InSide);
     bool OrderMove(FVector2D Destination);
+    bool OrderBoundMove(FVector2D Destination);
+    bool OrderBuddyAid();
     bool OrderAttack(ARiverfrontUnit& Target);
+    bool OrderThrowHandGrenade(FVector2D TargetGround, double Now, FString& OutReason);
+    bool OrderThrowSmokeGrenade(FVector2D TargetGround, double Now, FString& OutReason);
+    bool OrderFireAT4(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, FString& OutReason);
+    bool OrderSuppressiveFire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, FString& OutReason);
+    void CancelSuppressiveFire();
     void StopOrders();
     void AdvanceAttack(double Now);
+    bool AdvanceSuppressiveFire(double Now, FVector2D& OutTargetGround, ARiverfrontUnit*& OutTargetUnit);
+    bool AdvanceHandGrenade(double Now, FVector& OutReleasePos, FVector2D& OutTargetGround, int32& OutThrowerIndex, bool& OutIsSmoke);
+    bool AdvanceAT4(double Now, FVector& OutMuzzlePos, FVector& OutVenturiPos, FVector& OutTargetPos, int32& OutShooterIndex, ARiverfrontUnit*& OutTargetUnit);
+    bool PopAT4TubeDrop(double Now, FTransform& OutDropTransform, FVector& OutTossVel);
+    bool IsAT4TubeDropped() const { return bAT4TubeDropped; }
+    bool IsSoldierThrowingGrenade(int32 SoldierIndex, double Now, double& OutPhase) const;
+    bool IsSoldierBusyThrowing(int32 SoldierIndex, double Now) const;
+    bool IsSoldierDeployingAT4(int32 SoldierIndex, double Now, double& OutPhase) const;
+    bool IsSoldierBusyAT4(int32 SoldierIndex, double Now) const;
+    int32 GetAT4Count() const { return AT4Count; }
+    int32 GetAT4MaxCount() const { return (IsInfantry() && Side == ERiverfrontSide::Allied) ? RiverfrontUSAT4Supply : 0; }
+    int32 GetAT4CarrierIndex() const;
+    bool CanFireAT4Now(double Now) const;
+    bool IsPreparingAT4() const { return AT4ShooterIndex != INDEX_NONE && !bAT4Fired; }
+    bool HasPendingAT4Order() const { return bPendingAT4Order; }
+    FVector2D GetAT4TargetWorld() const { return AT4TargetWorld; }
+    bool IsRecentlyBackblasted(double Now) const { return Now - LastAT4BackblastAt < 2.2; }
+    int32 GetHandGrenadeCount() const { return HandGrenadeCount; }
+    int32 GetHandGrenadeMaxCount() const { return IsInfantry() ? (Side == ERiverfrontSide::Allied ? RiverfrontUSFragSupply : RiverfrontOpforFragSupply) : 0; }
+    double GetHandGrenadeCooldownRemaining(double Now) const { return FMath::Max(0.0, NextHandGrenadeAt - Now); }
+    bool CanThrowHandGrenadeNow(double Now) const;
+    int32 GetSmokeGrenadeCount() const { return SmokeGrenadeCount; }
+    int32 GetSmokeGrenadeMaxCount() const { return IsInfantry() ? (Side == ERiverfrontSide::Allied ? RiverfrontUSSmokeSupply : RiverfrontOpforSmokeSupply) : 0; }
+    double GetSmokeGrenadeCooldownRemaining(double Now) const { return FMath::Max(0.0, NextSmokeGrenadeAt - Now); }
+    bool CanThrowSmokeGrenadeNow(double Now) const;
+    bool IsPreparingHandGrenade() const { return HandGrenadeThrowerIndex != INDEX_NONE && !bHandGrenadeReleased; }
+    bool IsPreparingFragGrenade() const { return IsPreparingHandGrenade() && ActiveThrowKind == ERiverfrontThrowKind::Frag; }
+    bool IsPreparingSmokeGrenade() const { return IsPreparingHandGrenade() && ActiveThrowKind == ERiverfrontThrowKind::Smoke; }
+    bool IsThrowingSmokeGrenade() const { return HandGrenadeThrowerIndex != INDEX_NONE && ActiveThrowKind == ERiverfrontThrowKind::Smoke; }
+    bool HasPendingHandGrenadeOrder() const { return bPendingHandGrenadeOrder; }
+    bool HasPendingFragGrenadeOrder() const { return bPendingHandGrenadeOrder && PendingThrowKind == ERiverfrontThrowKind::Frag; }
+    bool HasPendingSmokeGrenadeOrder() const { return bPendingHandGrenadeOrder && PendingThrowKind == ERiverfrontThrowKind::Smoke; }
+    FVector2D GetPendingHandGrenadeTarget() const { return PendingHandGrenadeTarget; }
+    int32 GetHandGrenadeThrowerIndex() const { return HandGrenadeThrowerIndex; }
+    double GetHandGrenadeWindupStart() const { return HandGrenadeWindupStart; }
+    double GetHandGrenadeReleaseAt() const { return HandGrenadeReleaseAt; }
+    FVector2D GetHandGrenadeTargetWorld() const { return HandGrenadeTargetWorld; }
+    bool IsSuppressed(double Now) const { return Now < SuppressedUntil || Now < PinnedUntil; }
+    bool IsPinned(double Now) const { return Now < PinnedUntil; }
+    void ApplySuppression(double Now, double Duration);
+    void ApplyHeavySuppression(double Now, double Duration);
+    bool IsSuppressingFire(double Now) const { return bSuppressingFire && Now < SuppressUntil; }
+    bool IsSuppressReloading(double Now) const { return !IsSuppressingFire(Now) && Now < SuppressReloadUntil; }
+    double GetSuppressCooldownRemaining(double Now) const { return FMath::Max(0.0, SuppressCooldownUntil - Now); }
+    bool CanSuppressiveFireNow(double Now) const;
+    FVector2D GetSuppressTargetGround() const { return SuppressTargetGround; }
+    ARiverfrontUnit* GetSuppressTargetUnit() const { return SuppressTargetUnit.Get(); }
+    double GetNextAIFragCheckAt() const { return NextAIFragCheckAt; }
+    void SetNextAIFragCheckAt(double NextAt) { NextAIFragCheckAt = NextAt; }
+    double NearestLivingSoldierDistanceM(FVector2D Point) const;
     bool IsOpponent(const ARiverfrontUnit& Other) const;
     bool CanDirectFire(const ARiverfrontUnit& Target) const;
     int32 FireAt(const ARiverfrontUnit& Target, double Now);
     int32 TakeReadyGrenadier(double Now);
     void AdvanceAutomaticBurst(double NextAt);
-    bool TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Source);
+    bool TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Source, bool bExplosive = false,
+        ERiverfrontDamageClass DamageClass = ERiverfrontDamageClass::SmallArms);
+    const FRiverfrontTechnicalDamage& GetTechnicalDamage() const { return TechnicalDamage; }
+    FString GetTechnicalDamageStatus() const;
+    bool IsTechnical() const { return Type == ERiverfrontUnitType::Technical; }
+    bool IsTechnicalGunnerAlive() const { return !TechnicalDamage.bGunnerDown && !TechnicalDamage.bCatastrophicKill; }
+    bool IsTechnicalDriverAlive() const { return !TechnicalDamage.bDriverDown && !TechnicalDamage.bCatastrophicKill; }
+    int32 GetHealthySoldierCount() const;
+    int32 GetWoundedSoldierCount() const;
+    int32 GetIncapacitatedSoldierCount() const;
+    int32 GetKilledSoldierCount() const;
+    int32 GetLivingSoldierCount() const;
+    int32 GetEffectiveFirepowerPercent() const;
+    FString GetLostSpecialistsSummary() const;
+    bool HasWoundedSoldiers() const { return GetWoundedSoldierCount() > 0; }
+    bool IsRenderingAid() const { return bRenderingAid; }
+    int32 GetAidPatientIndex() const { return bRenderingAid ? AidPatientIndex : INDEX_NONE; }
+    double GetAidProgress() const { return AidProgress; }
+    const TCHAR* GetAidProcedureLabel() const;
+    ERiverfrontInjuryType GetSoldierInjuryType(int32 Index) const { return Soldiers.IsValidIndex(Index) ? Soldiers[Index].InjuryType : ERiverfrontInjuryType::None; }
+    bool IsSoldierDown(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].IsDown(); }
+    bool IsSoldierIncapacitated(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].IsIncapacitated(); }
+    bool IsSoldierLimping(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].IsLimping(); }
+    bool IsSoldierMedicBusy(int32 Index) const { return bRenderingAid && Index == AidMedicIndex; }
+    FVector SoldierWorldMarker(int32 Index) const;
     FVector FireVisual(int32 SoldierIndex, const ARiverfrontUnit& Target, double Now, bool bGrenade = false);
+    FVector FireVisualAtPoint(int32 SoldierIndex, FVector2D TargetGround, double Now);
     FVector SpeakerPosition(int32 SoldierIndex) const;
     FVector SoldierDisplayPosition(int32 SoldierIndex) const;
     const TCHAR* SoldierWeaponName(int32 SoldierIndex) const;
@@ -46,20 +155,53 @@ public:
     const FRiverfrontCombatState& GetCombat() const { return Combat; }
     ARiverfrontUnit* GetAttackTarget() const { return AttackTarget; }
     bool IsAttackRouteBlocked() const { return bAttackRouteBlocked; }
-    bool IsVehicle() const { return Type == ERiverfrontUnitType::Armor || IsHumvee(); }
+    bool IsVehicle() const { return Type == ERiverfrontUnitType::Armor || IsHumvee() || IsTechnical() || IsAircraft(); }
+    bool IsApache() const { return Type == ERiverfrontUnitType::Apache; }
+    bool IsDShK() const { return Type == ERiverfrontUnitType::DShK; }
+    bool IsAircraft() const { return IsBlackHawk() || IsApache(); }
+    FVector CombatAimPoint() const;
     bool IsInfantry() const { return Type == ERiverfrontUnitType::Infantry; }
     bool IsOpforInfantry() const { return IsInfantry() && Side == ERiverfrontSide::Opfor; }
     bool IsMortar() const { return Type == ERiverfrontUnitType::Mortar; }
     bool IsHumvee() const { return Type == ERiverfrontUnitType::Humvee; }
+    bool IsBlackHawk() const { return Type == ERiverfrontUnitType::BlackHawk; }
+    bool IsEmbarked() const { return bEmbarked; }
+    ARiverfrontUnit* GetEmbarkedSquad() const { return EmbarkedSquad.Get(); }
+    bool CanEmbark(const ARiverfrontUnit& Squad) const;
+    bool OrderEmbark(ARiverfrontUnit& Squad);
+    bool OrderUnload();
+    bool AreDoorsOpen() const { return BlackHawkDoorSlide > 0.5; }
+    void SetEmbarked(bool bInEmbarked, FVector2D DeployPosition = FVector2D::ZeroVector);
+    void ClampToBounds(const FBox2D& Bounds);
     void SetMortarAttached(bool bAttached);
     bool IsMortarSplit() const { return bMortarAttached; }
     FVector2D GetMortarRallyPoint() const { return MortarRallyPoint; }
     FVector MortarReserveMarker() const { return MortarReserveTransforms[0].GetLocation() + FVector(0, 0, 190); }
     bool IsMortarReady(double Now) const { return !IsMoving() && Now >= MortarReadyAt; }
     FVector MortarLaunchPoint(int32 TeamIndex) const;
-    bool IsMoving() const { return NextPoint < Path.Num(); }
+    bool IsMoving() const { return NextPoint < Path.Num() || bBoundingOverwatch; }
+    bool IsBounding() const { return bBoundingOverwatch; }
+    ERiverfrontTeam GetBoundingTeam() const { return BoundingTeam; }
+    ERiverfrontTeam GetCoveringTeam() const { return BoundingTeam == ERiverfrontTeam::Alpha ? ERiverfrontTeam::Bravo : ERiverfrontTeam::Alpha; }
+    bool IsTeamMoving(ERiverfrontTeam Team) const { return bBoundingOverwatch ? (bBoundTeamMoving && Team == BoundingTeam) : (NextPoint < Path.Num()); }
+    FVector2D GetTeamAnchor(ERiverfrontTeam Team) const { return bBoundingOverwatch ? TeamAnchors[Team == ERiverfrontTeam::Alpha ? 0 : 1] : GroundPosition; }
+    FVector TeamMarkerPosition(ERiverfrontTeam Team) const;
+    FVector2D GetBoundDestination() const { return BoundFinalDestination; }
+    void MarkCoverCue(double Now, ERiverfrontCoverType InCoverType, int32 MitigationPct)
+    {
+        CoverCueUntil = Now + 2.2;
+        LastCoverType = InCoverType;
+        LastCoverMitigationPct = MitigationPct;
+    }
+    bool IsInCoverCue(double Now) const { return Now < CoverCueUntil; }
+    bool IsInCoverPosition(FVector2D ThreatPos) const;
+    ERiverfrontCoverType GetLastCoverType() const { return LastCoverType; }
+    int32 GetLastCoverMitigationPct() const { return LastCoverMitigationPct; }
+    double GetCombatRange() const { return Combat.Range; }
+    bool IsRecentlyFiring(double Now) const { return Now - LastCombatShotAt < 4.5; }
     int32 GetSoldierCount() const { return Soldiers.Num(); }
     const FRiverfrontSoldierSpec& GetSoldierSpec(int32 Index) const;
+    ERiverfrontFireStance GetSoldierFireStance(int32 Index) const { return Soldiers.IsValidIndex(Index) ? Soldiers[Index].CombatFireStance : ERiverfrontFireStance::ShoulderedAim; }
     int32 GetTeamLeader(ERiverfrontTeam Team) const;
     ERiverfrontTeam GetNextAutomaticTeam() const { return NextAutomaticTeam; }
     double GetNextAutomaticBurstAt() const { return NextAutomaticBurstAt; }
@@ -69,6 +211,17 @@ public:
 private:
     bool PlanMove(FVector2D Destination);
     void StopMoving();
+    void TickBoundingOverwatch(double Now, float DeltaSeconds);
+    void TickInjuriesAndAid(double Now, float DeltaSeconds);
+    bool SelectNextAidPair();
+    int32 SelectHandGrenadeThrower(FVector2D TargetGround) const;
+    bool BeginHandGrenadeWindup(FVector2D TargetGround, double Now, ERiverfrontThrowKind InThrowKind = ERiverfrontThrowKind::Frag);
+    void CancelHandGrenadeOrder();
+    bool BeginAT4Windup(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now);
+    void CancelAT4Order();
+    FVector2D SampleBoundRoute(double Distance) const;
+    FVector2D SampleBoundTangent(double Distance) const;
+    FVector2D PickNextBoundSpot(double TargetDistance, ERiverfrontTeam Team) const;
     bool CanFireFrom(FVector2D From, const ARiverfrontUnit& Target) const;
 
     USceneComponent* Pivot(USceneComponent* Parent, FVector Location);
@@ -83,9 +236,62 @@ private:
     void PoseSoldierArm(FRiverfrontSoldierVisual& Soldier, int32 Limb, const FRotator& RestPose, double GripBlend, double Prone);
     void BuildArmoredVehicle();
     void BuildHumvee();
+    void BuildBlackHawk();
     void BuildMortar();
     void UpdateMortarVisual(double Now);
     void AnimateVehicle(double Now, float DeltaSeconds);
+    void AnimateBlackHawk(double Now, float DeltaSeconds, const FVector2D& Direction);
+    void CompleteEmbark(ARiverfrontUnit& Squad, double Now);
+    void CompleteUnload(double Now);
+    void EmergencyDisembark();
+    FVector FireBlackHawkVisual(const ARiverfrontUnit& Target, double Now);
+    void BuildSupportUnit();
+    void AnimateSupportUnit(double Now, float DeltaSeconds, const FVector2D& Direction);
+    FVector FireSupportVisual(const ARiverfrontUnit& Target, double Now);
+    void AimSupportWeapon(const ARiverfrontUnit& Target);
+    void UpdateDShKCrew(double Kick);
+    void SpawnSupportGunEffects(FVector Muzzle, double Now);
+    void UpdateSupportGunEffects(double Now);
+    void BuildTechnical();
+    void AnimateTechnical(double Now, float DeltaSeconds, const FVector2D& Direction);
+    FVector FireTechnicalVisual(const ARiverfrontUnit& Target, double Now);
+    void ApplyTechnicalHit(int32 Damage, const ARiverfrontUnit* Source, ERiverfrontDamageClass DamageClass, double Now);
+    void TriggerTechnicalCatastrophicBreakup(const ARiverfrontUnit* Source, double Now);
+    void StampTechnicalBulletHoles(const ARiverfrontUnit* Source, int32 Count);
+    void PoseTechnicalCrew(double Now, float DeltaSeconds, double SteerDeg, double Kick);
+    void UpdateTechnicalFireEffects(double Now, float DeltaSeconds);
+
+    UPROPERTY() TObjectPtr<USceneComponent> SupportBody;
+    UPROPERTY() TObjectPtr<USceneComponent> SupportMainRotor;
+    UPROPERTY() TObjectPtr<USceneComponent> SupportTailRotor;
+    UPROPERTY() TObjectPtr<USceneComponent> SupportYaw;
+    UPROPERTY() TObjectPtr<USceneComponent> SupportElevation;
+    UPROPERTY() TObjectPtr<USceneComponent> SupportRecoil;
+    UPROPERTY() TObjectPtr<UAudioComponent> ApacheRotorAudio;
+    UPROPERTY() TObjectPtr<UPoseableMeshComponent> DShKGunner;
+    UPROPERTY() TArray<TObjectPtr<USceneComponent>> DShKRounds;
+    UPROPERTY() TArray<TObjectPtr<USceneComponent>> DShKLinks;
+    UPROPERTY() TArray<TObjectPtr<class UStaticMeshComponent>> GunSmoke;
+    UPROPERTY() TArray<TObjectPtr<class UStaticMeshComponent>> GunCases;
+    UPROPERTY() TArray<TObjectPtr<class UMaterialInstanceDynamic>> GunSmokeMaterials;
+    struct FSupportParticle
+    {
+        FVector Muzzle = FVector::ZeroVector;
+        FVector Eject = FVector::ZeroVector;
+        FVector Velocity = FVector::ZeroVector;
+        double Born = -10.0;
+    };
+    TArray<FSupportParticle> SupportParticles;
+    TArray<int32> GunnerBones;
+    TArray<FQuat> GunnerBindRotations;
+    FTransform GunnerRigRoot = FTransform::Identity;
+    FVector SupportGunLocation = FVector::ZeroVector;
+    double SupportPitch = 0.0;
+    double SupportYawAngle = 0.0;
+    double SupportFeed = 0.0;
+    double SupportBodyPitch = 0.0;
+    double SupportRotorAngle = 0.0;
+    int32 NextSupportParticle = 0;
 
     UPROPERTY()
     TObjectPtr<ARiverfrontEnvironment> Environment;
@@ -104,6 +310,40 @@ private:
 
     UPROPERTY()
     TArray<TObjectPtr<USceneComponent>> MortarStations;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> BlackHawkBody;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> BlackHawkMainRotor;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> BlackHawkTailRotor;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> BlackHawkPortDoor;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> BlackHawkStarboardDoor;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> BlackHawkPortMinigun;
+
+    UPROPERTY()
+    TObjectPtr<USceneComponent> BlackHawkStarboardMinigun;
+
+    TWeakObjectPtr<ARiverfrontUnit> EmbarkedSquad;
+    TWeakObjectPtr<ARiverfrontUnit> PendingBoardingSquad;
+    bool bEmbarked = false;
+    bool bBlackHawkPendingUnload = false;
+    double BlackHawkAltitude = 6.5;
+    double BlackHawkDoorSlide = 0.0;
+    double BlackHawkDoorHoldUntil = 0.0;
+    double BlackHawkMainRotorYaw = 0.0;
+    double BlackHawkTailRotorAngle = 0.0;
+    double BlackHawkPitch = 0.0;
+    double BlackHawkPortGunYaw = 0.0;
+    double BlackHawkStarboardGunYaw = 0.0;
 
     FRiverfrontCombatState Combat;
     TArray<FRiverfrontSoldierVisual> Soldiers;
@@ -128,4 +368,142 @@ private:
     bool bMortarAttached = false;
     FVector2D MortarRallyPoint = FVector2D::ZeroVector;
     TArray<FTransform, TInlineAllocator<4>> MortarReserveTransforms;
+    bool bBoundingOverwatch = false;
+    bool bBoundTeamMoving = false;
+    ERiverfrontTeam BoundingTeam = ERiverfrontTeam::Bravo;
+    FVector2D TeamAnchors[2] = {FVector2D::ZeroVector, FVector2D::ZeroVector};
+    FVector2D BoundFinalDestination = FVector2D::ZeroVector;
+    FVector2D BoundTeamTarget = FVector2D::ZeroVector;
+    TArray<FVector2D> BoundRoute;
+    double BoundRouteLength = 0.0;
+    double BoundRouteProgress = 0.0;
+    double BoundSettleUntil = 0.0;
+    double CoverCueUntil = -10.0;
+    ERiverfrontCoverType LastCoverType = static_cast<ERiverfrontCoverType>(0);
+    int32 LastCoverMitigationPct = 50;
+    double LastCombatShotAt = -10.0;
+    double DefeatedAt = -10.0;
+    bool bRenderingAid = false;
+    int32 AidMedicIndex = INDEX_NONE;
+    int32 AidPatientIndex = INDEX_NONE;
+    double AidProgress = 0.0;
+    bool bAidMedicArrived = false;
+
+    // Tactical hand grenade (M67 / RGD-5) & M18 smoke grenade state & throw-animation interface (consumed by RiverfrontSquad.cpp)
+    int32 HandGrenadeCount = 0;
+    double NextHandGrenadeAt = 0.0;
+    int32 SmokeGrenadeCount = 0;
+    double NextSmokeGrenadeAt = 0.0;
+    double NextAIFragCheckAt = 0.0;
+    bool bPendingHandGrenadeOrder = false;
+    ERiverfrontThrowKind PendingThrowKind = ERiverfrontThrowKind::Frag;
+    ERiverfrontThrowKind ActiveThrowKind = ERiverfrontThrowKind::Frag;
+    FVector2D PendingHandGrenadeTarget = FVector2D::ZeroVector;
+    int32 HandGrenadeThrowerIndex = INDEX_NONE;
+    double HandGrenadeWindupStart = -10.0;
+    double HandGrenadeReleaseAt = -10.0;
+    double HandGrenadeFollowThroughEnd = -10.0;
+    FVector2D HandGrenadeTargetWorld = FVector2D::ZeroVector;
+    bool bHandGrenadeReleased = false;
+    double SuppressedUntil = -10.0;
+    double PinnedUntil = -10.0;
+    bool bSuppressingFire = false;
+    FVector2D SuppressTargetGround = FVector2D::ZeroVector;
+    TWeakObjectPtr<ARiverfrontUnit> SuppressTargetUnit;
+    double SuppressUntil = -10.0;
+    double SuppressReloadUntil = -10.0;
+    double SuppressCooldownUntil = -10.0;
+    double SuppressNextTickAt = -10.0;
+    double NextWallLullTransitionAt = -10.0;
+
+    // M136 AT4 disposable 84 mm recoilless launcher state (carried diagonally on back by SoldierIndex 3)
+    int32 AT4Count = 0;
+    bool bPendingAT4Order = false;
+    FVector2D PendingAT4Target = FVector2D::ZeroVector;
+    TWeakObjectPtr<ARiverfrontUnit> PendingAT4TargetUnit;
+    int32 AT4ShooterIndex = INDEX_NONE;
+    double AT4WindupStart = -10.0;
+    double AT4FireAt = -10.0;
+    double AT4FollowThroughEnd = -10.0;
+    FVector2D AT4TargetWorld = FVector2D::ZeroVector;
+    TWeakObjectPtr<ARiverfrontUnit> AT4TargetUnit;
+    bool bAT4Fired = false;
+    bool bAT4TubeDropped = false;
+    double LastAT4BackblastAt = -10.0;
+
+    // Taliban Technical (Toyota Hilux + bed DShK + Driver/Gunner + modular damage & catastrophic breakup)
+    UPROPERTY() TObjectPtr<USceneComponent> TechnicalChassis;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> TechnicalBodyMesh;
+    UPROPERTY() TObjectPtr<USceneComponent> TechnicalHoodPivot;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> TechnicalHoodMesh;
+    UPROPERTY() TObjectPtr<USceneComponent> TechnicalDoorLPivot;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> TechnicalDoorLMesh;
+    UPROPERTY() TObjectPtr<USceneComponent> TechnicalDoorRPivot;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> TechnicalDoorRMesh;
+    UPROPERTY() TObjectPtr<USceneComponent> TechnicalTailgatePivot;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> TechnicalTailgateMesh;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> TechnicalGlassIntactMesh;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> TechnicalGlassBrokenMesh;
+    UPROPERTY() TArray<TObjectPtr<USceneComponent>> TechnicalWheelPivots;
+    UPROPERTY() TArray<TObjectPtr<USceneComponent>> TechnicalWheelSpinners;
+    UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> TechnicalWheelMeshes;
+    UPROPERTY() TArray<TObjectPtr<USceneComponent>> TechnicalStrutPivots;
+    UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> TechnicalStrutMeshes;
+    UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> TechnicalBulletHoles;
+    UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> TechnicalBulletRims;
+    UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> TechnicalFireMeshes;
+    UPROPERTY() TArray<TObjectPtr<UMaterialInstanceDynamic>> TechnicalFireMids;
+    UPROPERTY() TObjectPtr<UPointLightComponent> TechnicalFireLight;
+
+    struct FTechnicalPuff
+    {
+        FVector WorldPos = FVector::ZeroVector;
+        FVector Velocity = FVector::ZeroVector;
+        FLinearColor Tint = FLinearColor::White;
+        double Age = 10.0;
+        double Life = 1.0;
+        double StartScale = 0.5;
+        double EndScale = 1.6;
+        double Roll = 0.0;
+        double RollSpeed = 20.0;
+        float PeakOpacity = 0.55f;
+        bool bFlame = false;
+        bool bActive = false;
+    };
+    struct FTechnicalRagdoll
+    {
+        bool bActive = false;
+        bool bResting = false;
+        FVector WorldPos = FVector::ZeroVector;
+        FVector Velocity = FVector::ZeroVector;
+        FRotator WorldRot = FRotator::ZeroRotator;
+        FRotator AngularVel = FRotator::ZeroRotator;
+        int32 BounceCount = 0;
+        double LaunchedAt = -10.0;
+        double Seed = 0.0;
+    };
+
+    FRiverfrontTechnicalDamage TechnicalDamage;
+    FRiverfrontSoldierVisual TechnicalCrew[2]; // 0 = Driver, 1 = Gunner
+    FTechnicalRagdoll TechnicalRagdoll[2];
+    TArray<FTechnicalPuff> TechnicalPuffs;
+    int32 NextTechnicalPuff = 0;
+    double NextTechnicalSteamAt = 0.0;
+    double NextTechnicalFireAt = 0.0;
+    double TechnicalWheelPitch = 0.0;
+    double TechnicalSteerAngle = 0.0;
+    double TechnicalRollCurrent = 0.0;
+    double TechnicalPitchCurrent = 0.0;
+    double TechnicalDropCurrent = 0.0;
+    double TechnicalHoodAngle = 0.0;
+    double TechnicalCurrentSpeed = 0.0;
+    double TechnicalLongAccel = 0.0;
+    double TechnicalLatAccel = 0.0;
+    double TechnicalPitchVel = 0.0;
+    double TechnicalRollVel = 0.0;
+    double TechnicalHeaveCurrent = 0.0;
+    double TechnicalHeaveVel = 0.0;
+    double TechnicalOdometer = 0.0;
+    double TechnicalWheelTravel[4] = {0.0, 0.0, 0.0, 0.0};
+    double TechnicalWheelTravelVel[4] = {0.0, 0.0, 0.0, 0.0};
 };

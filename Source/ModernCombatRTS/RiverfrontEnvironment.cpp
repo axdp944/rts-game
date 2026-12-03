@@ -16,6 +16,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "RiverfrontSquad.h"
 #include "Engine/World.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
 #include "UObject/ConstructorHelpers.h"
@@ -70,6 +71,66 @@ ARiverfrontEnvironment::ARiverfrontEnvironment()
     DetailedTrees->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     DetailedTrees->SetStaticMesh(Deciduous.Object);
     DetailedTrees->bAutoRebuildTreeOnInstanceChanges = false;
+
+    SandboxGridMesh = CreateDefaultSubobject<UHierarchicalInstancedStaticMeshComponent>(TEXT("SandboxGrid"));
+    SandboxGridMesh->SetupAttachment(Base);
+    SandboxGridMesh->SetMobility(EComponentMobility::Movable);
+    SandboxGridMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    SandboxGridMesh->SetCastShadow(false);
+    SandboxGridMesh->SetStaticMesh(Cube.Object);
+    SandboxGridMesh->bAutoRebuildTreeOnInstanceChanges = false;
+
+    SandboxBorderMesh = CreateDefaultSubobject<UHierarchicalInstancedStaticMeshComponent>(TEXT("SandboxBorder"));
+    SandboxBorderMesh->SetupAttachment(Base);
+    SandboxBorderMesh->SetMobility(EComponentMobility::Movable);
+    SandboxBorderMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    SandboxBorderMesh->SetCastShadow(false);
+    SandboxBorderMesh->SetStaticMesh(Cube.Object);
+    SandboxBorderMesh->bAutoRebuildTreeOnInstanceChanges = false;
+
+    SandboxWallMesh = CreateDefaultSubobject<UHierarchicalInstancedStaticMeshComponent>(TEXT("SandboxWalls"));
+    SandboxWallMesh->SetupAttachment(Base);
+    SandboxWallMesh->SetMobility(EComponentMobility::Movable);
+    SandboxWallMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    SandboxWallMesh->SetCastShadow(true);
+    SandboxWallMesh->SetStaticMesh(Cube.Object);
+    SandboxWallMesh->bAutoRebuildTreeOnInstanceChanges = false;
+
+    SandboxWallCapMesh = CreateDefaultSubobject<UHierarchicalInstancedStaticMeshComponent>(TEXT("SandboxWallCaps"));
+    SandboxWallCapMesh->SetupAttachment(Base);
+    SandboxWallCapMesh->SetMobility(EComponentMobility::Movable);
+    SandboxWallCapMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    SandboxWallCapMesh->SetCastShadow(true);
+    SandboxWallCapMesh->SetStaticMesh(Cube.Object);
+    SandboxWallCapMesh->bAutoRebuildTreeOnInstanceChanges = false;
+
+    BulletPockmarkOuterMesh = CreateDefaultSubobject<UHierarchicalInstancedStaticMeshComponent>(TEXT("BulletPockmarksOuter"));
+    BulletPockmarkOuterMesh->SetupAttachment(Base);
+    BulletPockmarkOuterMesh->SetMobility(EComponentMobility::Movable);
+    BulletPockmarkOuterMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    BulletPockmarkOuterMesh->SetCastShadow(false);
+    BulletPockmarkOuterMesh->SetStaticMesh(Cylinder.Object);
+    BulletPockmarkOuterMesh->bAutoRebuildTreeOnInstanceChanges = false;
+
+    BulletPockmarkCoreMesh = CreateDefaultSubobject<UHierarchicalInstancedStaticMeshComponent>(TEXT("BulletPockmarksCore"));
+    BulletPockmarkCoreMesh->SetupAttachment(Base);
+    BulletPockmarkCoreMesh->SetMobility(EComponentMobility::Movable);
+    BulletPockmarkCoreMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    BulletPockmarkCoreMesh->SetCastShadow(false);
+    BulletPockmarkCoreMesh->SetStaticMesh(Cylinder.Object);
+    BulletPockmarkCoreMesh->bAutoRebuildTreeOnInstanceChanges = false;
+
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane.Plane"));
+    BlastCraterMesh = CreateDefaultSubobject<UHierarchicalInstancedStaticMeshComponent>(TEXT("BlastCraters"));
+    BlastCraterMesh->SetupAttachment(Base);
+    BlastCraterMesh->SetMobility(EComponentMobility::Movable);
+    BlastCraterMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    BlastCraterMesh->SetCastShadow(false);
+    if (Plane.Succeeded())
+    {
+        BlastCraterMesh->SetStaticMesh(Plane.Object);
+    }
+    BlastCraterMesh->bAutoRebuildTreeOnInstanceChanges = false;
 }
 
 UStaticMesh* ARiverfrontEnvironment::GetShape(ERiverShape Shape) const
@@ -82,8 +143,10 @@ UMaterialInterface* ARiverfrontEnvironment::GetSurface(FName Name) const
     return Surfaces.FindRef(Name);
 }
 
-void ARiverfrontEnvironment::Build()
+void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandboxSize)
 {
+    MapKind = InMapKind;
+    SandboxSize = FMath::Clamp(InSandboxSize, 60.0, 320.0);
     for (const TCHAR* Name : {TEXT("Grass"), TEXT("Asphalt"), TEXT("Concrete"), TEXT("Brick"), TEXT("Roof"),
         TEXT("Siding"), TEXT("Gravel"), TEXT("Water"), TEXT("Steel"), TEXT("Paint"), TEXT("Marking"),
         TEXT("Dark"), TEXT("Glass"), TEXT("Light"), TEXT("Rust"), TEXT("Navy"), TEXT("Olive"),
@@ -94,6 +157,31 @@ void ARiverfrontEnvironment::Build()
         UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *Path);
         checkf(Material, TEXT("Missing riverfront surface %s"), Name);
         Surfaces.Add(FName(Name), Material);
+    }
+
+    // Deep dark crimson blood materials (soaked uniform stain + glossy wet ground blood pool & coagulated center)
+    if (UMaterialInterface* BaseSurface = Surfaces.FindRef("Rust"))
+    {
+        auto MakeBloodMat = [this, BaseSurface](FName Key, const FLinearColor& Tint, float Roughness)
+        {
+            if (UMaterialInstanceDynamic* Mat = UMaterialInstanceDynamic::Create(BaseSurface, this))
+            {
+                Mat->SetVectorParameterValue(TEXT("Tint"), Tint);
+                Mat->SetScalarParameterValue(TEXT("Roughness"), Roughness);
+                Mat->SetScalarParameterValue(TEXT("Metallic"), 0.0f);
+                Mat->SetScalarParameterValue(TEXT("Emission"), 0.0f);
+                Surfaces.Add(Key, Mat);
+            }
+        };
+        MakeBloodMat("BloodStain", FLinearColor(0.145f, 0.008f, 0.009f, 1.0f), 0.62f);
+        MakeBloodMat("BloodPool", FLinearColor(0.088f, 0.004f, 0.006f, 1.0f), 0.14f);
+        MakeBloodMat("BloodPoolCore", FLinearColor(0.042f, 0.002f, 0.003f, 1.0f), 0.10f);
+        MakeBloodMat("BurlapDark", FLinearColor(0.32f, 0.27f, 0.18f, 1.0f), 0.92f);
+        MakeBloodMat("Charred", FLinearColor(0.06f, 0.055f, 0.052f, 1.0f), 0.88f);
+        MakeBloodMat("SmokeLight", FLinearColor(0.84f, 0.85f, 0.82f, 1.0f), 0.98f);
+        MakeBloodMat("SmokeMid", FLinearColor(0.70f, 0.72f, 0.70f, 1.0f), 0.98f);
+        MakeBloodMat("SmokeBase", FLinearColor(0.56f, 0.58f, 0.56f, 1.0f), 0.98f);
+        MakeBloodMat("SmokeYellow", FLinearColor(0.96f, 0.82f, 0.14f, 1.0f), 0.42f);
     }
 
     const FString USFolder = TEXT("/Game/Riverfront/Infantry/US/");
@@ -119,7 +207,8 @@ void ARiverfrontEnvironment::Build()
         Surfaces.Add(FName(Rank), Material);
     }
     static const TCHAR* InfantryNames[] = {TEXT("Torso"), TEXT("Head"), TEXT("Pack"), TEXT("Sleeve"), TEXT("Forearm"),
-        TEXT("Pelvis"), TEXT("Thigh"), TEXT("Shin"), TEXT("M4A1"), TEXT("M249_Art"), TEXT("M16A1_M203_Art"), TEXT("LightMortar")};
+        TEXT("Pelvis"), TEXT("Thigh"), TEXT("Shin"), TEXT("M4A1"), TEXT("M249_Art"), TEXT("M16A1_M203_Art"), TEXT("LightMortar"),
+        TEXT("US_AT4"), TEXT("US_AT4_Rocket")};
     for (const TCHAR* Name : InfantryNames)
     {
         const FString Path = FString::Printf(TEXT("/Game/Riverfront/Infantry/SM_%s.SM_%s"), Name, Name);
@@ -142,7 +231,7 @@ void ARiverfrontEnvironment::Build()
         checkf(Body, TEXT("Missing OPFOR infantry body %s"), *Name);
         OpforInfantryBodies.Add(Body);
     }
-    for (const TCHAR* Name : {TEXT("OPFOR_AK47"), TEXT("OPFOR_PKM"), TEXT("OPFOR_SVD"), TEXT("OPFOR_RPG"), TEXT("OPFOR_RPGPack")})
+    for (const TCHAR* Name : {TEXT("OPFOR_AK47"), TEXT("OPFOR_PKM"), TEXT("OPFOR_SVD"), TEXT("OPFOR_RPG"), TEXT("OPFOR_RPGTube"), TEXT("OPFOR_RPGRocket"), TEXT("OPFOR_RPGPack")})
     {
         const FString Asset = FString(TEXT("SM_")) + Name;
         UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *(OpforFolder + Asset + TEXT(".") + Asset));
@@ -154,13 +243,74 @@ void ARiverfrontEnvironment::Build()
     Surfaces.Add("InfantryOpfor", LoadObject<UMaterialInterface>(nullptr,
         TEXT("/Game/Riverfront/Materials/MI_InfantryOpfor.MI_InfantryOpfor")));
 
-    BuildTerrain();
-    BuildInfrastructure();
-    BuildIndustry();
-    BuildVegetation();
-    BuildLighting();
-    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SCENE_READY batches=%d"), Batches.Num());
+    for (const TCHAR* Name : {TEXT("SM_Wreck_Hilux"), TEXT("SM_Wreck_T72"), TEXT("SM_Wreck_BMP2"),
+        TEXT("SM_CamoNet"), TEXT("SM_DenseBrush"), TEXT("SM_Cornfield")})
+    {
+        const FString Path = FString::Printf(TEXT("/Game/Riverfront/CoverProps/%s.%s"), Name, Name);
+        if (UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *Path))
+        {
+            CoverPropMeshes.Add(FName(Name), Mesh);
+        }
+        else
+        {
+            UE_LOG(LogTemp, Warning, TEXT("Missing cover prop mesh %s"), *Path);
+        }
+    }
+
+    if (BulletPockmarkOuterMesh)
+    {
+        BulletPockmarkOuterMesh->SetMaterial(0, GetSurface("Stone"));
+    }
+    if (BulletPockmarkCoreMesh)
+    {
+        BulletPockmarkCoreMesh->SetMaterial(0, GetSurface("Charred"));
+    }
+    if (BlastCraterMesh)
+    {
+        if (UMaterialInterface* CraterMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Riverfront/Effects/M_BlastCrater.M_BlastCrater")))
+        {
+            BlastCraterMesh->SetMaterial(0, CraterMat);
+        }
+        else
+        {
+            BlastCraterMesh->SetMaterial(0, GetSurface("Charred"));
+        }
+    }
+
+    if (IsSandbox())
+    {
+        const double Half = SandboxSize * 0.5;
+        PlayableBounds = FBox2D(FVector2D(-Half, -Half), FVector2D(Half, Half));
+        BuildSandboxTerrain();
+        BuildSandboxGrid();
+        BuildLighting();
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SANDBOX_READY size=%.0fm"), SandboxSize);
+    }
+    else
+    {
+        PlayableBounds = FBox2D(FVector2D(-129.0, -100.0), FVector2D(117.0, 66.0));
+        BuildTerrain();
+        BuildInfrastructure();
+        BuildIndustry();
+        BuildVegetation();
+        BuildLighting();
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SCENE_READY batches=%d"), Batches.Num());
+    }
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_INFANTRY_ART meshes=%d"), InfantryMeshes.Num());
+}
+
+void ARiverfrontEnvironment::ResizeSandbox(double NewSizeMetres)
+{
+    if (!IsSandbox())
+    {
+        return;
+    }
+    SandboxSize = FMath::Clamp(NewSizeMetres, 60.0, 320.0);
+    const double Half = SandboxSize * 0.5;
+    PlayableBounds = FBox2D(FVector2D(-Half, -Half), FVector2D(Half, Half));
+    BuildSandboxTerrain();
+    BuildSandboxGrid();
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SANDBOX_RESIZED size=%.0fm"), SandboxSize);
 }
 
 float ARiverfrontEnvironment::RiverCenter(float Y)
@@ -189,6 +339,10 @@ float ARiverfrontEnvironment::Height(float X, float Y)
 
 float ARiverfrontEnvironment::SurfaceZ(FVector2D Position) const
 {
+    if (IsSandbox())
+    {
+        return Grade;
+    }
     if (FMath::Abs(Position.Y - BridgeY) < BridgeHalfWidth && Position.X > 29 && Position.X < 91)
     {
         return 2.62f;
@@ -205,7 +359,15 @@ float ARiverfrontEnvironment::SurfaceZ(FVector2D Position) const
 
 bool ARiverfrontEnvironment::CanMoveTo(FVector2D Position, float Clearance) const
 {
-    if (Position.X < -129 || Position.X > 117 || Position.Y < -100 || Position.Y > 66)
+    if (IsSandbox())
+    {
+        if (Position.X < PlayableBounds.Min.X + Clearance || Position.X > PlayableBounds.Max.X - Clearance ||
+            Position.Y < PlayableBounds.Min.Y + Clearance || Position.Y > PlayableBounds.Max.Y - Clearance)
+        {
+            return false;
+        }
+    }
+    else if (Position.X < -129 || Position.X > 117 || Position.Y < -100 || Position.Y > 66)
     {
         return false;
     }
@@ -223,7 +385,7 @@ bool ARiverfrontEnvironment::CanMoveTo(FVector2D Position, float Clearance) cons
     {
         return false;
     }
-    return SurfaceZ(Position) > 1.15f;
+    return IsSandbox() || SurfaceZ(Position) > 1.15f;
 }
 
 bool ARiverfrontEnvironment::HasClearShot(FVector2D Origin, FVector2D Target) const
@@ -234,10 +396,684 @@ bool ARiverfrontEnvironment::HasClearShot(FVector2D Origin, FVector2D Target) co
     });
 }
 
+const TCHAR* ARiverfrontEnvironment::CoverTypeLabel(ERiverfrontCoverType Type)
+{
+    switch (Type)
+    {
+    case ERiverfrontCoverType::JerseyWall: return TEXT("JERSEY WALL");
+    case ERiverfrontCoverType::SandbagEmplacement: return TEXT("SANDBAGS");
+    case ERiverfrontCoverType::HescoBastion: return TEXT("HESCO BASTION");
+    case ERiverfrontCoverType::RubblePile: return TEXT("RUBBLE");
+    case ERiverfrontCoverType::HiluxWreck: return TEXT("HILUX WRECK");
+    case ERiverfrontCoverType::T72Wreck: return TEXT("T-72 WRECK");
+    case ERiverfrontCoverType::BMP2Wreck: return TEXT("BMP-2 WRECK");
+    default: return TEXT("COVER");
+    }
+}
+
+const TCHAR* ARiverfrontEnvironment::ConcealmentTypeLabel(ERiverfrontConcealmentType Type)
+{
+    switch (Type)
+    {
+    case ERiverfrontConcealmentType::TallGrass: return TEXT("TALL GRASS");
+    case ERiverfrontConcealmentType::DenseBrush: return TEXT("BRUSH");
+    case ERiverfrontConcealmentType::WoodlandCopse: return TEXT("WOODS");
+    case ERiverfrontConcealmentType::CamoNetting: return TEXT("CAMO NET");
+    case ERiverfrontConcealmentType::Cornfield: return TEXT("CORNFIELD");
+    case ERiverfrontConcealmentType::SmokeScreen: return TEXT("SMOKE");
+    default: return TEXT("CONCEALMENT");
+    }
+}
+
+bool ARiverfrontEnvironment::EvaluateCover(FVector2D DefenderPos, FVector2D AttackerPos,
+    ERiverfrontCoverType& OutType, float& OutSmallArmsMult, float& OutBlastMult) const
+{
+    OutType = ERiverfrontCoverType::JerseyWall;
+    OutSmallArmsMult = 1.0f;
+    OutBlastMult = 1.0f;
+    if (FVector2D::DistSquared(DefenderPos, AttackerPos) < FMath::Square(3.5))
+    {
+        return false;
+    }
+
+    bool bFound = false;
+    for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+    {
+        const bool bNear = Entry.Bounds.ExpandBy(3.8).IsInside(DefenderPos);
+        const bool bAttackerOutside = !Entry.Bounds.ExpandBy(1.5).IsInside(AttackerPos);
+        if (!bNear || !bAttackerOutside)
+        {
+            continue;
+        }
+        const bool bOppositeSide = Entry.bOmnidirectional
+            || FVector2D::DotProduct(DefenderPos - Entry.Center, AttackerPos - Entry.Center) < 0.0;
+        const bool bProtects = Entry.bOmnidirectional
+            || (bOppositeSide && RiverfrontSegmentHitsBox(AttackerPos, DefenderPos, Entry.Bounds.ExpandBy(0.06)));
+        if (bProtects && (!bFound || Entry.SmallArmsMult < OutSmallArmsMult))
+        {
+            bFound = true;
+            OutType = Entry.Type;
+            OutSmallArmsMult = Entry.SmallArmsMult;
+            OutBlastMult = Entry.BlastMult;
+        }
+    }
+    if (bFound)
+    {
+        return true;
+    }
+
+    // Legacy Riverfront map LowCover boxes without explicit CoverEntries default to standard concrete cover (-50%)
+    if (CoverEntries.IsEmpty())
+    {
+        for (const FBox2D& Barrier : LowCover)
+        {
+            const FVector2D BCenter = Barrier.GetCenter();
+            const bool bOppositeSide = FVector2D::DotProduct(DefenderPos - BCenter, AttackerPos - BCenter) < 0.0;
+            if (bOppositeSide && Barrier.ExpandBy(3.8).IsInside(DefenderPos) &&
+                !Barrier.ExpandBy(1.5).IsInside(AttackerPos) &&
+                RiverfrontSegmentHitsBox(AttackerPos, DefenderPos, Barrier.ExpandBy(0.06)))
+            {
+                OutType = ERiverfrontCoverType::JerseyWall;
+                OutSmallArmsMult = 0.50f;
+                OutBlastMult = 1.00f;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool ARiverfrontEnvironment::IsInDirectionalCover(FVector2D DefenderPos, FVector2D AttackerPos) const
+{
+    ERiverfrontCoverType UnusedType = ERiverfrontCoverType::JerseyWall;
+    float UnusedSmall = 1.0f;
+    float UnusedBlast = 1.0f;
+    return EvaluateCover(DefenderPos, AttackerPos, UnusedType, UnusedSmall, UnusedBlast);
+}
+
+bool ARiverfrontEnvironment::EvaluateConcealment(FVector2D Position, ERiverfrontConcealmentType& OutType,
+    float& OutDetectionMult, float& OutSmallArmsAimMult) const
+{
+    OutType = ERiverfrontConcealmentType::DenseBrush;
+    OutDetectionMult = 1.0f;
+    OutSmallArmsAimMult = 1.0f;
+    bool bFound = false;
+
+    for (const FRiverfrontConcealmentEntry& Entry : ConcealmentEntries)
+    {
+        if (Entry.Bounds.ExpandBy(0.85).IsInside(Position)
+            || FVector2D::DistSquared(Position, Entry.Center) <= FMath::Square(Entry.Radius + 0.55))
+        {
+            if (!bFound || Entry.DetectionMult < OutDetectionMult)
+            {
+                bFound = true;
+                OutType = Entry.Type;
+                OutDetectionMult = Entry.DetectionMult;
+                OutSmallArmsAimMult = Entry.SmallArmsAimMult;
+            }
+        }
+    }
+    for (const FRiverfrontDynamicSmokeCloud& Cloud : DynamicSmokeClouds)
+    {
+        const FVector2D Rel = Position - Cloud.Center;
+        const FVector2D Right = Cloud.AxisRight.IsNearlyZero() ? FVector2D(0.0, 1.0) : Cloud.AxisRight.GetSafeNormal();
+        const FVector2D Fwd(-Right.Y, Right.X);
+        const double U = FVector2D::DotProduct(Rel, Right);
+        const double V = FVector2D::DotProduct(Rel, Fwd);
+        const double EffW = FMath::Max(0.8, Cloud.HalfWidth + 0.55);
+        const double EffD = FMath::Max(0.8, Cloud.HalfDepth + 0.55);
+        const bool bInEllipse = (U * U) / (EffW * EffW) + (V * V) / (EffD * EffD) <= 1.0;
+        const bool bInCircle = Rel.SizeSquared() <= FMath::Square(Cloud.Radius + 0.45);
+        if (bInEllipse || bInCircle)
+        {
+            if (!bFound || 0.25f < OutDetectionMult)
+            {
+                bFound = true;
+                OutType = ERiverfrontConcealmentType::SmokeScreen;
+                OutDetectionMult = 0.25f;
+                OutSmallArmsAimMult = 0.60f;
+            }
+        }
+    }
+    if (bFound)
+    {
+        return true;
+    }
+
+    // Main Riverfront brush clusters provide default brush concealment
+    for (const FVector2D& Plant : Brush)
+    {
+        if (FVector2D::DistSquared(Position, Plant) <= FMath::Square(2.2))
+        {
+            OutType = ERiverfrontConcealmentType::DenseBrush;
+            OutDetectionMult = 0.55f;
+            OutSmallArmsAimMult = 0.78f;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ARiverfrontEnvironment::IsLineBlockedBySmoke(FVector2D Origin, FVector2D Target) const
+{
+    if (FVector2D::DistSquared(Origin, Target) < FMath::Square(14.0))
+    {
+        return false;
+    }
+    for (const FRiverfrontConcealmentEntry& Entry : ConcealmentEntries)
+    {
+        if (Entry.bBlocksLOSThrough && RiverfrontSegmentHitsBox(Origin, Target, Entry.Bounds.ExpandBy(0.45)))
+        {
+            return true;
+        }
+    }
+    for (const FRiverfrontDynamicSmokeCloud& Cloud : DynamicSmokeClouds)
+    {
+        const FVector2D Right = Cloud.AxisRight.IsNearlyZero() ? FVector2D(0.0, 1.0) : Cloud.AxisRight.GetSafeNormal();
+        const FVector2D Fwd(-Right.Y, Right.X);
+        const FVector2D RelA = Origin - Cloud.Center;
+        const FVector2D RelB = Target - Cloud.Center;
+        const FVector2D LocalA(FVector2D::DotProduct(RelA, Fwd), FVector2D::DotProduct(RelA, Right));
+        const FVector2D LocalB(FVector2D::DotProduct(RelB, Fwd), FVector2D::DotProduct(RelB, Right));
+        const FBox2D LocalBox(
+            FVector2D(-(Cloud.HalfDepth + 0.35), -(Cloud.HalfWidth + 0.35)),
+            FVector2D(Cloud.HalfDepth + 0.35, Cloud.HalfWidth + 0.35));
+        if (RiverfrontSegmentHitsBox(LocalA, LocalB, LocalBox))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ARiverfrontEnvironment::SetDynamicSmokeCloud(uint32 CloudId, FVector2D Center, double Radius,
+    FVector2D AxisRight, double HalfWidth, double HalfDepth)
+{
+    if (CloudId == 0)
+    {
+        return;
+    }
+    const FVector2D NormRight = AxisRight.IsNearlyZero() ? FVector2D(0.0, 1.0) : AxisRight.GetSafeNormal();
+    for (FRiverfrontDynamicSmokeCloud& Cloud : DynamicSmokeClouds)
+    {
+        if (Cloud.Id == CloudId)
+        {
+            Cloud.Center = Center;
+            Cloud.AxisRight = NormRight;
+            Cloud.Radius = FMath::Max(0.5, Radius);
+            Cloud.HalfWidth = FMath::Max(0.5, HalfWidth);
+            Cloud.HalfDepth = FMath::Max(0.5, HalfDepth);
+            return;
+        }
+    }
+    FRiverfrontDynamicSmokeCloud Entry;
+    Entry.Id = CloudId;
+    Entry.Center = Center;
+    Entry.AxisRight = NormRight;
+    Entry.Radius = FMath::Max(0.5, Radius);
+    Entry.HalfWidth = FMath::Max(0.5, HalfWidth);
+    Entry.HalfDepth = FMath::Max(0.5, HalfDepth);
+    DynamicSmokeClouds.Add(Entry);
+}
+
+void ARiverfrontEnvironment::RemoveDynamicSmokeCloud(uint32 CloudId)
+{
+    DynamicSmokeClouds.RemoveAll([CloudId](const FRiverfrontDynamicSmokeCloud& Cloud)
+    {
+        return Cloud.Id == CloudId;
+    });
+}
+
+void ARiverfrontEnvironment::ClearDynamicSmokeClouds()
+{
+    DynamicSmokeClouds.Reset();
+}
+
+float ARiverfrontEnvironment::GetMovementSpeedMultiplier(FVector2D Position) const
+{
+    for (const FRiverfrontConcealmentEntry& Entry : ConcealmentEntries)
+    {
+        if (Entry.bSlowsMovement && Entry.Bounds.IsInside(Position))
+        {
+            return 0.72f;
+        }
+    }
+    return 1.0f;
+}
+
+bool ARiverfrontEnvironment::FindCoverWallNear(FVector2D AnchorPos, FVector2D ThreatDir, FBox2D& OutBarrier,
+    FVector2D& OutSafeCenter, FVector2D& OutSafeNormal, FVector2D& OutAlongWall, double& OutWallLength) const
+{
+    const FVector2D Threat = ThreatDir.IsNearlyZero() ? FVector2D(1.0, 0.0) : ThreatDir.GetSafeNormal();
+    double BestDistSq = FMath::Square(5.2);
+    bool bFound = false;
+
+    for (const FBox2D& Barrier : LowCover)
+    {
+        const FVector2D Center = Barrier.GetCenter();
+        const FVector2D Size = Barrier.GetSize();
+        const bool bLongY = Size.Y >= Size.X;
+        const double WallLen = bLongY ? Size.Y : Size.X;
+        const double HalfThick = (bLongY ? Size.X : Size.Y) * 0.5;
+        if (WallLen < 2.0)
+        {
+            continue;
+        }
+        // Choose the wall face whose normal points AWAY from the threat direction
+        const FVector2D AxisNormal = bLongY ? FVector2D(1.0, 0.0) : FVector2D(0.0, 1.0);
+        const double Align = FVector2D::DotProduct(AxisNormal, Threat);
+        if (FMath::Abs(Align) < 0.25)
+        {
+            continue;
+        }
+        const FVector2D SafeNormal = (Align > 0.0) ? -AxisNormal : AxisNormal;
+        const FVector2D Along = bLongY ? FVector2D(0.0, 1.0) : FVector2D(1.0, 0.0);
+        const FVector2D SafeCenter = Center + SafeNormal * (HalfThick + 0.64);
+        const double DistSq = FVector2D::DistSquared(AnchorPos, SafeCenter);
+        if (DistSq < BestDistSq && CanMoveTo(SafeCenter, 0.25f))
+        {
+            BestDistSq = DistSq;
+            OutBarrier = Barrier;
+            OutSafeCenter = SafeCenter;
+            OutSafeNormal = SafeNormal;
+            OutAlongWall = Along;
+            OutWallLength = WallLen;
+            bFound = true;
+        }
+    }
+    return bFound;
+}
+
+bool ARiverfrontEnvironment::FindCoverWallAheadOnLane(FVector2D TeamPos, FVector2D RouteOrigin, FVector2D Forward, FVector2D Right,
+    double LaneSign, double MinForward, double MaxForward, FVector2D& OutAnchor, double& OutRouteAdvance) const
+{
+    double BestScore = TNumericLimits<double>::Max();
+    bool bFound = false;
+
+    for (const FBox2D& Barrier : LowCover)
+    {
+        const FVector2D Center = Barrier.GetCenter();
+        const FVector2D Size = Barrier.GetSize();
+        const bool bLongY = Size.Y >= Size.X;
+        const double WallLen = bLongY ? Size.Y : Size.X;
+        const double HalfThick = (bLongY ? Size.X : Size.Y) * 0.5;
+        if (WallLen < 2.2)
+        {
+            continue;
+        }
+        const FVector2D AxisNormal = bLongY ? FVector2D(1.0, 0.0) : FVector2D(0.0, 1.0);
+        const double Align = FVector2D::DotProduct(AxisNormal, Forward);
+        if (FMath::Abs(Align) < 0.30)
+        {
+            continue;
+        }
+        // Safe side faces backward against the direction of advance / enemy
+        const FVector2D SafeNormal = (Align > 0.0) ? -AxisNormal : AxisNormal;
+        const FVector2D SafeAnchor = Center + SafeNormal * (HalfThick + 0.72);
+        if (!CanMoveTo(SafeAnchor, 0.55f))
+        {
+            continue;
+        }
+
+        const double FwdFromTeam = FVector2D::DotProduct(SafeAnchor - TeamPos, Forward);
+        if (FwdFromTeam < MinForward || FwdFromTeam > MaxForward)
+        {
+            continue;
+        }
+        // Must sit strictly on this fireteam's parallel lane (never crossing into the covering team's firing lane!)
+        const double LateralFromCenter = FVector2D::DotProduct(SafeAnchor - RouteOrigin, Right) * LaneSign;
+        if (LateralFromCenter < 2.5 || LateralFromCenter > 13.0)
+        {
+            continue;
+        }
+        const double LateralPenalty = FMath::Abs(LateralFromCenter - 6.8) * 1.4;
+        const double Score = FwdFromTeam + LateralPenalty;
+        if (Score < BestScore)
+        {
+            BestScore = Score;
+            OutAnchor = SafeAnchor;
+            OutRouteAdvance = FVector2D::DotProduct(SafeAnchor - RouteOrigin, Forward);
+            bFound = true;
+        }
+    }
+    return bFound;
+}
+
+bool ARiverfrontEnvironment::FindBarrierBetween(FVector2D From, FVector2D To, FRiverfrontBarrierCrossInfo& OutInfo) const
+{
+    if (FVector2D::DistSquared(From, To) < FMath::Square(0.8))
+    {
+        return false;
+    }
+    bool bFound = false;
+    double BestDistSq = TNumericLimits<double>::Max();
+
+    auto TestBarrier = [&](const FBox2D& Bounds, float HeightM)
+    {
+        const FVector2D Center = Bounds.GetCenter();
+        const FVector2D Size = Bounds.GetSize();
+        const bool bLongY = Size.Y >= Size.X;
+        const double WallLen = bLongY ? Size.Y : Size.X;
+        const double HalfThick = (bLongY ? Size.X : Size.Y) * 0.5;
+        if (WallLen < 1.8)
+        {
+            return;
+        }
+        const FVector2D AxisNormal = bLongY ? FVector2D(1.0, 0.0) : FVector2D(0.0, 1.0);
+        const FVector2D Along = bLongY ? FVector2D(0.0, 1.0) : FVector2D(1.0, 0.0);
+        const double FromSide = FVector2D::DotProduct(From - Center, AxisNormal);
+        const double ToSide = FVector2D::DotProduct(To - Center, AxisNormal);
+        // Must actually be crossing from one side of the barrier to the other
+        if (FromSide * ToSide >= 0.0 || FMath::Abs(ToSide) < HalfThick + 0.15)
+        {
+            return;
+        }
+        // Check if either the direct segment hits the barrier OR the soldier is currently behind its span heading across it
+        const double FromAlong = FMath::Abs(FVector2D::DotProduct(From - Center, Along));
+        const bool bHitsDirect = RiverfrontSegmentHitsBox(From, To, Bounds.ExpandBy(0.28));
+        const bool bStandingBehindWall = FromAlong <= WallLen * 0.5 + 0.65 && FMath::Abs(FromSide) <= HalfThick + 4.8;
+        if (!bHitsDirect && !bStandingBehindWall)
+        {
+            return;
+        }
+        const double DistSq = FVector2D::DistSquared(From, Center);
+        if (DistSq < BestDistSq)
+        {
+            BestDistSq = DistSq;
+            bFound = true;
+            OutInfo.Bounds = Bounds;
+            OutInfo.Center = Center;
+            OutInfo.ThroughNormal = (ToSide > FromSide) ? AxisNormal : -AxisNormal;
+            OutInfo.AlongWall = Along;
+            OutInfo.WallLen = WallLen;
+            OutInfo.HalfThick = HalfThick;
+            OutInfo.HeightM = HeightM;
+            // Low infantry cover walls (Jersey 1.20 m, Sandbags 1.15 m, Rubble 0.96 m) are vaultable; tall Hesco/armored wrecks are flanked
+            OutInfo.bVaultable = (HeightM <= 1.28f && HalfThick <= 0.85);
+        }
+    };
+
+    if (!CoverEntries.IsEmpty())
+    {
+        for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+        {
+            TestBarrier(Entry.Bounds, Entry.HeightM);
+        }
+    }
+    else
+    {
+        for (const FBox2D& Barrier : LowCover)
+        {
+            TestBarrier(Barrier, 1.20f);
+        }
+    }
+    return bFound;
+}
+
+FRiverfrontBulletHit ARiverfrontEnvironment::TraceBulletImpact(const FVector& MuzzleCm, const FVector& AimTargetCm) const
+{
+    FRiverfrontBulletHit Hit;
+    const FVector2D StartM(MuzzleCm.X / Metre, MuzzleCm.Y / Metre);
+    const FVector2D EndM(AimTargetCm.X / Metre, AimTargetCm.Y / Metre);
+    const FVector RayCm = AimTargetCm - MuzzleCm;
+    const double TotalDistCm = RayCm.Size();
+    if (TotalDistCm < 50.0)
+    {
+        Hit.WorldPos = AimTargetCm;
+        Hit.Normal = FVector::UpVector;
+        Hit.Surface = ERiverfrontImpactSurface::Dirt;
+        return Hit;
+    }
+
+    // Extend ray slightly past aim point (up to +3.5 m) so rounds skimming over/past a target splatter onto ground/cover behind them
+    const FVector RayDir = RayCm / TotalDistCm;
+    const double MaxTraceCm = TotalDistCm + 320.0;
+    const FVector EndTraceCm = MuzzleCm + RayDir * MaxTraceCm;
+
+    double BestT = 2.0; // normalized [0..1] along MuzzleCm -> EndTraceCm
+    bool bFound = false;
+
+    auto TestBox3D = [&](const FBox2D& BoundsM, double HeightM, ERiverfrontImpactSurface Surf, bool bPockmark, bool bVerticalCover)
+    {
+        // Ignore shooter's own cover wall right next to muzzle (< 2.3 m)
+        if (FVector2D::DistSquared(StartM, BoundsM.GetCenter()) < FMath::Square(2.3 + BoundsM.GetExtent().Size() * 0.45)
+            && BoundsM.ExpandBy(2.1).IsInside(StartM))
+        {
+            return;
+        }
+        const double BaseZ = SurfaceZ(BoundsM.GetCenter()) * Metre;
+        const FVector BoxMin(BoundsM.Min.X * Metre, BoundsM.Min.Y * Metre, BaseZ);
+        const FVector BoxMax(BoundsM.Max.X * Metre, BoundsM.Max.Y * Metre, BaseZ + HeightM * Metre);
+
+        // Slab intersection against AABB
+        const FVector Delta = EndTraceCm - MuzzleCm;
+        double TMin = 0.0;
+        double TMax = 1.0;
+        FVector HitNormal = FVector::UpVector;
+        for (int32 Axis = 0; Axis < 3; ++Axis)
+        {
+            const double Orig = MuzzleCm[Axis];
+            const double D = Delta[Axis];
+            const double BMin = BoxMin[Axis];
+            const double BMax = BoxMax[Axis];
+            if (FMath::Abs(D) < 1e-6)
+            {
+                if (Orig < BMin || Orig > BMax) return;
+            }
+            else
+            {
+                double T1 = (BMin - Orig) / D;
+                double T2 = (BMax - Orig) / D;
+                FVector N1 = FVector::ZeroVector;
+                N1[Axis] = (D > 0.0) ? -1.0 : 1.0;
+                if (T1 > T2)
+                {
+                    Swap(T1, T2);
+                }
+                if (T1 > TMin)
+                {
+                    TMin = T1;
+                    HitNormal = N1;
+                }
+                TMax = FMath::Min(TMax, T2);
+                if (TMin > TMax) return;
+            }
+        }
+        if (TMin > 0.04 && TMin < BestT)
+        {
+            BestT = TMin;
+            bFound = true;
+            Hit.WorldPos = MuzzleCm + Delta * TMin;
+            Hit.Normal = HitNormal;
+            Hit.Surface = Surf;
+            Hit.bCanPockmark = bPockmark;
+            Hit.bHitVerticalCover = bVerticalCover;
+        }
+    };
+
+    // 1. Intersect tactical cover props (Jersey concrete, Sandbags, Hesco, Rubble, Hilux non-armor metal, T-72/BMP-2 armor)
+    if (!CoverEntries.IsEmpty())
+    {
+        for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+        {
+            ERiverfrontImpactSurface Surf = ERiverfrontImpactSurface::Concrete;
+            bool bPockmark = true;
+            switch (Entry.Type)
+            {
+            case ERiverfrontCoverType::JerseyWall:
+            case ERiverfrontCoverType::RubblePile:
+                Surf = ERiverfrontImpactSurface::Concrete;
+                bPockmark = true;
+                break;
+            case ERiverfrontCoverType::SandbagEmplacement:
+            case ERiverfrontCoverType::HescoBastion:
+                Surf = ERiverfrontImpactSurface::Dirt;
+                bPockmark = true;
+                break;
+            case ERiverfrontCoverType::HiluxWreck:
+                Surf = ERiverfrontImpactSurface::Metal;
+                bPockmark = true; // thin sheet-metal pickup cab/bed takes bullet holes!
+                break;
+            case ERiverfrontCoverType::T72Wreck:
+            case ERiverfrontCoverType::BMP2Wreck:
+                Surf = ERiverfrontImpactSurface::Metal;
+                bPockmark = false; // heavy armored hull deflects small arms with sparks/chips
+                break;
+            }
+            TestBox3D(Entry.Bounds, Entry.HeightM, Surf, bPockmark, true);
+        }
+    }
+    else
+    {
+        for (const FBox2D& Barrier : LowCover)
+        {
+            TestBox3D(Barrier, 1.20, ERiverfrontImpactSurface::Concrete, true, true);
+        }
+    }
+
+    // 2. Intersect buildings, brick walls, wooden structures, & containers
+    for (const FBox2D& Bldg : Obstacles)
+    {
+        const FVector2D Sz = Bldg.GetSize();
+        const bool bLikelyContainer = FMath::Min(Sz.X, Sz.Y) < 3.2 && FMath::Max(Sz.X, Sz.Y) < 7.5;
+        TestBox3D(Bldg, bLikelyContainer ? 2.8 : 6.0,
+            bLikelyContainer ? ERiverfrontImpactSurface::Metal : ERiverfrontImpactSurface::Concrete, true, true);
+    }
+
+    if (bFound)
+    {
+        return Hit;
+    }
+
+    // 3. No solid cover wall hit -> splatter cleanly onto the ground around the target/cover (NEVER hover in mid-air!)
+    FVector GroundHit = AimTargetCm;
+    const double GroundZCm = SurfaceZ(EndM) * Metre;
+    if (RayDir.Z < -0.025)
+    {
+        const double TGround = (GroundZCm - MuzzleCm.Z) / (EndTraceCm.Z - MuzzleCm.Z);
+        if (TGround > 0.15 && TGround <= 1.0)
+        {
+            GroundHit = MuzzleCm + (EndTraceCm - MuzzleCm) * TGround;
+        }
+    }
+    const FVector2D GroundHitM(GroundHit.X / Metre, GroundHit.Y / Metre);
+    GroundHit.Z = SurfaceZ(GroundHitM) * Metre + 2.5;
+    bool bPaved = false;
+    for (const FBox2D& LotBox : PavedAreas)
+    {
+        if (LotBox.IsInside(GroundHitM))
+        {
+            bPaved = true;
+            break;
+        }
+    }
+    // Check if inside woodland/brush concealment for occasional wood/foliage hits
+    ERiverfrontImpactSurface GroundSurf = bPaved ? ERiverfrontImpactSurface::Concrete : ERiverfrontImpactSurface::Dirt;
+    if (!bPaved)
+    {
+        for (const FRiverfrontConcealmentEntry& Conc : ConcealmentEntries)
+        {
+            if (Conc.Type == ERiverfrontConcealmentType::WoodlandCopse && Conc.Bounds.IsInside(GroundHitM) && FMath::FRand() < 0.28f)
+            {
+                GroundSurf = ERiverfrontImpactSurface::Wood;
+                break;
+            }
+        }
+    }
+    Hit.WorldPos = GroundHit;
+    Hit.Normal = FVector::UpVector;
+    Hit.Surface = GroundSurf;
+    Hit.bCanPockmark = bPaved;
+    Hit.bHitVerticalCover = false;
+    return Hit;
+}
+
+void ARiverfrontEnvironment::AddBulletPockmark(const FVector& WorldPosCm, const FVector& Normal, ERiverfrontImpactSurface Surface)
+{
+    if (!BulletPockmarkOuterMesh || !BulletPockmarkCoreMesh)
+    {
+        return;
+    }
+    // Cap total persistent pockmarks to keep battles fast while retaining rich visual battle scarring
+    constexpr int32 MaxPockmarks = 420;
+    if (BulletPockmarkCount >= MaxPockmarks)
+    {
+        return;
+    }
+    const FVector N = Normal.IsNearlyZero() ? FVector::UpVector : Normal.GetSafeNormal();
+    const FRotator Orient = FRotationMatrix::MakeFromZ(N).Rotator();
+    const double OuterDiam = (Surface == ERiverfrontImpactSurface::Concrete)
+        ? FMath::FRandRange(0.085f, 0.135f)
+        : ((Surface == ERiverfrontImpactSurface::Metal) ? FMath::FRandRange(0.055f, 0.085f) : FMath::FRandRange(0.075f, 0.115f));
+    const double CoreDiam = OuterDiam * FMath::FRandRange(0.48f, 0.62f);
+
+    // Subtle spall ring + deep dark impact hole flush to the struck face (proud by ~0.7..1.0 cm to prevent Z-fighting)
+    BulletPockmarkOuterMesh->AddInstance(FTransform(Orient, WorldPosCm + N * 0.75, FVector(OuterDiam, OuterDiam * FMath::FRandRange(0.82f, 1.18f), 0.014)));
+    BulletPockmarkCoreMesh->AddInstance(FTransform(Orient, WorldPosCm + N * 1.15, FVector(CoreDiam, CoreDiam * FMath::FRandRange(0.84f, 1.16f), 0.016)));
+    BulletPockmarkOuterMesh->BuildTreeIfOutdated(false, true);
+    BulletPockmarkCoreMesh->BuildTreeIfOutdated(false, true);
+    ++BulletPockmarkCount;
+}
+
+void ARiverfrontEnvironment::ClearBulletPockmarks()
+{
+    BulletPockmarkCount = 0;
+    if (BulletPockmarkOuterMesh)
+    {
+        BulletPockmarkOuterMesh->ClearInstances();
+        BulletPockmarkOuterMesh->BuildTreeIfOutdated(false, true);
+    }
+    if (BulletPockmarkCoreMesh)
+    {
+        BulletPockmarkCoreMesh->ClearInstances();
+        BulletPockmarkCoreMesh->BuildTreeIfOutdated(false, true);
+    }
+    ClearBlastCraters();
+}
+
+void ARiverfrontEnvironment::AddBlastCrater(FVector2D GroundMetres, float RadiusMetres)
+{
+    if (!BlastCraterMesh || RadiusMetres <= 0.1f)
+    {
+        return;
+    }
+    constexpr int32 MaxCraters = 160;
+    if (BlastCraterCount >= MaxCraters)
+    {
+        return;
+    }
+    // Sample local terrain normal across +/- 0.6 m so crater decal hugs hills/slopes cleanly without Z-fighting
+    const double Hc = SurfaceZ(GroundMetres);
+    const double Hx = SurfaceZ(GroundMetres + FVector2D(0.6, 0.0)) - SurfaceZ(GroundMetres - FVector2D(0.6, 0.0));
+    const double Hy = SurfaceZ(GroundMetres + FVector2D(0.0, 0.6)) - SurfaceZ(GroundMetres - FVector2D(0.0, 0.6));
+    const FVector Normal = FVector(-Hx / 1.2, -Hy / 1.2, 1.0).GetSafeNormal();
+    const double YawRad = FMath::FRandRange(0.0f, 2.0f * UE_PI);
+    const FQuat AlignZ = FQuat::FindBetweenNormals(FVector::UpVector, Normal);
+    const FQuat SpinYaw(Normal, YawRad);
+    const double ZLift = 2.4 + (BlastCraterCount % 16) * 0.18;
+    const FVector PosCm(GroundMetres.X * Metre, GroundMetres.Y * Metre, Hc * Metre + ZLift);
+    // BasicShapes/Plane is 100x100 cm -> scale = Diameter in metres
+    const double DiamM = static_cast<double>(RadiusMetres) * 2.0;
+    const double Aspect = FMath::FRandRange(0.90f, 1.12f);
+    BlastCraterMesh->AddInstance(FTransform(SpinYaw * AlignZ, PosCm, FVector(DiamM, DiamM * Aspect, 1.0)));
+    BlastCraterMesh->BuildTreeIfOutdated(false, true);
+    ++BlastCraterCount;
+}
+
+void ARiverfrontEnvironment::ClearBlastCraters()
+{
+    BlastCraterCount = 0;
+    if (BlastCraterMesh)
+    {
+        BlastCraterMesh->ClearInstances();
+        BlastCraterMesh->BuildTreeIfOutdated(false, true);
+    }
+}
+
 FRiverfrontShelterSpot ARiverfrontEnvironment::FindInfantryShelter(FVector2D Position, FVector2D Facing) const
 {
     FRiverfrontShelterSpot Best{Position};
-    double BestDistance = FMath::Square(2.6);
+    double BestDistance = FMath::Square(3.8);
     for (const FBox2D& Barrier : LowCover)
     {
         const FVector2D Edge(FMath::Clamp(Position.X, Barrier.Min.X, Barrier.Max.X),
@@ -255,6 +1091,27 @@ FRiverfrontShelterSpot ARiverfrontEnvironment::FindInfantryShelter(FVector2D Pos
         }
     }
     if (Best.Kind == ERiverfrontShelter::Cover)
+    {
+        return Best;
+    }
+
+    BestDistance = FMath::Square(3.4);
+    for (const FRiverfrontConcealmentEntry& Entry : ConcealmentEntries)
+    {
+        if (Entry.Bounds.ExpandBy(1.4).IsInside(Position))
+        {
+            const FVector2D Clamped(
+                FMath::Clamp(Position.X, Entry.Bounds.Min.X + 0.35, Entry.Bounds.Max.X - 0.35),
+                FMath::Clamp(Position.Y, Entry.Bounds.Min.Y + 0.35, Entry.Bounds.Max.Y - 0.35));
+            const double DistSq = FVector2D::DistSquared(Position, Clamped);
+            if (DistSq < BestDistance && CanMoveTo(Clamped, 0.19f))
+            {
+                Best = {FMath::Lerp(Position, Clamped, 0.65), ERiverfrontShelter::Concealment};
+                BestDistance = DistSq;
+            }
+        }
+    }
+    if (Best.Kind == ERiverfrontShelter::Concealment)
     {
         return Best;
     }
@@ -336,6 +1193,586 @@ void ARiverfrontEnvironment::BuildTerrain()
     }
     Water->CreateMeshSection_LinearColor(0, Vertices, Indices, Normals, UVs, Colors, Tangents, false);
     Water->SetMaterial(0, GetSurface("Water"));
+}
+
+void ARiverfrontEnvironment::BuildSandboxTerrain()
+{
+    // Clean, completely flat featureless canvas extending smoothly to the horizon,
+    // with subtle tonal contrast inside the active playable square.
+    TArray<FVector> Vertices, Normals;
+    TArray<FVector2D> UVs;
+    TArray<FLinearColor> Colors;
+    TArray<int32> Indices;
+
+    const double Half = SandboxSize * 0.5;
+    constexpr int32 GridCount = 97;
+    constexpr double WorldExtent = 480.0;
+    const double Step = (WorldExtent * 2.0) / (GridCount - 1);
+
+    Vertices.Reserve(GridCount * GridCount);
+    Normals.Reserve(GridCount * GridCount);
+    UVs.Reserve(GridCount * GridCount);
+    Colors.Reserve(GridCount * GridCount);
+
+    const FLinearColor InsideColor(0.56f, 0.72f, 0.54f);
+    const FLinearColor OutsideColor(0.38f, 0.48f, 0.40f);
+    for (int32 Row = 0; Row < GridCount; ++Row)
+    {
+        const double Y = -WorldExtent + Row * Step;
+        for (int32 Col = 0; Col < GridCount; ++Col)
+        {
+            const double X = -WorldExtent + Col * Step;
+            Vertices.Emplace(X * Metre, Y * Metre, Grade * Metre);
+            Normals.Add(FVector::UpVector);
+            UVs.Emplace(X / 4.0, Y / 4.0);
+            const double EdgeDist = FMath::Max(FMath::Abs(X) - Half, FMath::Abs(Y) - Half);
+            const double OutBlend = Ease(-1.5, 4.5, EdgeDist);
+            const double Subtle = FMath::PerlinNoise2D(FVector2D(X * 0.018, Y * 0.018)) * 0.04;
+            FLinearColor C = FMath::Lerp(InsideColor, OutsideColor, OutBlend);
+            C.R += Subtle;
+            C.G += Subtle;
+            C.B += Subtle;
+            Colors.Add(C);
+            if (Col + 1 < GridCount && Row + 1 < GridCount)
+            {
+                const int32 I = Row * GridCount + Col;
+                Indices.Append({I, I + GridCount, I + 1, I + 1, I + GridCount, I + GridCount + 1});
+            }
+        }
+    }
+    const TArray<FProcMeshTangent> Tangents;
+    Ground->ClearAllMeshSections();
+    Ground->CreateMeshSection_LinearColor(0, Vertices, Indices, Normals, UVs, Colors, Tangents, false);
+    Ground->SetMaterial(0, GetSurface("Grass"));
+}
+
+void ARiverfrontEnvironment::BuildSandboxGrid()
+{
+    SandboxGridMesh->ClearInstances();
+    SandboxBorderMesh->ClearInstances();
+    SandboxGridMesh->SetMaterial(0, GetSurface("Marking"));
+    SandboxBorderMesh->SetMaterial(0, GetSurface("Steel"));
+
+    const double Half = SandboxSize * 0.5;
+    const double LineZ = (Grade + 0.018) * Metre;
+    const double MinorStep = 10.0;
+    const double MajorStep = (SandboxSize >= 200.0) ? 40.0 : 20.0;
+
+    auto AddGridBar = [&](double CX, double CY, double SX, double SY, bool bBorder)
+    {
+        UHierarchicalInstancedStaticMeshComponent* Target = bBorder ? SandboxBorderMesh.Get() : SandboxGridMesh.Get();
+        Target->AddInstance(FTransform(FRotator::ZeroRotator, FVector(CX * Metre, CY * Metre, LineZ), FVector(SX, SY, 0.014)));
+    };
+
+    // Subtle interior 10m range grid (major lines slightly wider for quick distance reading)
+    const int32 Steps = FMath::RoundToInt(Half / MinorStep);
+    for (int32 i = -Steps + 1; i < Steps; ++i)
+    {
+        const double Coord = i * MinorStep;
+        const bool bMajor = (FMath::Abs(i) % FMath::RoundToInt(MajorStep / MinorStep)) == 0;
+        const double Thick = (i == 0) ? 0.16 : (bMajor ? 0.11 : 0.055);
+        AddGridBar(Coord, 0.0, Thick, SandboxSize, false);
+        AddGridBar(0.0, Coord, SandboxSize, Thick, false);
+    }
+
+    // Crisp outer perimeter boundary frame marking the exact playable square
+    const double BorderThick = (SandboxSize >= 200.0) ? 0.42 : 0.28;
+    AddGridBar(0.0, -Half, SandboxSize + BorderThick, BorderThick, true);
+    AddGridBar(0.0, +Half, SandboxSize + BorderThick, BorderThick, true);
+    AddGridBar(-Half, 0.0, BorderThick, SandboxSize + BorderThick, true);
+    AddGridBar(+Half, 0.0, BorderThick, SandboxSize + BorderThick, true);
+
+    SandboxGridMesh->BuildTreeIfOutdated(false, true);
+    SandboxBorderMesh->BuildTreeIfOutdated(false, true);
+}
+
+void ARiverfrontEnvironment::SandboxPropPiece(ERiverShape Shape, FName Surface, FVector Position, FVector Size, FRotator Rotation)
+{
+    const FName BatchName(*FString::Printf(TEXT("SB_%d_%s"), static_cast<int32>(Shape), *Surface.ToString()));
+    UHierarchicalInstancedStaticMeshComponent* Batch = SandboxPropBatches.FindRef(BatchName);
+    if (!Batch)
+    {
+        Batch = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, BatchName);
+        Batch->SetStaticMesh(GetShape(Shape));
+        Batch->SetMaterial(0, GetSurface(Surface));
+        Batch->SetMobility(EComponentMobility::Static);
+        Batch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Batch->SetupAttachment(GetRootComponent());
+        Batch->bAutoRebuildTreeOnInstanceChanges = false;
+        AddInstanceComponent(Batch);
+        Batch->RegisterComponent();
+        SandboxPropBatches.Add(BatchName, Batch);
+    }
+    Batch->AddInstance(FTransform(Rotation, Position * Metre, Size));
+}
+
+void ARiverfrontEnvironment::SandboxCustomMesh(FName MeshKey, FVector Position, FRotator Rotation, FVector Scale)
+{
+    UStaticMesh* Mesh = CoverPropMeshes.FindRef(MeshKey);
+    if (!Mesh)
+    {
+        return;
+    }
+    UHierarchicalInstancedStaticMeshComponent* Batch = SandboxCustomMeshBatches.FindRef(MeshKey);
+    if (!Batch)
+    {
+        const FName BatchName(*FString::Printf(TEXT("SBM_%s"), *MeshKey.ToString()));
+        Batch = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, BatchName);
+        Batch->SetStaticMesh(Mesh);
+        Batch->SetMobility(EComponentMobility::Static);
+        Batch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Batch->SetupAttachment(GetRootComponent());
+        Batch->bAutoRebuildTreeOnInstanceChanges = false;
+        AddInstanceComponent(Batch);
+        Batch->RegisterComponent();
+        SandboxCustomMeshBatches.Add(MeshKey, Batch);
+    }
+    const FBox Bounds = Mesh->GetBoundingBox();
+    const FVector WorldPos(Position.X * Metre, Position.Y * Metre, Position.Z * Metre - Bounds.Min.Z * Scale.Z);
+    Batch->AddInstance(FTransform(Rotation, WorldPos, Scale));
+}
+
+void ARiverfrontEnvironment::FlushSandboxPropBatches()
+{
+    for (auto& Pair : SandboxPropBatches)
+    {
+        if (Pair.Value)
+        {
+            Pair.Value->BuildTreeIfOutdated(false, true);
+        }
+    }
+    for (auto& Pair : SandboxCustomMeshBatches)
+    {
+        if (Pair.Value)
+        {
+            Pair.Value->BuildTreeIfOutdated(false, true);
+        }
+    }
+}
+
+bool ARiverfrontEnvironment::AddSandboxCoverWall(FVector2D Center, bool bNorthSouth)
+{
+    return AddSandboxCover(Center, bNorthSouth, ERiverfrontCoverType::JerseyWall);
+}
+
+bool ARiverfrontEnvironment::AddSandboxCover(FVector2D Center, bool bNorthSouth, ERiverfrontCoverType Type)
+{
+    if (!IsSandbox())
+    {
+        return false;
+    }
+
+    // Canonical dimensions (Len along local Y, Thick along local X) + distinct tactical stats per cover type
+    double Len = 6.4;
+    double Thick = 0.78;
+    float SmallArmsMult = 0.50f;
+    float BlastMult = 1.00f;
+    bool bOmni = false;
+    float HeightM = 1.20f;
+    switch (Type)
+    {
+    case ERiverfrontCoverType::JerseyWall:
+        Len = 6.4; Thick = 0.78; SmallArmsMult = 0.50f; BlastMult = 1.00f; bOmni = false; HeightM = 1.20f;
+        break;
+    case ERiverfrontCoverType::SandbagEmplacement:
+        Len = 5.4; Thick = 1.40; SmallArmsMult = 0.45f; BlastMult = 0.65f; bOmni = false; HeightM = 1.15f;
+        break;
+    case ERiverfrontCoverType::HescoBastion:
+        Len = 6.0; Thick = 1.18; SmallArmsMult = 0.35f; BlastMult = 0.75f; bOmni = false; HeightM = 1.48f;
+        break;
+    case ERiverfrontCoverType::RubblePile:
+        Len = 5.8; Thick = 1.55; SmallArmsMult = 0.60f; BlastMult = 0.85f; bOmni = true; HeightM = 0.96f;
+        break;
+    case ERiverfrontCoverType::HiluxWreck:
+        Len = 5.4; Thick = 2.05; SmallArmsMult = 0.55f; BlastMult = 1.00f; bOmni = false; HeightM = 1.65f;
+        break;
+    case ERiverfrontCoverType::T72Wreck:
+        Len = 6.9; Thick = 3.55; SmallArmsMult = 0.35f; BlastMult = 0.70f; bOmni = false; HeightM = 2.35f;
+        break;
+    case ERiverfrontCoverType::BMP2Wreck:
+        Len = 6.8; Thick = 3.10; SmallArmsMult = 0.40f; BlastMult = 0.75f; bOmni = false; HeightM = 2.15f;
+        break;
+    }
+
+    const FVector2D Size = bNorthSouth ? FVector2D(Thick, Len) : FVector2D(Len, Thick);
+    const FBox2D Bounds(Center - Size * 0.5, Center + Size * 0.5);
+    if (!PlayableBounds.ExpandBy(-1.2).IsInside(Bounds.Min) || !PlayableBounds.ExpandBy(-1.2).IsInside(Bounds.Max))
+    {
+        return false;
+    }
+
+    LowCover.Add(Bounds);
+    FRiverfrontCoverEntry Entry;
+    Entry.Bounds = Bounds;
+    Entry.Center = Center;
+    Entry.Size = Size;
+    Entry.bNorthSouth = bNorthSouth;
+    Entry.Type = Type;
+    Entry.SmallArmsMult = SmallArmsMult;
+    Entry.BlastMult = BlastMult;
+    Entry.bOmnidirectional = bOmni;
+    Entry.HeightM = HeightM;
+    CoverEntries.Add(Entry);
+
+    const double BaseYaw = bNorthSouth ? 0.0 : 90.0;
+    const FQuat BaseQ(FRotator(0.0, BaseYaw, 0.0));
+    FRandomStream Rng(FMath::RoundToInt(Center.X * 19.0 + Center.Y * 37.0) + static_cast<int32>(Type) * 131);
+    auto Place = [&](ERiverShape Shape, FName Surface, FVector LocalPos, FVector LocalSize, FRotator LocalRot = FRotator::ZeroRotator)
+    {
+        const FVector RotOff = BaseQ.RotateVector(LocalPos);
+        const FVector WorldPos(Center.X + RotOff.X, Center.Y + RotOff.Y, Grade + LocalPos.Z);
+        const FRotator WorldRot = (BaseQ * LocalRot.Quaternion()).Rotator();
+        SandboxPropPiece(Shape, Surface, WorldPos, LocalSize, WorldRot);
+    };
+
+    if (Type == ERiverfrontCoverType::JerseyWall)
+    {
+        // 1. Concrete Jersey Barrier: wide footing + tapered ballistic wall + stone cap + expansion seams & lift lugs
+        Place(ERiverShape::Box, "Concrete", {0.0, 0.0, 0.17}, {Thick * 1.18, Len, 0.34});
+        Place(ERiverShape::Box, "Concrete", {0.0, 0.0, 0.70}, {Thick * 0.72, Len * 0.98, 0.84});
+        Place(ERiverShape::Box, "Stone", {0.0, 0.0, 1.14}, {Thick * 0.80, Len * 0.99, 0.12});
+        for (int32 Joint = -1; Joint <= 1; ++Joint)
+        {
+            const double Y = Joint * 2.05;
+            Place(ERiverShape::Box, "Dark", {0.0, Y, 0.62}, {Thick * 0.78, 0.04, 1.06});
+        }
+        for (double Y : {-2.4, -0.8, 0.8, 2.4})
+        {
+            Place(ERiverShape::Box, "Steel", {0.0, Y, 1.22}, {0.10, 0.16, 0.06});
+        }
+    }
+    else if (Type == ERiverfrontCoverType::SandbagEmplacement)
+    {
+        // 2. Sandbag Fighting Position: 4 running-bond courses of stacked burlap sandbags + angled flank wings + timber header
+        for (int32 Layer = 0; Layer < 4; ++Layer)
+        {
+            const double Z = 0.14 + Layer * 0.255;
+            const int32 Bags = (Layer % 2 == 0) ? 7 : 6;
+            const double Span = 4.2 - (Layer % 2) * 0.32;
+            for (int32 i = 0; i < Bags; ++i)
+            {
+                const double T = (Bags == 1) ? 0.0 : (double(i) / double(Bags - 1) - 0.5);
+                const double Y = T * Span;
+                const double X = 0.22 + Rng.FRandRange(-0.04f, 0.04f);
+                const FName BagMat = ((i + Layer) % 3 == 0) ? FName("BurlapDark") : FName("Sand");
+                Place(ERiverShape::Sphere, BagMat, {X, Y, Z},
+                    {0.58 + Rng.FRandRange(-0.04f, 0.05f), 0.74 + Rng.FRandRange(-0.04f, 0.04f), 0.29},
+                    FRotator(Rng.FRandRange(-3.0f, 3.0f), Rng.FRandRange(-6.0f, 6.0f), Rng.FRandRange(-3.0f, 3.0f)));
+            }
+            // Angled protective flank wings wrapping back on both ends of the firing bay
+            for (double Side : {-1.0, 1.0})
+            {
+                for (int32 w = 0; w < 2; ++w)
+                {
+                    const double WX = 0.05 - w * 0.48;
+                    const double WY = Side * (2.30 + w * 0.12);
+                    const FName BagMat = ((w + Layer) % 2 == 0) ? FName("Sand") : FName("BurlapDark");
+                    Place(ERiverShape::Sphere, BagMat, {WX, WY, Z}, {0.72, 0.56, 0.29},
+                        FRotator(0.0, Side * 22.0 + Rng.FRandRange(-5.0f, 5.0f), 0.0));
+                }
+            }
+        }
+        // Weathered timber brace posts & top firing-rest beam
+        Place(ERiverShape::Box, "Bark", {0.22, 0.0, 1.08}, {0.22, 4.15, 0.14});
+        for (double Y : {-2.05, 0.0, 2.05})
+        {
+            Place(ERiverShape::Cylinder, "Bark", {-0.10, Y, 0.56}, {0.14, 0.14, 1.12});
+        }
+    }
+    else if (Type == ERiverfrontCoverType::HescoBastion)
+    {
+        // 3. Hesco Bastion Wall: 5 linked welded-wire mesh cages packed with tan earth fill & crowned gravel tops
+        constexpr int32 Cells = 5;
+        const double CellW = Len / double(Cells);
+        for (int32 c = 0; c < Cells; ++c)
+        {
+            const double Y = (c - (Cells - 1) * 0.5) * CellW;
+            // Packed sand/earth interior cell + slightly mounded gravel crown
+            Place(ERiverShape::Box, (c % 2 == 0) ? FName("Sand") : FName("BurlapDark"),
+                {0.0, Y, 0.68}, {Thick * 0.88, CellW * 0.92, 1.36});
+            Place(ERiverShape::Sphere, "Gravel", {0.0, Y, 1.38}, {Thick * 0.84, CellW * 0.86, 0.26});
+            // Exterior steel wire-cage vertical corner posts & 3 horizontal mesh rails
+            for (double SX : {-0.48, 0.48})
+            {
+                for (double SY : {-0.48, 0.48})
+                {
+                    Place(ERiverShape::Box, "Steel", {SX * Thick, Y + SY * CellW, 0.72}, {0.055, 0.055, 1.44});
+                }
+            }
+            for (double RZ : {0.24, 0.72, 1.20})
+            {
+                Place(ERiverShape::Box, "Steel", {0.49 * Thick, Y, RZ}, {0.035, CellW * 0.98, 0.045});
+                Place(ERiverShape::Box, "Steel", {-0.49 * Thick, Y, RZ}, {0.035, CellW * 0.98, 0.045});
+            }
+            // Dark geotextile seam between adjacent cells
+            if (c < Cells - 1)
+            {
+                Place(ERiverShape::Box, "Dark", {0.0, Y + CellW * 0.5, 0.68}, {Thick * 0.94, 0.05, 1.38});
+            }
+        }
+    }
+    else if (Type == ERiverfrontCoverType::RubblePile)
+    {
+        // 4. Rubble / Debris Pile: omnidirectional mound of fractured concrete slabs, shattered bricks, & bent rebar
+        // Base gravel/concrete rubble mound
+        for (int32 i = 0; i < 12; ++i)
+        {
+            const double T = double(i) / 11.0 - 0.5;
+            const double Y = T * (Len - 0.8) + Rng.FRandRange(-0.22f, 0.22f);
+            const double X = Rng.FRandRange(-0.38f, 0.38f);
+            const double H = 0.42 + (1.0 - FMath::Abs(T) * 1.1) * 0.42 + Rng.FRandRange(-0.08f, 0.14f);
+            const FName Mat = (i % 3 == 0) ? FName("Concrete") : ((i % 3 == 1) ? FName("Brick") : FName("Stone"));
+            Place(ERiverShape::Box, Mat, {X, Y, H * 0.46},
+                {0.62 + Rng.FRandRange(0.0f, 0.42f), 0.68 + Rng.FRandRange(0.0f, 0.44f), H},
+                FRotator(Rng.FRandRange(-18.0f, 18.0f), Rng.FRandRange(-35.0f, 35.0f), Rng.FRandRange(-16.0f, 16.0f)));
+        }
+        // Large tilted broken concrete wall slabs resting on top of the debris heap
+        Place(ERiverShape::Box, "Concrete", {0.10, -1.15, 0.68}, {0.26, 1.75, 0.92}, FRotator(22.0, -14.0, 28.0));
+        Place(ERiverShape::Box, "Stone", {-0.08, 0.95, 0.64}, {0.24, 1.55, 0.88}, FRotator(-18.0, 18.0, -24.0));
+        // Scattered red brick chunks & protruding twisted steel rebar rods
+        for (int32 b = 0; b < 8; ++b)
+        {
+            Place(ERiverShape::Box, (b % 2 == 0) ? FName("Brick") : FName("Rust"),
+                {Rng.FRandRange(-0.68f, 0.68f), Rng.FRandRange(-2.55f, 2.55f), 0.16},
+                {0.34, 0.26, 0.22}, FRotator(Rng.FRandRange(-20.0f, 20.0f), Rng.FRandRange(0.0f, 90.0f), 0.0));
+        }
+        for (int32 r = 0; r < 6; ++r)
+        {
+            Place(ERiverShape::Cylinder, "Steel",
+                {Rng.FRandRange(-0.35f, 0.35f), Rng.FRandRange(-2.0f, 2.0f), 0.86},
+                {0.032, 0.032, 0.95},
+                FRotator(Rng.FRandRange(28.0f, 68.0f), Rng.FRandRange(-55.0f, 55.0f), Rng.FRandRange(-25.0f, 25.0f)));
+        }
+    }
+    else if (Type == ERiverfrontCoverType::HiluxWreck)
+    {
+        // 5. Burned-Out Toyota Hilux Technical Wreck: detailed custom Blender mesh + scorched ground apron
+        Place(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {2.35, 5.45, 0.018});
+        SandboxCustomMesh("SM_Wreck_Hilux", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+    }
+    else if (Type == ERiverfrontCoverType::T72Wreck)
+    {
+        // 6. Knocked-Out Soviet T-72 Main Battle Tank Wreck: heavy armor cover + charred blast ring
+        Place(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {4.10, 7.45, 0.018});
+        SandboxCustomMesh("SM_Wreck_T72", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+    }
+    else if (Type == ERiverfrontCoverType::BMP2Wreck)
+    {
+        // 7. Destroyed Soviet BMP-2 IFV Wreck: medium armored IFV hull with blown-open rear troop doors
+        Place(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {3.55, 7.15, 0.018});
+        SandboxCustomMesh("SM_Wreck_BMP2", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+    }
+
+    FlushSandboxPropBatches();
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SANDBOX_COVER type=%s x=%.1f y=%.1f orient=%s count=%d"),
+        CoverTypeLabel(Type), Center.X, Center.Y, bNorthSouth ? TEXT("NS") : TEXT("EW"), CoverEntries.Num());
+    return true;
+}
+
+bool ARiverfrontEnvironment::AddSandboxConcealment(FVector2D Center, bool bNorthSouth, ERiverfrontConcealmentType Type)
+{
+    if (!IsSandbox())
+    {
+        return false;
+    }
+
+    double Len = 6.0;
+    double Thick = 4.4;
+    double Radius = 2.9;
+    float DetectMult = 0.55f;
+    float AimMult = 0.75f;
+    bool bBlocksLOS = false;
+    bool bSlows = false;
+    switch (Type)
+    {
+    case ERiverfrontConcealmentType::TallGrass:
+        Len = 6.0; Thick = 4.6; Radius = 3.0; DetectMult = 0.55f; AimMult = 0.75f; bBlocksLOS = false; bSlows = false;
+        break;
+    case ERiverfrontConcealmentType::DenseBrush:
+        Len = 5.8; Thick = 2.2; Radius = 2.6; DetectMult = 0.45f; AimMult = 0.70f; bBlocksLOS = false; bSlows = true;
+        break;
+    case ERiverfrontConcealmentType::WoodlandCopse:
+        Len = 6.8; Thick = 5.6; Radius = 3.3; DetectMult = 0.50f; AimMult = 0.75f; bBlocksLOS = false; bSlows = false;
+        break;
+    case ERiverfrontConcealmentType::CamoNetting:
+        Len = 5.8; Thick = 3.8; Radius = 2.9; DetectMult = 0.35f; AimMult = 0.65f; bBlocksLOS = false; bSlows = false;
+        break;
+    case ERiverfrontConcealmentType::Cornfield:
+        Len = 6.4; Thick = 4.6; Radius = 3.2; DetectMult = 0.42f; AimMult = 0.70f; bBlocksLOS = false; bSlows = true;
+        break;
+    case ERiverfrontConcealmentType::SmokeScreen:
+        Len = 6.8; Thick = 3.2; Radius = 3.1; DetectMult = 0.25f; AimMult = 0.60f; bBlocksLOS = true; bSlows = false;
+        break;
+    }
+
+    const FVector2D Size = bNorthSouth ? FVector2D(Thick, Len) : FVector2D(Len, Thick);
+    const FBox2D Bounds(Center - Size * 0.5, Center + Size * 0.5);
+    if (!PlayableBounds.ExpandBy(-1.2).IsInside(Bounds.Min) || !PlayableBounds.ExpandBy(-1.2).IsInside(Bounds.Max))
+    {
+        return false;
+    }
+
+    FRiverfrontConcealmentEntry Entry;
+    Entry.Bounds = Bounds;
+    Entry.Center = Center;
+    Entry.Radius = Radius;
+    Entry.Type = Type;
+    Entry.DetectionMult = DetectMult;
+    Entry.SmallArmsAimMult = AimMult;
+    Entry.bBlocksLOSThrough = bBlocksLOS;
+    Entry.bSlowsMovement = bSlows;
+    ConcealmentEntries.Add(Entry);
+
+    const double BaseYaw = bNorthSouth ? 0.0 : 90.0;
+    const FQuat BaseQ(FRotator(0.0, BaseYaw, 0.0));
+    FRandomStream Rng(FMath::RoundToInt(Center.X * 29.0 + Center.Y * 53.0) + static_cast<int32>(Type) * 197);
+    auto Place = [&](ERiverShape Shape, FName Surface, FVector LocalPos, FVector LocalSize, FRotator LocalRot = FRotator::ZeroRotator)
+    {
+        const FVector RotOff = BaseQ.RotateVector(LocalPos);
+        const FVector WorldPos(Center.X + RotOff.X, Center.Y + RotOff.Y, Grade + LocalPos.Z);
+        const FRotator WorldRot = (BaseQ * LocalRot.Quaternion()).Rotator();
+        SandboxPropPiece(Shape, Surface, WorldPos, LocalSize, WorldRot);
+    };
+
+    if (Type == ERiverfrontConcealmentType::TallGrass)
+    {
+        // 1. Tall Elephant Grass Patch: lush, dense irregular clumps of slender golden-olive reeds (~300 blades!)
+        for (int32 Clump = 0; Clump < 60; ++Clump)
+        {
+            const double CX = Rng.FRandRange(-Thick * 0.46, Thick * 0.46);
+            const double CY = Rng.FRandRange(-Len * 0.47, Len * 0.47);
+            for (int32 b = 0; b < 5; ++b)
+            {
+                const double Ang = Rng.FRandRange(0.0f, 360.0f);
+                const double Rad = Rng.FRandRange(0.02f, 0.22f);
+                const double LX = CX + FMath::Cos(FMath::DegreesToRadians(Ang)) * Rad;
+                const double LY = CY + FMath::Sin(FMath::DegreesToRadians(Ang)) * Rad;
+                const double H = Rng.FRandRange(0.75f, 1.32f);
+                const FName BladeMat = ((Clump + b) % 3 == 0) ? FName("LeafGold")
+                    : (((Clump + b) % 3 == 1) ? FName("OliveLight") : FName("Leaf"));
+                Place(ERiverShape::Cone, BladeMat, {LX, LY, H * 0.45},
+                    {Rng.FRandRange(0.08f, 0.14f), Rng.FRandRange(0.06f, 0.11f), H},
+                    FRotator(Rng.FRandRange(-26.0f, 26.0f), Ang, Rng.FRandRange(-24.0f, 24.0f)));
+            }
+        }
+    }
+    else if (Type == ERiverfrontConcealmentType::DenseBrush)
+    {
+        // 2. Dense Brush & Hedgerow: multi-branch leafy shrub mesh matching SM_RiverfrontTree foliage!
+        SandboxCustomMesh("SM_DenseBrush", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+    }
+    else if (Type == ERiverfrontConcealmentType::WoodlandCopse)
+    {
+        // 3. Woodland Tree Copse: 5 detailed deciduous SM_RiverfrontTree instances + natural understory ferns!
+        static const FVector2D TreeSpots[5] = {
+            {-1.65, -1.85}, {+1.45, -1.25}, {-0.15, 0.15}, {-1.25, +1.65}, {+1.55, +1.75}
+        };
+        UStaticMesh* DeciduousMesh = DetailedTrees ? DetailedTrees->GetStaticMesh() : nullptr;
+        for (int32 k = 0; k < 5; ++k)
+        {
+            const double TX = TreeSpots[k].X + Rng.FRandRange(-0.22f, 0.22f);
+            const double TY = TreeSpots[k].Y + Rng.FRandRange(-0.22f, 0.22f);
+            const FVector RotOff = BaseQ.RotateVector(FVector(TX, TY, 0.0));
+            const FVector TreeBase(Center.X + RotOff.X, Center.Y + RotOff.Y, Grade);
+            const double Tall = Rng.FRandRange(5.6f, 7.4f);
+            if (DeciduousMesh)
+            {
+                const FBox MeshBounds = DeciduousMesh->GetBoundingBox();
+                const double Scale = Tall * Metre / FMath::Max(1.0, MeshBounds.GetSize().Z);
+                const FVector Foot = TreeBase * Metre - FVector(0.0, 0.0, MeshBounds.Min.Z * Scale);
+                DetailedTrees->AddInstance(FTransform(FRotator(0.0, Rng.FRandRange(0.0f, 360.0f), 0.0), Foot, FVector(Scale)));
+            }
+            else
+            {
+                Place(ERiverShape::Cylinder, "Bark", {TX, TY, Tall * 0.35}, {0.30, 0.30, Tall * 0.70});
+            }
+        }
+        if (DetailedTrees)
+        {
+            DetailedTrees->BuildTreeIfOutdated(false, true);
+        }
+        // Understory ferns & ground brush around the tree trunks
+        for (int32 f = 0; f < 34; ++f)
+        {
+            const double FX = Rng.FRandRange(-Thick * 0.42, Thick * 0.42);
+            const double FY = Rng.FRandRange(-Len * 0.44, Len * 0.44);
+            Place(ERiverShape::Cone, (f % 3 == 0) ? FName("LeafDark") : ((f % 3 == 1) ? FName("Leaf") : FName("OliveLight")),
+                {FX, FY, 0.32}, {0.24, 0.14, Rng.FRandRange(0.52f, 0.90f)},
+                FRotator(Rng.FRandRange(-32.0f, 32.0f), Rng.FRandRange(0.0f, 180.0f), Rng.FRandRange(-28.0f, 28.0f)));
+        }
+    }
+    else if (Type == ERiverfrontConcealmentType::CamoNetting)
+    {
+        // 4. Military Camouflage Netting Blind: draped catenary sheer perforated scrim canopy over telescopic poles!
+        SandboxCustomMesh("SM_CamoNet", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+    }
+    else if (Type == ERiverfrontConcealmentType::Cornfield)
+    {
+        // 5. Cornfield / Crop Rows: 4 walkable rows of 2.0m maize stalks with arching leaves, cobs, & golden tassels!
+        SandboxCustomMesh("SM_Cornfield", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+    }
+    else if (Type == ERiverfrontConcealmentType::SmokeScreen)
+    {
+        // 5. Tactical Smoke Screen: billowing white-gray M18 tactical smoke bank + discarded smoke canister at base!
+        Place(ERiverShape::Cylinder, "Olive", {0.0, 0.0, 0.07}, {0.11, 0.11, 0.22}, FRotator(76.0, 24.0, 0.0));
+        Place(ERiverShape::Box, "Marking", {0.0, 0.0, 0.09}, {0.12, 0.04, 0.06}, FRotator(76.0, 24.0, 0.0));
+        for (int32 p = 0; p < 46; ++p)
+        {
+            const double T = double(p) / 45.0 - 0.5;
+            const double LY = T * (Len - 0.5) + Rng.FRandRange(-0.55f, 0.55f);
+            const double LX = Rng.FRandRange(-Thick * 0.38, Thick * 0.38);
+            const double CoreFactor = 1.0 - FMath::Abs(T) * 0.72;
+            const double PZ = Rng.FRandRange(0.38f, 2.20f) * (0.62 + 0.38 * CoreFactor);
+            const double Rad = Rng.FRandRange(0.95f, 2.15f) * (0.68 + 0.32 * CoreFactor);
+            const FName SmokeMat = (PZ > 1.35) ? FName("SmokeLight") : ((PZ > 0.85) ? FName("SmokeMid") : FName("SmokeBase"));
+            Place(ERiverShape::Sphere, SmokeMat, {LX, LY, PZ},
+                {Rad * Rng.FRandRange(0.88f, 1.22f), Rad * Rng.FRandRange(0.95f, 1.34f), Rad * Rng.FRandRange(0.68f, 0.98f)},
+                FRotator(Rng.FRandRange(-15.0f, 15.0f), Rng.FRandRange(0.0f, 90.0f), Rng.FRandRange(-15.0f, 15.0f)));
+        }
+    }
+
+    FlushSandboxPropBatches();
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SANDBOX_CONCEALMENT type=%s x=%.1f y=%.1f orient=%s count=%d"),
+        ConcealmentTypeLabel(Type), Center.X, Center.Y, bNorthSouth ? TEXT("NS") : TEXT("EW"), ConcealmentEntries.Num());
+    return true;
+}
+
+void ARiverfrontEnvironment::ClearSandboxWalls()
+{
+    if (!IsSandbox())
+    {
+        return;
+    }
+    LowCover.Reset();
+    CoverEntries.Reset();
+    ConcealmentEntries.Reset();
+    DynamicSmokeClouds.Reset();
+    ClearBulletPockmarks();
+    SandboxWallMesh->ClearInstances();
+    SandboxWallCapMesh->ClearInstances();
+    SandboxWallMesh->BuildTreeIfOutdated(false, true);
+    SandboxWallCapMesh->BuildTreeIfOutdated(false, true);
+    if (DetailedTrees)
+    {
+        DetailedTrees->ClearInstances();
+        DetailedTrees->BuildTreeIfOutdated(false, true);
+    }
+    for (auto& Pair : SandboxPropBatches)
+    {
+        if (Pair.Value)
+        {
+            Pair.Value->ClearInstances();
+            Pair.Value->BuildTreeIfOutdated(false, true);
+        }
+    }
+    for (auto& Pair : SandboxCustomMeshBatches)
+    {
+        if (Pair.Value)
+        {
+            Pair.Value->ClearInstances();
+            Pair.Value->BuildTreeIfOutdated(false, true);
+        }
+    }
 }
 
 void ARiverfrontEnvironment::Piece(ERiverShape Shape, FName Surface, FVector Position, FVector Size, FRotator Rotation)
@@ -880,7 +2317,10 @@ void ARiverfrontEnvironment::BuildLighting()
     ASkyLight* Sky = World->SpawnActor<ASkyLight>();
     USkyLightComponent* SkyComponent = Sky->GetLightComponent();
     SkyComponent->SetMobility(EComponentMobility::Movable);
-    SkyComponent->SetIntensity(1.38f);
+    // Broad sky fill and restrained warm ground bounce keep shaded faces and
+    // dark equipment readable while the sun still supplies the key direction.
+    SkyComponent->SetIntensity(2.6f);
+    SkyComponent->SetLowerHemisphereColor(FLinearColor(0.14f, 0.13f, 0.11f));
     SkyComponent->SetRealTimeCaptureEnabled(true);
 
     AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 120.0), FRotator::ZeroRotator);

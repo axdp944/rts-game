@@ -1,80 +1,73 @@
-"""Import recorded rifle and automatic fire, synthesized effects, and optional squad voices."""
+"""Import all real-recorded 48 kHz combat gunfire, explosion, and squad voice audio into Unreal."""
 
-from array import array
-from math import exp, pi, sin, tanh
 from pathlib import Path
-from random import Random
-from runpy import run_path
-import wave
-
 import unreal
 
 
-RATE = 48_000
 DESTINATION = "/Game/Riverfront/Audio"
 
+RECORDED_FILES = [
+    # US 5.56 mm M4A1 / M16A1 + fallback rifle
+    "SW_RifleShot.wav",
+    "SW_M4Shot01.wav",
+    "SW_M4Shot02.wav",
+    "SW_M4Shot03.wav",
+    "SW_M4Shot04.wav",
+    # OPFOR 7.62x39 mm AK-47 / AKM
+    "SW_AKShot01.wav",
+    "SW_AKShot02.wav",
+    "SW_AKShot03.wav",
+    "SW_AKShot04.wav",
+    # US M249 SAW (5.56 mm, 800 RPM bursts)
+    "SW_AutomaticRollShort.wav",
+    "SW_AutomaticRoll.wav",
+    "SW_AutomaticRollLong.wav",
+    # OPFOR PKM (7.62x54R, 650 RPM heavy bursts)
+    "SW_PKMBurst01.wav",
+    "SW_PKMBurst02.wav",
+    "SW_PKMBurst03.wav",
+    # Heavy 12.7 mm DShK & AH-64 Apache 30 mm (existing real recordings kept intact)
+    "SW_DShKBurst01.wav",
+    "SW_DShKBurst02.wav",
+    "SW_ApacheRotorLoop.wav",
+    "SW_Apache30mmBurst01.wav",
+    "SW_Apache30mmBurst02.wav",
+    # Armored vehicle main cannon
+    "SW_ArmorFire.wav",
+    # 40 mm M203 / MK 19 launchers & HE / M67 frag detonations
+    "SW_GrenadeLaunch.wav",
+    "SW_MK19Launch.wav",
+    "SW_GrenadeImpact.wav",
+    "SW_GrenadeImpact02.wav",
+    "SW_GrenadeImpact03.wav",
+    # RPG-7 launches & shaped-charge detonations
+    "SW_RPGLaunch01.wav",
+    "SW_RPGLaunch02.wav",
+    "SW_RPGImpact01.wav",
+    "SW_RPGImpact02.wav",
+    # M136 AT-4 84 mm recoilless launches & heavy anti-armor detonations
+    "SW_AT4Launch01.wav",
+    "SW_AT4Launch02.wav",
+    "SW_AT4Impact01.wav",
+    "SW_AT4Impact02.wav",
+    # Technical catastrophic fuel/ammo cook-off explosions
+    "SW_VehicleCookoff01.wav",
+    "SW_VehicleCookoff02.wav",
+]
 
-def make_sound(path, seconds, shots, tone):
-    rng = Random(sum(map(ord, tone)))
-    samples = [0.0] * round(seconds * RATE)
-    bassy = tone in ("armor", "launch", "mounted_launch")
-    for onset, gain in shots:
-        start = round(onset * RATE)
-        filtered = 0.0
-        for i in range(len(samples) - start):
-            t = i / RATE
-            noise = rng.uniform(-1.0, 1.0)
-            filtered += (noise - filtered) * (0.10 if bassy else 0.24)
-            attack = min(t * 4000.0, 1.0)
-            if tone == "launch":
-                crack = 0.35 * noise * exp(-t * 105.0)
-                body = (1.14 * sin(2 * pi * (120.0 * t - 17.0 * t * t)) + 1.28 * filtered) * exp(-t * 44.0)
-                tail = 0.22 * filtered * exp(-t * 7.2)
-            elif tone == "mounted_launch":
-                crack = 0.74 * (noise - filtered) * exp(-t * 151.0)
-                body = (0.68 * sin(2 * pi * (99.0 * t - 34.0 * t * t)) + 1.33 * filtered) * exp(-t * 29.0)
-                tail = 0.16 * filtered * exp(-t * 10.8)
-            elif tone == "armor":
-                crack = 0.62 * noise * exp(-t * 105.0)
-                body = (1.12 * sin(2 * pi * (74.0 * t - 22.0 * t * t)) + 1.55 * filtered) * exp(-t * 13.0)
-                tail = 0.20 * filtered * exp(-t * 5.5)
-            else:
-                crack = 1.20 * (noise - filtered * 0.45) * exp(-t * 167.0)
-                body = (0.48 * sin(2 * pi * 192.0 * t) + 0.90 * filtered) * exp(-t * 41.0)
-                tail = 0.12 * filtered * exp(-t * 15.0)
-            samples[start + i] += gain * attack * (crack + body + tail)
-
-    pcm = array("h", (
-        round(29_000 * tanh(sample) * min(1.0, (len(samples) - 1 - i) / (RATE * 0.04)))
-        for i, sample in enumerate(samples)
-    ))
-    with wave.open(str(path), "wb") as output:
-        output.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
-        output.writeframes(pcm.tobytes())
-
-
-source = Path(unreal.Paths.project_intermediate_dir()).resolve() / "RiverfrontSources/Audio"
-source.mkdir(parents=True, exist_ok=True)
 recordings = Path(__file__).resolve().with_name("RiverfrontAudio")
-automatic_bursts = [recordings / f"SW_AutomaticRoll{suffix}.wav" for suffix in ("Short", "", "Long")]
-carbine_shots = [recordings / f"SW_M4Shot{index:02}.wav" for index in range(1, 4)]
-recorded_sounds = automatic_bursts + carbine_shots
-for path in recorded_sounds:
-    if not path.is_file():
-        raise FileNotFoundError(f"Missing weapon recording: {path}")
+source = Path(unreal.Paths.project_intermediate_dir()).resolve() / "RiverfrontSources/Audio"
 
-weapons = (
-    ("SW_RifleShot", 0.23, ((0.0, 0.98),), "rifle"),
-    ("SW_GrenadeLaunch", 0.29, ((0.0, 0.88),), "launch"),
-    ("SW_MK19Launch", 0.32, ((0.0, 1.05),), "mounted_launch"),
-    ("SW_ArmorFire", 0.70, ((0.0, 1.2), (0.093, 0.12), (0.17, 0.06)), "armor"),
-)
-for name, duration, shots, tone in weapons:
-    make_sound(source / f"{name}.wav", duration, shots, tone)
+paths = []
+for fname in RECORDED_FILES:
+    p = recordings / fname
+    if not p.is_file():
+        raise FileNotFoundError(f"Missing mastered weapon recording: {p}")
+    paths.append(p)
 
-paths = [source / f"{name}.wav" for name, *_ in weapons]
-paths.extend(recorded_sounds)
-paths.extend(sorted(source.glob("SW_Squad*.wav")))
+if source.is_dir():
+    paths.extend(sorted(source.glob("SW_Squad*.wav")))
+
 for path in paths:
     name = path.stem
     task = unreal.AssetImportTask()
@@ -87,10 +80,12 @@ for path in paths:
     sound = unreal.EditorAssetLibrary.load_asset(f"{DESTINATION}/{name}")
     if not isinstance(sound, unreal.SoundWave) or sound.get_editor_property("duration") <= 0.0:
         raise RuntimeError(f"Could not import {name}")
-    if path in recorded_sounds:
-        sound.set_sound_asset_compression_type(unreal.SoundAssetCompressionType.PCM)
-        if not unreal.EditorAssetLibrary.save_loaded_asset(sound, False):
-            raise RuntimeError(f"Could not save weapon recording: {name}")
+    sound.set_sound_asset_compression_type(unreal.SoundAssetCompressionType.PCM)
+    if name == "SW_ApacheRotorLoop":
+        sound.set_editor_property("looping", True)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(sound, False):
+        raise RuntimeError(f"Could not save weapon recording: {name}")
     unreal.log(f"RIVERFRONT_AUDIO_IMPORTED {name} {sound.get_editor_property('duration'):.2f}s")
 
-run_path(str(Path(__file__).with_name("create_riverfront_grenade_impact_audio.py")))["import_impacts"](unreal)
+unreal.EditorAssetLibrary.save_directory(DESTINATION, only_if_is_dirty=False, recursive=True)
+unreal.log(f"RIVERFRONT_AUDIO_ALL_DONE count={len(paths)}")

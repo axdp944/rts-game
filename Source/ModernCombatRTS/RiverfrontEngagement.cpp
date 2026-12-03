@@ -2,6 +2,8 @@
 
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
+#include "RiverfrontEnvironment.h"
+#include "RiverfrontGrenadeImpact.h"
 #include "RiverfrontUnit.h"
 
 int32 ARiverfrontController::GetActiveCount(ERiverfrontSide Side) const
@@ -33,6 +35,11 @@ void ARiverfrontController::StopSelected()
 {
     if (!bOperational && Selected)
     {
+        bBoundOrderMode = false;
+        bFragOrderMode = false;
+        bSmokeOrderMode = false;
+        bSuppressOrderMode = false;
+        bAT4OrderMode = false;
         Selected->StopOrders();
         if (Selected->IsMortar())
         {
@@ -46,18 +53,83 @@ void ARiverfrontController::StopSelected()
     }
 }
 
+void ARiverfrontController::UnloadTransport()
+{
+    if (!bOperational && Selected && Selected->IsBlackHawk())
+    {
+        if (Selected->OrderUnload())
+        {
+            Notice = FString::Printf(TEXT("%s descending to unload"), *Selected->GetCallsign());
+        }
+        else
+        {
+            Notice = TEXT("No squad aboard");
+        }
+    }
+}
+
 void ARiverfrontController::RestartEncounter()
 {
-    UGameplayStatics::OpenLevel(this, FName(TEXT("/Game/Maps/Riverfront")));
+    const FName LevelName = IsSandboxMode() ? FName(TEXT("/Game/Maps/Sandbox")) : FName(TEXT("/Game/Maps/Riverfront"));
+    UGameplayStatics::OpenLevel(this, LevelName);
+}
+
+void ARiverfrontController::SwitchMap()
+{
+    const FName TargetLevel = IsSandboxMode() ? FName(TEXT("/Game/Maps/Riverfront")) : FName(TEXT("/Game/Maps/Sandbox"));
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SWITCH_MAP target=%s"), *TargetLevel.ToString());
+    UGameplayStatics::OpenLevel(this, TargetLevel);
 }
 
 ARiverfrontUnit* ARiverfrontController::FindGuardTarget(const ARiverfrontUnit& Unit) const
 {
     ARiverfrontUnit* Target = nullptr;
     double Closest = TNumericLimits<double>::Max();
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
     for (ARiverfrontUnit* Candidate : Units)
     {
         if (!Unit.CanDirectFire(*Candidate))
+        {
+            continue;
+        }
+        // Tactical Smoke Screen breaks long-range sightlines (> 14 m) in both directions
+        if (Environment && Environment->IsLineBlockedBySmoke(Unit.GetGroundPosition(), Candidate->GetGroundPosition()))
+        {
+            continue;
+        }
+        // Concealment hides non-firing infantry from auto-acquisition beyond DetectionMult * FireRange!
+        if (Environment && Candidate->IsInfantry() && !Candidate->IsRecentlyFiring(Now))
+        {
+            ERiverfrontConcealmentType ConcType = ERiverfrontConcealmentType::TallGrass;
+            float DetectMult = 1.0f;
+            float UnusedAim = 1.0f;
+            if (Environment->EvaluateConcealment(Candidate->GetGroundPosition(), ConcType, DetectMult, UnusedAim))
+            {
+                // Overhead tree copse canopy specifically degrades aircraft observation even further
+                if (Unit.IsAircraft() && ConcType == ERiverfrontConcealmentType::WoodlandCopse)
+                {
+                    DetectMult = FMath::Min(DetectMult, 0.40f);
+                }
+                // Running/standing in Tall Grass reduces stealth compared to crouched/stationary ambush
+                if (Candidate->IsMoving() && ConcType == ERiverfrontConcealmentType::TallGrass)
+                {
+                    DetectMult = FMath::Max(DetectMult, 0.85f);
+                }
+                const double DistM = FVector2D::Distance(Unit.GetGroundPosition(), Candidate->GetGroundPosition());
+                if (DistM > Unit.GetCombatRange() * static_cast<double>(DetectMult))
+                {
+                    continue;
+                }
+            }
+        }
+        // The emplacement commits to aircraft first while ground troops can flank it.
+        if (Unit.IsDShK() && Candidate->IsAircraft() && (!Target || !Target->IsAircraft()))
+        {
+            Target = Candidate;
+            Closest = FVector2D::DistSquared(Unit.GetGroundPosition(), Candidate->GetGroundPosition());
+            continue;
+        }
+        if (Unit.IsDShK() && Target && Target->IsAircraft() && !Candidate->IsAircraft())
         {
             continue;
         }
@@ -96,23 +168,150 @@ void ARiverfrontController::TickCombat()
     TArray<FVolley, TInlineAllocator<9>> Volleys;
     for (ARiverfrontUnit* Unit : Units)
     {
-        if (!Unit->IsAlive() || Unit->IsMortar())
+        if (!Unit->IsAlive() || Unit->IsEmbarked() || Unit->IsMortar())
+        {
+            continue;
+        }
+
+        FVector ReleasePos;
+        FVector2D FragTarget;
+        int32 ThrowerIndex = INDEX_NONE;
+        bool bIsSmoke = false;
+        if (Unit->AdvanceHandGrenade(Now, ReleasePos, FragTarget, ThrowerIndex, bIsSmoke))
+        {
+            if (!IsSandboxMode() && Unit->GetSide() == ERiverfrontSide::Allied)
+            {
+                bOppositionAlerted = true;
+            }
+            LaunchHandGrenade(*Unit, ReleasePos, FragTarget, ThrowerIndex, Now, bIsSmoke);
+        }
+
+        FVector AT4Muzzle, AT4Venturi, AT4TargetPos;
+        int32 AT4ShooterIdx = INDEX_NONE;
+        ARiverfrontUnit* AT4TargetUnit = nullptr;
+        if (Unit->AdvanceAT4(Now, AT4Muzzle, AT4Venturi, AT4TargetPos, AT4ShooterIdx, AT4TargetUnit))
+        {
+            if (!IsSandboxMode() && Unit->GetSide() == ERiverfrontSide::Allied)
+            {
+                bOppositionAlerted = true;
+            }
+            LaunchAT4(*Unit, AT4Muzzle, AT4Venturi, AT4TargetPos, AT4ShooterIdx, AT4TargetUnit, Now);
+        }
+        FTransform AT4DropXform;
+        FVector AT4DropVel;
+        if (Unit->PopAT4TubeDrop(Now, AT4DropXform, AT4DropVel))
+        {
+            if (ARiverfrontDroppedTube* Dropped = GetWorld()->SpawnActor<ARiverfrontDroppedTube>(
+                    AT4DropXform.GetLocation(), AT4DropXform.GetRotation().Rotator()))
+            {
+                Dropped->Drop(Environment, AT4DropXform, AT4DropVel, FRotator(-62.0, 38.0, 92.0));
+            }
+        }
+
+        // Intentional Suppressive Fire cyclic volley: saturate the 5.5 m beaten zone, pin enemy heads down behind cover!
+        FVector2D SupGround = FVector2D::ZeroVector;
+        ARiverfrontUnit* SupTarget = nullptr;
+        if (Unit->AdvanceSuppressiveFire(Now, SupGround, SupTarget))
+        {
+            if (!IsSandboxMode() && Unit->GetSide() == ERiverfrontSide::Allied)
+            {
+                bOppositionAlerted = true;
+            }
+            PlaySuppressiveVolley(*Unit, SupGround, SupTarget, Now);
+            const double EffRatio = FMath::Clamp(static_cast<double>(Unit->GetEffectiveFirepowerPercent()) / 100.0, 0.20, 1.0);
+            int32 PinnedCount = 0;
+            for (ARiverfrontUnit* Candidate : Units)
+            {
+                if (!Candidate || !Candidate->IsAlive() || Candidate->IsEmbarked() || !Unit->IsOpponent(*Candidate) || !Candidate->IsInfantry())
+                {
+                    continue;
+                }
+                const double CenterDist = FVector2D::Distance(Candidate->GetGroundPosition(), SupGround);
+                const double SoldierDist = Candidate->NearestLivingSoldierDistanceM(SupGround);
+                if (FMath::Min(CenterDist, SoldierDist + 0.85) <= RiverfrontSuppressRadius)
+                {
+                    Candidate->ApplyHeavySuppression(Now, RiverfrontPinnedHoldDuration);
+                    ++PinnedCount;
+                    // Volume over precision: reduced lethal damage per tick (roughly 55% total DPS vs aimed fire)
+                    if (FMath::FRand() < 0.42f)
+                    {
+                        const int32 SupDmg = FMath::Max(1, FMath::RoundToInt(Unit->GetCombat().Damage * RiverfrontSuppressDamageMult * 0.45 * EffRatio));
+                        ApplyCombatDamage(*Candidate, Unit, SupDmg, false);
+                    }
+                }
+            }
+            if (PinnedCount > 0)
+            {
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SUPPRESS_TICK squad=%s pinned=%d zone=(%.1f,%.1f)"),
+                    *Unit->GetCallsign(), PinnedCount, SupGround.X, SupGround.Y);
+            }
+            continue;
+        }
+        if (Unit->IsSuppressingFire(Now) || Unit->IsSuppressReloading(Now))
         {
             continue;
         }
 
         Unit->AdvanceAttack(Now);
         ARiverfrontUnit* Target = Unit->GetAttackTarget();
-        if (!Target && bOppositionAlerted && Unit->GetSide() == ERiverfrontSide::Opfor)
+        if (!Target)
         {
-            Target = FindGuardTarget(*Unit);
+            if (Unit->IsBounding())
+            {
+                // A bounding squad's stationary covering fireteam lays down live overwatch fire on threats along the lane!
+                if (!IsSandboxMode() || bSandboxAIEnabled || Unit->GetSide() == ERiverfrontSide::Allied)
+                {
+                    Target = FindGuardTarget(*Unit);
+                }
+            }
+            else if (IsSandboxMode())
+            {
+                if (bSandboxAIEnabled)
+                {
+                    Target = FindGuardTarget(*Unit);
+                }
+            }
+            else if (bOppositionAlerted && Unit->GetSide() == ERiverfrontSide::Opfor)
+            {
+                Target = FindGuardTarget(*Unit);
+            }
         }
         if (!Target)
         {
             continue;
         }
+
+        // Smart AI frag throw: OPFOR squads occasionally lob an RGD-5 to flush Allied infantry dug in behind cover at 12-30 m
+        if (!bCaptureFrag && !bCaptureSmoke && Unit->GetSide() == ERiverfrontSide::Opfor && Unit->IsInfantry()
+            && Target->IsInfantry() && Target->IsAlive()
+            && !Unit->IsMoving() && !Unit->IsBounding() && !Unit->IsRenderingAid()
+            && Unit->CanThrowHandGrenadeNow(Now) && Now >= Unit->GetNextAIFragCheckAt())
+        {
+            Unit->SetNextAIFragCheckAt(Now + FMath::FRandRange(3.2f, 5.4f));
+            const double Dist = FVector2D::Distance(Unit->GetGroundPosition(), Target->GetGroundPosition());
+            if (Dist >= 12.0 && Dist <= 30.0
+                && Environment && Environment->IsInDirectionalCover(Target->GetGroundPosition(), Unit->GetGroundPosition()))
+            {
+                bool bFriendlyDangerClose = false;
+                for (const ARiverfrontUnit* Other : Units)
+                {
+                    if (Other && Other->IsAlive() && !Other->IsEmbarked() && Other->GetSide() == Unit->GetSide()
+                        && FVector2D::Distance(Other->GetGroundPosition(), Target->GetGroundPosition()) <= RiverfrontHandGrenadeBlastRadius + 1.5)
+                    {
+                        bFriendlyDangerClose = true;
+                        break;
+                    }
+                }
+                if (!bFriendlyDangerClose && FMath::FRand() < 0.38f)
+                {
+                    FString UnusedReason;
+                    Unit->OrderThrowHandGrenade(Target->GetGroundPosition(), Now, UnusedReason);
+                }
+            }
+        }
+
         const int32 Damage = Unit->FireAt(*Target, Now);
-        const int32 Grenadier = !Unit->IsVehicle() && !Unit->IsMoving() && (Damage > 0 || Unit->CanDirectFire(*Target))
+        const int32 Grenadier = !Unit->IsVehicle() && (!Unit->IsMoving() || Unit->IsBounding()) && (Damage > 0 || Unit->CanDirectFire(*Target))
             ? Unit->TakeReadyGrenadier(Now) : INDEX_NONE;
         if (Damage > 0 || Grenadier != INDEX_NONE)
         {
@@ -124,7 +323,10 @@ void ARiverfrontController::TickCombat()
     for (const FVolley& Volley : Volleys)
     {
         const bool bAllied = Volley.Attacker->GetSide() == ERiverfrontSide::Allied;
-        bOppositionAlerted |= bAllied;
+        if (!IsSandboxMode())
+        {
+            bOppositionAlerted |= bAllied;
+        }
         if (Volley.Grenadier != INDEX_NONE)
         {
             LaunchGrenade(*Volley.Attacker, *Volley.Target, Volley.Grenadier, Now);
@@ -144,15 +346,25 @@ void ARiverfrontController::TickCombat()
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_VOLLEY side=%s attacker=%s target=%s damage=%d"),
                 bAllied ? TEXT("ALLIED") : TEXT("OPFOR"), *Volley.Attacker->GetCallsign(),
                 *Volley.Target->GetCallsign(), Volley.Damage);
-            ApplyCombatDamage(*Volley.Target, Volley.Attacker, Volley.Damage);
+            const bool bHeavyCannon = Volley.Attacker->IsVehicle() && !Volley.Attacker->IsHumvee()
+                && !Volley.Attacker->IsTechnical() && !Volley.Attacker->IsBlackHawk();
+            const ERiverfrontDamageClass VolleyClass = bHeavyCannon
+                ? ERiverfrontDamageClass::HeavyAntiArmor
+                : ERiverfrontDamageClass::SmallArms;
+            ApplyCombatDamage(*Volley.Target, Volley.Attacker, Volley.Damage, bHeavyCannon, VolleyClass);
+            if (Volley.Attacker->IsBounding() && Volley.Target->IsInfantry())
+            {
+                Volley.Target->ApplySuppression(Now, 1.8);
+            }
         }
     }
 
-    if (GetActiveCount(ERiverfrontSide::Allied) == 0 || GetActiveCount(ERiverfrontSide::Opfor) == 0)
+    if (!IsSandboxMode() && (GetActiveCount(ERiverfrontSide::Allied) == 0 || GetActiveCount(ERiverfrontSide::Opfor) == 0))
     {
         bEncounterEnded = true;
         CancelMortarMission();
         PendingShots.Reset();
+        PendingBulletImpacts.Reset();
         SpeakingSquad.Reset();
         for (ARiverfrontUnit* Unit : Units)
         {
@@ -161,9 +373,88 @@ void ARiverfrontController::TickCombat()
     }
 }
 
-void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARiverfrontUnit* Source, int32 Damage)
+void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARiverfrontUnit* Source, int32 Damage,
+    bool bExplosive, ERiverfrontDamageClass DamageClass)
 {
-    if (!Target.TakeVolleyDamage(Damage, Source))
+    int32 FinalDamage = Damage;
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    if (bExplosive && Target.IsInfantry())
+    {
+        float BlastMult = 1.0f;
+        if (Target.IsBounding())
+        {
+            // Dispersed fireteam bounding (~3.5-4.5 m spacing across two wide lanes) cuts single-blast frag/mortar/RPG casualties!
+            BlastMult *= 0.55f;
+        }
+        if (Environment)
+        {
+            // Deliberate hard cover (Sandbags -35%, Hesco -25%, Rubble -15%) absorbs shrapnel; Jersey walls & Wrecks do NOT!
+            const FVector2D SrcPos = Source ? Source->GetGroundPosition() : (Target.GetGroundPosition() + FVector2D(10.0, 0.0));
+            ERiverfrontCoverType CoverType = ERiverfrontCoverType::JerseyWall;
+            float UnusedSmall = 1.0f;
+            float CoverBlast = 1.0f;
+            if (Environment->EvaluateCover(Target.GetGroundPosition(), SrcPos, CoverType, UnusedSmall, CoverBlast) && CoverBlast < 0.99f)
+            {
+                BlastMult *= CoverBlast;
+                Target.MarkCoverCue(Now, CoverType, FMath::RoundToInt((1.0f - CoverBlast) * 100.0f));
+            }
+            else
+            {
+                // Concealment offers ZERO blast protection — and Woodland Copse canopy causes +10% tree-burst shrapnel lethality!
+                ERiverfrontConcealmentType ConcType = ERiverfrontConcealmentType::TallGrass;
+                float UnusedDet = 1.0f;
+                float UnusedAim = 1.0f;
+                if (Environment->EvaluateConcealment(Target.GetGroundPosition(), ConcType, UnusedDet, UnusedAim)
+                    && ConcType == ERiverfrontConcealmentType::WoodlandCopse)
+                {
+                    BlastMult *= 1.10f;
+                }
+            }
+        }
+        FinalDamage = FMath::Max(1, FMath::RoundToInt(Damage * BlastMult));
+    }
+    else if (!bExplosive && Target.IsInfantry() && Source && Environment)
+    {
+        const FVector2D SrcPos = Source->GetGroundPosition();
+        ERiverfrontCoverType CoverType = ERiverfrontCoverType::JerseyWall;
+        float CoverSmall = 1.0f;
+        float UnusedBlast = 1.0f;
+        bool bCover = Environment->EvaluateCover(Target.GetGroundPosition(), SrcPos, CoverType, CoverSmall, UnusedBlast);
+        if (!bCover && Target.IsBounding())
+        {
+            bCover = Environment->EvaluateCover(Target.GetTeamAnchor(Target.GetCoveringTeam()), SrcPos, CoverType, CoverSmall, UnusedBlast);
+        }
+        float Mult = 1.0f;
+        if (Target.IsBounding() && bCover)
+        {
+            Mult = FMath::Min(0.40f, CoverSmall * 0.72f);
+        }
+        else if (bCover)
+        {
+            Mult = CoverSmall;
+        }
+        else if (Target.IsBounding())
+        {
+            Mult = 0.60f;
+        }
+        if (bCover)
+        {
+            Target.MarkCoverCue(Now, CoverType, FMath::RoundToInt((1.0f - CoverSmall) * 100.0f));
+        }
+        else
+        {
+            // Concealment degrades enemy aimed small-arms fire even when firing blindly into foliage/smoke (does NOT stop bullets!)
+            ERiverfrontConcealmentType ConcType = ERiverfrontConcealmentType::TallGrass;
+            float UnusedDet = 1.0f;
+            float AimMult = 1.0f;
+            if (Environment->EvaluateConcealment(Target.GetGroundPosition(), ConcType, UnusedDet, AimMult))
+            {
+                Mult *= Target.IsRecentlyFiring(Now) ? FMath::Lerp(AimMult, 1.0f, 0.35f) : AimMult;
+            }
+        }
+        FinalDamage = FMath::Max(1, FMath::RoundToInt(Damage * Mult));
+    }
+    if (!Target.TakeVolleyDamage(FinalDamage, Source, bExplosive, DamageClass))
     {
         return;
     }
@@ -176,6 +467,128 @@ void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARi
     else if (Selected && Source == Selected)
     {
         Notice = FString::Printf(TEXT("%s defeated"), *Target.GetCallsign());
+    }
+}
+
+void ARiverfrontController::RunRPGCapture()
+{
+    ARiverfrontUnit* Bravo = Units[1];
+    ARiverfrontUnit* Cinder = Units[5];
+    if (!Bravo || !Cinder)
+    {
+        return;
+    }
+    const double Now = GetWorld()->GetTimeSeconds();
+    static double LaunchCaptureAt = 0.0;
+    static double ImpactCaptureAt = 0.0;
+    if (CaptureStage == 0)
+    {
+        LaunchCaptureAt = 0.0;
+        ImpactCaptureAt = 0.0;
+        Bravo->OrderAttack(*Cinder);
+        Cinder->OrderAttack(*Bravo);
+        bOppositionAlerted = true;
+        bLowAngle = true;
+        Focus = Cinder->GetGroundPosition() * 0.52 + Bravo->GetGroundPosition() * 0.48;
+        Zoom = 0.14;
+        CameraYawOffset = 165.0;
+        UpdateCamera(0.0f, true);
+        CaptureStage = 1;
+    }
+    else if (CaptureStage == 1 && CaptureTime >= 1.80)
+    {
+        // Launch straight RPG-7 rocket from Cinder into Bravo
+        LaunchGrenade(*Cinder, *Bravo, 5, Now, 12);
+        LaunchCaptureAt = CaptureTime;
+        CaptureStage = 2;
+    }
+    else if (CaptureStage == 2 && CaptureTime >= LaunchCaptureAt + 0.16)
+    {
+        // Mid-flight (~40% downrange): kneeling gunner + rear backblast + 3D PG-7V rocket & crisp 3D exhaust smoke trail
+        Capture(TEXT("rpg-ingame-flight"));
+        CaptureStage = 3;
+    }
+    else if (CaptureStage == 3 && CaptureTime >= LaunchCaptureAt + 0.22)
+    {
+        // Snap onto Bravo before impact
+        bLowAngle = true;
+        Focus = Bravo->GetGroundPosition();
+        Zoom = 0.13;
+        CameraYawOffset = 22.0;
+        UpdateCamera(0.0f, true);
+        CaptureStage = 4;
+    }
+    else if (CaptureStage == 4)
+    {
+        // Wait until the RPG actually impacts Bravo, then capture 0.08 s later at peak HDR fireball + shrapnel + smoke
+        const bool bStillInFlight = PendingGrenades.ContainsByPredicate([Cinder](const FRiverfrontPendingGrenade& G)
+        {
+            return G.Kind == ERiverfrontShotKind::RPG && G.Attacker.Get() == Cinder;
+        });
+        if (!bStillInFlight)
+        {
+            ImpactCaptureAt = CaptureTime + 0.08;
+            CaptureStage = 5;
+        }
+    }
+    else if (CaptureStage == 5 && CaptureTime >= ImpactCaptureAt)
+    {
+        // Peak impact: HD incandescent fireball, 68 glowing radial shrapnel streaks, and thick billowing smoke on Bravo
+        Capture(TEXT("rpg-ingame-impact-shrapnel"));
+        CaptureStage = 6;
+    }
+    else if (CaptureStage == 6 && CaptureTime >= ImpactCaptureAt + 0.12)
+    {
+        // Snap close-up onto Cinder's kneeling RPG gunner during reload
+        bLowAngle = true;
+        Focus = Cinder->GetGroundPosition() + FVector2D(-2.0, 0.0);
+        Zoom = 0.058;
+        CameraYawOffset = 155.0;
+        UpdateCamera(0.0f, true);
+        CaptureStage = 7;
+    }
+    else if (CaptureStage == 7 && CaptureTime >= LaunchCaptureAt + 2.25)
+    {
+        Capture(TEXT("rpg-ingame-kneel-reload"));
+        CaptureStage = 8;
+    }
+    else if (CaptureStage == 8 && CaptureTime >= LaunchCaptureAt + 2.45)
+    {
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        CaptureStage = 9;
+    }
+}
+
+void ARiverfrontController::RunBlackHawkCapture()
+{
+    auto Found = Units.FindByPredicate([](const ARiverfrontUnit* Unit) { return Unit->IsBlackHawk(); });
+    ARiverfrontUnit* Chalk = Found ? Found->Get() : nullptr;
+    if (!Chalk || !Chalk->IsBlackHawk())
+    {
+        return;
+    }
+    if (CaptureStage == 0)
+    {
+        Selected = Chalk;
+        bLowAngle = true;
+        Focus = Chalk->GetGroundPosition();
+        Zoom = 0.16;
+        CameraYawOffset = 35.0;
+        UpdateCamera(0.0f, true);
+        CaptureStage = 1;
+    }
+    else if (CaptureStage == 1 && CaptureTime >= 2.2)
+    {
+        Capture(TEXT("blackhawk-ingame-hover"));
+        // Order Alpha to board Chalk 1 so we also capture landing + sliding doors open!
+        Chalk->OrderEmbark(*Units[0]);
+        CaptureStage = 2;
+    }
+    else if (CaptureStage == 2 && CaptureTime >= 5.2)
+    {
+        Capture(TEXT("blackhawk-ingame-doors-open"));
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        CaptureStage = 3;
     }
 }
 

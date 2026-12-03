@@ -30,11 +30,11 @@ Open the project in Unreal Editor after the build succeeds.
 ## Package and launch
 
 ```powershell
-$archive = Join-Path (Get-Location).Path 'Builds/RiverfrontUSInfantryWin64'
+$archive = Join-Path (Get-Location).Path 'Builds/RiverfrontOpforSquadWin64'
 & "$engineRoot/Build/BatchFiles/RunUAT.bat" BuildCookRun "-project=$projectFile" -platform=Win64 -clientconfig=Development -build -cook -stage -package -pak -iostore -archive "-archivedirectory=$archive" -nop4 -unattended -utf8output -nodebuginfo
 ```
 
-Run `Builds/RiverfrontUSInfantryWin64/Windows/ModernCombatRTS.exe` to open the packaged Riverfront map. Keep the entire packaged folder together when moving or sharing the build.
+Run `Builds/RiverfrontOpforSquadWin64/Windows/ModernCombatRTS.exe` to open the packaged Riverfront map. Keep the entire packaged folder together when moving or sharing the build.
 
 ## Riverfront controls
 
@@ -54,7 +54,9 @@ Run `Builds/RiverfrontUSInfantryWin64/Windows/ModernCombatRTS.exe` to open the p
 | Tab | Inspect the division shipment or return to the tactical view |
 | Exit button | Close the game from either view |
 
-The Allied force has six blue units and OPFOR has three red units. Attack orders move the Allied unit into range and clear sight before firing. OPFOR returns fire at opposing units in range after the first Allied volley. Warehouses, containers, and storage tanks block shots. Health bars and tracers show the exchange, and the encounter ends when either side runs out of active units.
+The Allied force has nine blue units and OPFOR has four red units. Attack orders move the Allied unit into range and clear sight before firing. OPFOR returns fire at opposing units in range after the first Allied volley. Warehouses, containers, and storage tanks block ground-to-ground shots; aircraft use simplified elevated sightlines. Health bars and tracers show the exchange, and the encounter ends when either side runs out of active units.
+
+**Viper 1** is the Allied Apache attack helicopter. Select its blue marker, then right-click to fly or attack and press F to inspect it. **DSHK 1** is a stationary Taliban heavy machine-gun position with a gunner and crouched loader. It threatens aircraft within its forward arc; ground units can clear the position or approach its flank. Both guns show recoil, smoke and ejected cases, and the DShK belt feeds while firing. Apache rocket pods are currently visual art. [Integration, tradeoffs and review notes](docs/model-notes/apache-dshk-game-integration.md)
 
 **Jackal 1** is the Allied Humvee with a roof-mounted MK 19 40 mm grenade launcher. It starts between Bravo and Rover 1 and uses the same move and attack controls. The Humvee moves faster and has less health than the armored vehicles. Its launcher traverses independently and fires short three-grenade bursts with visible arcs, a distinct sound, and damage on impact.
 

@@ -265,8 +265,9 @@ void ARiverfrontUnit::BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Ind
     Part(ERiverShape::Cylinder, "Dark", {0.012, 0.0, 0.088}, {0.036, 0.036, 0.042}, FRotator(12, 0, 0), Soldier.CanteenProp);
     Soldier.CanteenProp->SetVisibility(false, true);
 
-    // Twin-barrel military binoculars held in right hand (with left hand braced on opposite barrel) during recon over cover
-    Soldier.BinocularsProp = Pivot(Soldier.Forearms[1], {0.02, -0.055, -0.245});
+    // Twin-barrel military binoculars mounted to Head eye-line during recon over cover (hands grip barrels in BinoScan)
+    const FVector BinoHeadOffset = IsOpforInfantry() ? FVector(0.115, 0.0, 0.115) : FVector(0.115, 0.0, 0.105);
+    Soldier.BinocularsProp = Pivot(Soldier.Head, BinoHeadOffset);
     Part(ERiverShape::Cylinder, "Dark", {0.055, -0.038, 0.0}, {0.054, 0.054, 0.148}, FRotator(90, 0, 0), Soldier.BinocularsProp);
     Part(ERiverShape::Cylinder, "Dark", {0.055, +0.038, 0.0}, {0.054, 0.054, 0.148}, FRotator(90, 0, 0), Soldier.BinocularsProp);
     Part(ERiverShape::Box, "Steel", {0.048, 0.0, 0.0}, {0.042, 0.082, 0.028}, FRotator::ZeroRotator, Soldier.BinocularsProp);
@@ -310,6 +311,31 @@ void ARiverfrontUnit::BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Ind
     Part(ERiverShape::Cylinder, "Steel", {0.0, 0.0, 0.082}, {0.026, 0.026, 0.032}, FRotator::ZeroRotator, Soldier.SmokeGrenadeProp);
     Part(ERiverShape::Box, "Dark", {0.036, 0.0, 0.036}, {0.012, 0.018, 0.086}, FRotator(10, 0, 0), Soldier.SmokeGrenadeProp);
     Soldier.SmokeGrenadeProp->SetVisibility(false, true);
+
+    // Brutal CQC melee props: KA-BAR combat knife, M9/Makarov sidearm, brass knuckles, and fixed rifle bayonet
+    Soldier.MeleeKnifeProp = Pivot(Soldier.Forearms[1], {0.015, 0.0, -0.245});
+    Part(ERiverShape::Cylinder, "Bark", {0.0, 0.0, 0.0}, {0.030, 0.034, 0.115}, FRotator(90, 0, 0), Soldier.MeleeKnifeProp);
+    Part(ERiverShape::Box, "Steel", {0.060, 0.0, 0.0}, {0.014, 0.018, 0.068}, FRotator::ZeroRotator, Soldier.MeleeKnifeProp);
+    Part(ERiverShape::Box, "Steel", {0.155, 0.0, 0.004}, {0.185, 0.008, 0.034}, FRotator::ZeroRotator, Soldier.MeleeKnifeProp);
+    Part(ERiverShape::Box, "Marking", {0.165, 0.0, -0.012}, {0.170, 0.009, 0.006}, FRotator::ZeroRotator, Soldier.MeleeKnifeProp);
+    Soldier.MeleeKnifeProp->SetVisibility(false, true);
+
+    Soldier.MeleeSidearmProp = Pivot(Soldier.Forearms[1], {0.015, 0.0, -0.245});
+    Part(ERiverShape::Box, "Dark", {-0.010, 0.0, -0.045}, {0.044, 0.028, 0.112}, FRotator(16, 0, 0), Soldier.MeleeSidearmProp);
+    Part(ERiverShape::Box, "Steel", {0.055, 0.0, 0.018}, {0.185, 0.032, 0.042}, FRotator::ZeroRotator, Soldier.MeleeSidearmProp);
+    Part(ERiverShape::Cylinder, "Dark", {0.145, 0.0, 0.020}, {0.018, 0.018, 0.048}, FRotator(90, 0, 0), Soldier.MeleeSidearmProp);
+    Soldier.MeleeSidearmProp->SetVisibility(false, true);
+
+    Soldier.MeleeKnucklesProp = Pivot(Soldier.Forearms[1], {0.022, 0.0, -0.248});
+    Part(ERiverShape::Box, "SmokeYellow", {0.024, 0.0, 0.0}, {0.024, 0.095, 0.044}, FRotator::ZeroRotator, Soldier.MeleeKnucklesProp);
+    Part(ERiverShape::Box, "Sand", {0.036, 0.0, 0.0}, {0.014, 0.088, 0.022}, FRotator::ZeroRotator, Soldier.MeleeKnucklesProp);
+    Soldier.MeleeKnucklesProp->SetVisibility(false, true);
+
+    Soldier.MeleeBayonetProp = Pivot(Soldier.Weapon, (Soldier.MuzzleOffset / 100.0) + FVector(-0.045, 0.0, -0.028));
+    Part(ERiverShape::Box, "Dark", {0.0, 0.0, 0.0}, {0.095, 0.024, 0.026}, FRotator::ZeroRotator, Soldier.MeleeBayonetProp);
+    Part(ERiverShape::Box, "Steel", {0.155, 0.0, 0.0}, {0.225, 0.008, 0.028}, FRotator::ZeroRotator, Soldier.MeleeBayonetProp);
+    Part(ERiverShape::Box, "Marking", {0.165, 0.0, -0.010}, {0.205, 0.009, 0.006}, FRotator::ZeroRotator, Soldier.MeleeBayonetProp);
+    Soldier.MeleeBayonetProp->SetVisibility(false, true);
 
     // M136 AT4 (84 mm disposable anti-tank launcher) slung diagonally across back of Alpha Rifleman (Index 3)
     if (Side == ERiverfrontSide::Allied && IsInfantry() && Index == RiverfrontUSAT4CarrierIndex)
@@ -458,6 +484,7 @@ constexpr uint8 PoseMode_FragThrow = 9;
 constexpr uint8 PoseMode_WallBase = 10;
 constexpr uint8 PoseMode_WallVault = 24;
 constexpr uint8 PoseMode_AT4Deploy = 25;
+constexpr uint8 PoseMode_Melee = 26;
 
 bool IsSeatedWallActivity(ERiverfrontWallIdle Act)
 {
@@ -670,6 +697,7 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
     struct FTeamWallStack
     {
         bool bHasWall = false;
+        bool bIsBuildingWall = false;
         FVector2D SafeCenter = FVector2D::ZeroVector;
         FVector2D SafeNormal = FVector2D::ZeroVector;
         FVector2D AlongWall = FVector2D::ZeroVector;
@@ -694,6 +722,16 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
                 FBox2D Barrier;
                 TeamWalls[T].bHasWall = Environment->FindCoverWallNear(Anchor, ThreatDir, Barrier,
                     TeamWalls[T].SafeCenter, TeamWalls[T].SafeNormal, TeamWalls[T].AlongWall, TeamWalls[T].WallLen);
+                if (!TeamWalls[T].bHasWall)
+                {
+                    FBox2D Building;
+                    if (Environment->FindBuildingWallNear(Anchor, Anchor, Building,
+                        TeamWalls[T].SafeNormal, TeamWalls[T].AlongWall, TeamWalls[T].SafeCenter, TeamWalls[T].WallLen))
+                    {
+                        TeamWalls[T].bHasWall = true;
+                        TeamWalls[T].bIsBuildingWall = true;
+                    }
+                }
             }
         }
     }
@@ -824,6 +862,10 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
         SetVis(Soldier.MreSpoonProp, false);
         SetVis(Soldier.HandGrenadeProp, false);
         SetVis(Soldier.SmokeGrenadeProp, false);
+        SetVis(Soldier.MeleeKnifeProp, false);
+        SetVis(Soldier.MeleeSidearmProp, false);
+        SetVis(Soldier.MeleeKnucklesProp, false);
+        SetVis(Soldier.MeleeBayonetProp, false);
         if (Soldier.AT4TubeProp)
         {
             Soldier.AT4TubeProp->SetRelativeLocation(StowedAT4Loc);
@@ -1105,6 +1147,262 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
             continue;
         }
 
+        // Brutal Close-Quarters Hand-to-Hand Combat (1v1 & 2v1 Rescues)
+        if (Soldier.bInMelee)
+        {
+            Soldier.bVaulting = false;
+            const double MeleeDur = FMath::Max(0.8, Soldier.MeleeEndAt - Soldier.MeleeStartAt);
+            const double Elapsed = FMath::Max(0.0, Now - Soldier.MeleeStartAt);
+            const double Phase = FMath::Clamp(Elapsed / MeleeDur, 0.0, 1.0);
+
+            // Rush rapidly into the melee lock position & face opponent
+            const double MoveSpeed = Soldier.bMeleeRescuer ? 7.2 : 5.4;
+            const FVector2D ToSpot = Soldier.MeleeWorldPos - Soldier.WorldPos;
+            const double DistToSpot = ToSpot.Size();
+            if (DistToSpot > 0.02)
+            {
+                const double Step = FMath::Min(DistToSpot, MoveSpeed * FMath::Clamp(double(DeltaSeconds), 0.0, 0.1));
+                Soldier.WorldPos += (ToSpot / DistToSpot) * Step;
+                const FVector Loc3 = GetActorQuat().UnrotateVector(
+                    FVector(Soldier.WorldPos.X - GroundPosition.X, Soldier.WorldPos.Y - GroundPosition.Y, 0.0));
+                Soldier.Placement = FVector2D(Loc3.X, Loc3.Y);
+            }
+            Soldier.WorldYaw = TurnYawSmoothly(Soldier.WorldYaw, Soldier.MeleeFacingYaw, DeltaSeconds, 16.0, 640.0);
+            const double GroundZ = Environment->SurfaceZ(Soldier.WorldPos);
+            Soldier.Root->SetWorldLocationAndRotation(
+                FVector(Soldier.WorldPos.X * Cm, Soldier.WorldPos.Y * Cm, GroundZ * Cm),
+                FRotator(0.0, Soldier.WorldYaw, 0.0));
+
+            const double StrideWave = FMath::Sin(Elapsed * 14.0 + Soldier.Phase);
+            const double StrikeWave = FMath::Sin(Elapsed * 10.5 + (Soldier.bMeleeWinner ? 0.0 : 1.7));
+            const double StrikeImpact = FMath::Max(0.0, StrikeWave);
+            const double Flinch = (!Soldier.bMeleeWinner && Phase > 0.25)
+                ? FMath::Max(0.0, FMath::Sin(Elapsed * 10.5 + 0.35)) : 0.0;
+
+            // Show brutal bruises/blood smears mid-brawl
+            if (Phase > 0.45 && !Soldier.bMeleeRescuer)
+            {
+                SetVis(Soldier.ChestBloodStainProp, !Soldier.bMeleeWinner);
+                SetVis(Soldier.ArmBloodStainProp, true);
+            }
+
+            double HipHeight = 86.0;
+            FRotator HipsRot = FRotator::ZeroRotator;
+            FRotator TorsoRot = FRotator::ZeroRotator;
+            FRotator HeadRot = FRotator::ZeroRotator;
+            double ThighA[2] = {18.0, -14.0};
+            double ShinA[2] = {-24.0, -18.0};
+            FVector WeaponLoc(26.0, 12.0, 32.0);
+            FRotator WeaponRot = FRotator::ZeroRotator;
+            bool bCustomHands = false;
+            FVector LeftHandT(22.0, -16.0, 36.0);
+            FVector RightHandT(28.0, 16.0, 36.0);
+            FVector LeftElbow(-10.0, -28.0, -18.0);
+            FVector RightElbow(-10.0, 28.0, -18.0);
+
+            if (Soldier.bMeleeRescuer)
+            {
+                const bool bApproaching = DistToSpot > 0.35;
+                if (bApproaching)
+                {
+                    // Sprint in aggressively toward the teammate pinned on the ground
+                    HipHeight = 84.0 + FMath::Abs(StrideWave) * 4.5;
+                    TorsoRot = FRotator(-18.0, StrideWave * 8.0, 0.0);
+                    HeadRot = FRotator(14.0, 0.0, 0.0);
+                    ThighA[0] = 36.0 * StrideWave;
+                    ThighA[1] = -36.0 * StrideWave;
+                    ShinA[0] = -32.0 - 28.0 * FMath::Max(0.0, -StrideWave);
+                    ShinA[1] = -32.0 - 28.0 * FMath::Max(0.0, StrideWave);
+                }
+                else if (Soldier.MeleeRescueStyle == ERiverfrontMeleeRescueStyle::SidearmExecution)
+                {
+                    // Draw M9 sidearm, lean down over the grappling enemy, and fire point-blank into their head!
+                    SetVis(Soldier.MeleeSidearmProp, true);
+                    WeaponLoc = FVector(-6.0, -22.0, 18.0);
+                    WeaponRot = FRotator(65.0, -30.0, -15.0); // rifle slung on left side
+                    const double FireRecoil = (Phase >= 0.72 && Phase <= 0.86)
+                        ? FMath::Sin(((Phase - 0.72) / 0.14) * PI) : 0.0;
+                    HipHeight = 76.0;
+                    TorsoRot = FRotator(-24.0 + FireRecoil * 8.0, -14.0, 4.0);
+                    HeadRot = FRotator(-28.0, 10.0, 0.0);
+                    ThighA[0] = 28.0; ShinA[0] = -38.0;
+                    ThighA[1] = -18.0; ShinA[1] = -24.0;
+                    bCustomHands = true;
+                    RightHandT = FVector(42.0, 6.0, 16.0 + FireRecoil * 14.0);
+                    LeftHandT = FVector(34.0, -4.0, 14.0 + FireRecoil * 11.0);
+                    RightElbow = FVector(4.0, 26.0, -6.0);
+                    LeftElbow = FVector(4.0, -26.0, -6.0);
+                }
+                else if (Soldier.MeleeRescueStyle == ERiverfrontMeleeRescueStyle::ButtstockCrush)
+                {
+                    // Raise rifle high overhead with both hands, then slam the buttstock straight down onto the enemy's skull!
+                    const double RaiseT = FMath::SmoothStep(0.15, 0.58, Phase);
+                    const double SlamT = FMath::SmoothStep(0.60, 0.78, Phase);
+                    HipHeight = FMath::Lerp(88.0, 66.0, SlamT);
+                    TorsoRot = FRotator(FMath::Lerp(14.0 * RaiseT, -44.0, SlamT), -10.0 + 22.0 * SlamT, 0.0);
+                    HeadRot = FRotator(FMath::Lerp(-6.0, -24.0, SlamT), 0.0, 0.0);
+                    ThighA[0] = 24.0 + 18.0 * SlamT; ShinA[0] = -32.0 - 24.0 * SlamT;
+                    ThighA[1] = -16.0; ShinA[1] = -22.0;
+                    WeaponLoc = FMath::Lerp(FVector(24.0, 10.0, 56.0 + 18.0 * RaiseT), FVector(44.0, 4.0, -4.0), SlamT);
+                    WeaponRot = LerpRotator(FRotator(-62.0 * RaiseT, 160.0, 15.0), FRotator(48.0, 170.0, 10.0), SlamT);
+                    bCustomHands = true;
+                    RightHandT = WeaponLoc + FVector(-4.0, 6.0, 4.0);
+                    LeftHandT = WeaponLoc + FVector(8.0, -6.0, -4.0);
+                }
+                else // KBarBackstab
+                {
+                    // Drop low behind grappling attacker, grab shoulder, and drive KA-BAR knife brutally into their back!
+                    SetVis(Soldier.MeleeKnifeProp, true);
+                    WeaponLoc = FVector(-8.0, -22.0, 16.0);
+                    WeaponRot = FRotator(68.0, -28.0, -14.0);
+                    const double WindT = FMath::SmoothStep(0.15, 0.56, Phase);
+                    const double StabT = FMath::SmoothStep(0.58, 0.76, Phase);
+                    const double Twist = (Phase > 0.76) ? FMath::Sin((Phase - 0.76) * 40.0) * 6.0 : 0.0;
+                    HipHeight = FMath::Lerp(72.0, 56.0, StabT);
+                    TorsoRot = FRotator(FMath::Lerp(-16.0, -42.0, StabT), FMath::Lerp(-28.0 * WindT, 24.0, StabT), 6.0);
+                    HeadRot = FRotator(-22.0, -10.0, 0.0);
+                    ThighA[0] = 44.0; ShinA[0] = -64.0;
+                    ThighA[1] = -10.0; ShinA[1] = -36.0;
+                    bCustomHands = true;
+                    LeftHandT = FVector(38.0, -12.0, 18.0); // pinning attacker's shoulder
+                    RightHandT = FMath::Lerp(FVector(14.0, 26.0, 58.0 * WindT + 22.0 * (1.0 - WindT)), FVector(44.0, 4.0 + Twist * 0.5, 8.0), StabT);
+                    RightElbow = FVector(-6.0, 32.0, 18.0 * (1.0 - StabT));
+                }
+            }
+            else if (Soldier.MeleeStyle == ERiverfrontMeleeStyle::GroundGrapple)
+            {
+                // Brutal wrestling on the ground (one pinned on back, one mounted on top)
+                WeaponLoc = FVector(-14.0, 38.0, -8.0);
+                WeaponRot = FRotator(0.0, 42.0, 90.0);
+                const double Wrestle = FMath::Sin(Elapsed * 9.5 + Soldier.Phase);
+                const double Pound = FMath::Max(0.0, FMath::Sin(Elapsed * 11.5));
+                if (Soldier.bMeleeOnBottom)
+                {
+                    HipHeight = 14.5 + FMath::Abs(Wrestle) * 2.5;
+                    HipsRot = FRotator(82.0, 0.0, Wrestle * 14.0);
+                    TorsoRot = FRotator(-14.0 + Wrestle * 6.0, Wrestle * 10.0, Wrestle * 8.0);
+                    HeadRot = FRotator(-18.0 + Flinch * 14.0, Wrestle * 24.0, Wrestle * 12.0);
+                    ThighA[0] = 46.0 + Wrestle * 18.0; ShinA[0] = -68.0 - Wrestle * 12.0;
+                    ThighA[1] = 38.0 - Wrestle * 18.0; ShinA[1] = -62.0 + Wrestle * 12.0;
+                    bCustomHands = true;
+                    LeftHandT = FVector(32.0, -14.0 + Wrestle * 6.0, 38.0);
+                    RightHandT = FVector(34.0, 14.0 - Wrestle * 6.0, 40.0);
+                    LeftElbow = FVector(6.0, -26.0, 8.0);
+                    RightElbow = FVector(6.0, 26.0, 8.0);
+                }
+                else
+                {
+                    // Mounted attacker pounding / choking the pinned victim on the ground
+                    SetVis(Soldier.MeleeKnifeProp, (Index % 2 == 1));
+                    HipHeight = 36.0 + Pound * 5.0;
+                    HipsRot = FRotator(-12.0, 0.0, Wrestle * 8.0);
+                    TorsoRot = FRotator(-46.0 + Pound * 14.0, -12.0 + Pound * 26.0, Wrestle * 6.0);
+                    HeadRot = FRotator(-24.0, 6.0, 0.0);
+                    ThighA[0] = 68.0; ShinA[0] = -108.0;
+                    ThighA[1] = 64.0; ShinA[1] = -104.0;
+                    bCustomHands = true;
+                    LeftHandT = FVector(36.0, -8.0, 4.0); // pinning victim's throat/collar
+                    RightHandT = FMath::Lerp(FVector(18.0, 24.0, 44.0), FVector(40.0, 4.0, -2.0), Pound);
+                    RightElbow = FVector(-8.0, 30.0, 14.0 * (1.0 - Pound));
+                }
+            }
+            else if (Soldier.MeleeStyle == ERiverfrontMeleeStyle::RifleButtSmash)
+            {
+                // Vicious two-handed rifle buttstock horizontal & downward smashes
+                HipHeight = 82.0 - StrikeImpact * 8.0;
+                TorsoRot = FRotator(-16.0 - StrikeImpact * 14.0 + Flinch * 16.0, -28.0 + StrikeImpact * 58.0, StrikeWave * 8.0);
+                HeadRot = FRotator(10.0 - Flinch * 18.0, 18.0 - StrikeImpact * 34.0, 0.0);
+                ThighA[0] = 28.0 + StrikeImpact * 14.0; ShinA[0] = -36.0 - StrikeImpact * 12.0;
+                ThighA[1] = -22.0; ShinA[1] = -20.0;
+                WeaponLoc = FMath::Lerp(FVector(18.0, 24.0, 42.0), FVector(40.0, -12.0, 34.0), StrikeImpact);
+                WeaponRot = LerpRotator(FRotator(-22.0, 132.0, 18.0), FRotator(24.0, 215.0, -14.0), StrikeImpact);
+            }
+            else if (Soldier.MeleeStyle == ERiverfrontMeleeStyle::BayonetThrust)
+            {
+                // Fixed bayonet lunges and parries
+                SetVis(Soldier.MeleeBayonetProp, true);
+                HipHeight = 79.0 - StrikeImpact * 9.0;
+                TorsoRot = FRotator(-20.0 - StrikeImpact * 12.0 + Flinch * 18.0, -18.0 + StrikeImpact * 28.0, 0.0);
+                HeadRot = FRotator(16.0 - Flinch * 16.0, 8.0, 0.0);
+                ThighA[0] = 34.0 + StrikeImpact * 18.0; ShinA[0] = -42.0 - StrikeImpact * 14.0;
+                ThighA[1] = -28.0; ShinA[1] = -18.0;
+                WeaponLoc = FVector(20.0 + StrikeImpact * 26.0, 10.0 - StrikeImpact * 4.0, 32.0 + StrikeImpact * 6.0);
+                WeaponRot = FRotator(-6.0 + StrikeImpact * 8.0, -8.0 + StrikeImpact * 10.0, 0.0);
+            }
+            else if (Soldier.MeleeStyle == ERiverfrontMeleeStyle::KnifeSlash)
+            {
+                // Ferocious KA-BAR / dagger slashing & stabbing while left hand grabs/parries
+                SetVis(Soldier.MeleeKnifeProp, true);
+                WeaponLoc = FVector(-8.0, -22.0, 16.0);
+                WeaponRot = FRotator(68.0, -28.0, -14.0);
+                HipHeight = 80.0 - StrikeImpact * 7.0;
+                TorsoRot = FRotator(-18.0 - StrikeImpact * 12.0 + Flinch * 18.0, -26.0 + StrikeImpact * 54.0, StrikeWave * 10.0);
+                HeadRot = FRotator(12.0 - Flinch * 16.0, 14.0 - StrikeImpact * 26.0, 0.0);
+                ThighA[0] = 30.0 + StrikeImpact * 12.0; ShinA[0] = -38.0;
+                ThighA[1] = -22.0; ShinA[1] = -22.0;
+                bCustomHands = true;
+                LeftHandT = FVector(34.0, -14.0 + StrikeWave * 6.0, 38.0);
+                RightHandT = FMath::Lerp(FVector(16.0, 28.0, 48.0), FVector(46.0, -8.0, 30.0), StrikeImpact);
+                RightElbow = FVector(-6.0, 32.0, 8.0);
+            }
+            else // BrassKnuckleBrawl
+            {
+                // Savage close-range brass-knuckle hooks, jabs, and uppercuts
+                SetVis(Soldier.MeleeKnucklesProp, true);
+                WeaponLoc = FVector(-8.0, -22.0, 16.0);
+                WeaponRot = FRotator(68.0, -28.0, -14.0);
+                const double RightHook = FMath::Max(0.0, FMath::Sin(Elapsed * 11.5 + Soldier.Phase));
+                const double LeftJab = FMath::Max(0.0, FMath::Sin(Elapsed * 11.5 + Soldier.Phase + PI));
+                HipHeight = 81.0 - (RightHook + LeftJab) * 5.0;
+                TorsoRot = FRotator(-16.0 + Flinch * 20.0, -24.0 * LeftJab + 34.0 * RightHook, (RightHook - LeftJab) * 10.0);
+                HeadRot = FRotator(12.0 - Flinch * 20.0, -10.0 * RightHook + 10.0 * LeftJab, 0.0);
+                ThighA[0] = 28.0 + RightHook * 10.0; ShinA[0] = -36.0;
+                ThighA[1] = -20.0 + LeftJab * 10.0; ShinA[1] = -26.0;
+                bCustomHands = true;
+                LeftHandT = FMath::Lerp(FVector(22.0, -16.0, 44.0), FVector(46.0, -4.0, 46.0), LeftJab);
+                RightHandT = FMath::Lerp(FVector(18.0, 22.0, 40.0), FVector(48.0, -6.0, 48.0), RightHook);
+                LeftElbow = FVector(0.0, -30.0, -4.0);
+                RightElbow = FVector(-4.0, 32.0, 2.0);
+            }
+
+            Soldier.Hips->SetRelativeLocation(FVector(0.0, 0.0, HipHeight));
+            Soldier.Hips->SetRelativeRotation(HipsRot);
+            Soldier.Torso->SetRelativeRotation(TorsoRot);
+            Soldier.Head->SetRelativeRotation(HeadRot);
+            Soldier.Pack->SetRelativeLocation(StowedPack);
+            Soldier.Pack->SetRelativeRotation(FQuat::Identity);
+            Soldier.Weapon->SetRelativeLocation(WeaponLoc);
+            Soldier.Weapon->SetRelativeRotation(WeaponRot);
+            if (Soldier.ReloadRocket)
+            {
+                Soldier.ReloadRocket->SetVisibility(false, true);
+            }
+
+            for (int32 Limb = 0; Limb < 2; ++Limb)
+            {
+                const double Lat = Limb == 0 ? -1.0 : 1.0;
+                Soldier.Thighs[Limb]->SetRelativeRotation(FRotator(ThighA[Limb], Lat * 6.0, Lat * 4.0));
+                Soldier.Shins[Limb]->SetRelativeRotation(FRotator(ShinA[Limb], 0.0, 0.0));
+            }
+            if (bCustomHands)
+            {
+                PoseHandToTorsoPoint(Soldier, 0, LeftHandT, LeftElbow);
+                PoseHandToTorsoPoint(Soldier, 1, RightHandT, RightElbow);
+            }
+            else
+            {
+                PoseSoldierArm(Soldier, 0, FRotator(16.0, 0.0, -18.0), 1.0, 0.0);
+                PoseSoldierArm(Soldier, 1, FRotator(16.0, 0.0, 18.0), 1.0, 0.0);
+            }
+
+            Soldier.SeatedBlend = 0.0;
+            Soldier.PackDropBlend = 0.0;
+            Soldier.ActiveGaitBlend = 0.0;
+            Soldier.IdlePackBlend = 0.0;
+            SyncSoldierPoseFromComponents(Soldier, PoseMode_Melee);
+            continue;
+        }
+
         // Ensure living soldiers keep upright pelvis orientation
         Soldier.Hips->SetRelativeRotation(FRotator::ZeroRotator);
 
@@ -1375,12 +1673,11 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
         double IdleYaw = Soldier.IdleBlend * FMath::Sin(Drift) * 9.0;
         if (bIdleWalk)
         {
-            // Each wanderer makes independent decisions and starts from a pause.
-            // Choose a destination within the soldier's own part of the formation.
+            // Keep idle infantry cohesive in formation (subtle weight-shift/step, never wandering far out of formation)
             auto Pause = [&]()
             {
                 Soldier.bWanderWalking = false;
-                Soldier.WanderNextDecision = Now + Soldier.WanderRandom.FRandRange(0.70f, 2.65f);
+                Soldier.WanderNextDecision = Now + Soldier.WanderRandom.FRandRange(2.40f, 5.20f);
             };
             if (Soldier.WanderNextDecision == 0.0)
             {
@@ -1389,7 +1686,7 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
             if (!Soldier.bWanderWalking && Now >= Soldier.WanderNextDecision)
             {
                 const double Angle = Soldier.WanderRandom.FRandRange(-UE_PI, UE_PI);
-                const double Radius = Soldier.WanderRandom.FRandRange(0.35f, 0.9f);
+                const double Radius = Soldier.WanderRandom.FRandRange(0.15f, 0.38f);
                 Soldier.WanderDestination = Goal + FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * Radius;
                 const FVector2D ToDestination = Soldier.WanderDestination - Soldier.Placement;
                 const FVector2D Midpoint = Soldier.Placement + ToDestination * 0.5;
@@ -1446,15 +1743,21 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
 
         ERiverfrontShelter Shelter = ERiverfrontShelter::Open;
         bool bOnWallEdge = false;
+        bool bRearGuard = false;
         double WallEdgeSign = 0.0;
         FVector2D WallSafeNormal = FVector2D::ZeroVector;
+        bool bCoverOverflowProne = false;
         if (!bSoldierMoving && !bMedicRunning)
         {
             const int32 TeamIdx = (Spec.Team == ERiverfrontTeam::Alpha) ? 0 : 1;
             const FTeamWallStack& Wall = TeamWalls[TeamIdx];
             // Use stable roster-indexed slots along the wall so settled/seated soldiers NEVER reflow or slide sideways
             // when a teammate goes down or returns from Buddy Aid — arriving buddies step directly into their own open spot!
-            const bool bWholeSquadOnWall = !bBoundingOverwatch && Soldiers.Num() <= 6;
+            // Fit the whole squad on the wall only if the wall is long enough; otherwise Alpha takes the wall and Bravo overflows to nearby cover or prone!
+            const int32 MaxWallFit = Wall.bIsBuildingWall
+                ? FMath::Max(4, FMath::FloorToInt((Wall.WallLen - 0.30) / 0.72) + 2)
+                : FMath::Max(2, FMath::FloorToInt((Wall.WallLen - 0.30) / 0.72));
+            const bool bWholeSquadOnWall = !bBoundingOverwatch && Soldiers.Num() <= FMath::Min(Wall.bIsBuildingWall ? 11 : 9, MaxWallFit);
             int32 FixedSlotIdx = 0;
             int32 FixedWallSlots = 0;
             int32 AliveSlotIdx = 0;
@@ -1477,11 +1780,42 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
             {
                 FixedWallSlots = FMath::Max(1, FixedWallSlots);
                 AliveWallSlots = FMath::Max(1, AliveWallSlots);
-                const double Span = FMath::Max(1.0, Wall.WallLen - 0.65);
-                const double Frac = (FixedWallSlots == 1) ? 0.0 : (double(FixedSlotIdx) / double(FixedWallSlots - 1) - 0.5);
-                // Keep wall-slot depth constant across watch and break states so toggling bWallLullActive never shifts Goal past bWalkingToSlot!
-                const double StaggerDepth = (FixedSlotIdx % 2 == 0) ? -0.26 : -0.22;
-                const FVector2D WorldSlot = Wall.SafeCenter + Wall.AlongWall * (Frac * Span) + Wall.SafeNormal * StaggerDepth;
+                FVector2D WorldSlot = FVector2D::ZeroVector;
+                if (Wall.bIsBuildingWall)
+                {
+                    const int32 RearCount = (FixedWallSlots >= 5) ? 2 : ((FixedWallSlots >= 3) ? 1 : 0);
+                    const int32 MainCount = FixedWallSlots - RearCount;
+                    if (FixedSlotIdx >= MainCount)
+                    {
+                        // Rear guard duty: 1-2 soldiers watch the rear flank behind the building stack
+                        bRearGuard = true;
+                        const double RearSide = (RearCount == 1) ? 0.0 : ((FixedSlotIdx == MainCount) ? -1.0 : 1.0);
+                        WorldSlot = Wall.SafeCenter + Wall.SafeNormal * 1.35 + Wall.AlongWall * (RearSide * 1.35);
+                    }
+                    else
+                    {
+                        const double Span = FMath::Max(1.2, FMath::Min(Wall.WallLen - 0.35, MainCount * 0.95));
+                        const double Frac = (MainCount <= 1) ? 0.0 : (double(FixedSlotIdx) / double(MainCount - 1) - 0.5);
+                        const bool bCorner = (MainCount >= 2) && (FixedSlotIdx == 0 || FixedSlotIdx == MainCount - 1);
+                        const double CornerHalf = FMath::Max(0.6, Wall.WallLen * 0.5 - 0.25);
+                        const double AlongPos = bCorner ? ((FixedSlotIdx == 0 ? -1.0 : 1.0) * CornerHalf) : (Frac * Span);
+                        const double DepthOff = bCorner ? 0.06 : -0.14;
+                        WorldSlot = Wall.SafeCenter + Wall.AlongWall * AlongPos + Wall.SafeNormal * (DepthOff - 0.32);
+                        if (bCorner)
+                        {
+                            bOnWallEdge = true;
+                            WallEdgeSign = (FixedSlotIdx == 0) ? -1.0 : 1.0;
+                        }
+                    }
+                }
+                else
+                {
+                    const double Span = FMath::Max(1.0, Wall.WallLen - 0.65);
+                    const double Frac = (FixedWallSlots == 1) ? 0.0 : (double(FixedSlotIdx) / double(FixedWallSlots - 1) - 0.5);
+                    // Keep wall-slot depth constant across watch and break states so toggling bWallLullActive never shifts Goal past bWalkingToSlot!
+                    const double StaggerDepth = (FixedSlotIdx % 2 == 0) ? -0.26 : -0.22;
+                    WorldSlot = Wall.SafeCenter + Wall.AlongWall * (Frac * Span) + Wall.SafeNormal * StaggerDepth;
+                }
                 if (Environment->CanMoveTo(WorldSlot, 0.14f))
                 {
                     Shelter = ERiverfrontShelter::Cover;
@@ -1499,7 +1833,7 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
                             Soldier.Placement = Goal;
                         }
                     }
-                    if (AliveSlotIdx == 0 || AliveSlotIdx == AliveWallSlots - 1)
+                    if (!Wall.bIsBuildingWall && (AliveSlotIdx == 0 || AliveSlotIdx == AliveWallSlots - 1))
                     {
                         bOnWallEdge = true;
                         WallEdgeSign = (AliveSlotIdx == 0) ? -1.0 : 1.0;
@@ -1508,30 +1842,96 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
             }
             if (Wall.bHasWall && !bTakeWallSlot)
             {
-                // Keep non-wall support fireteam (e.g. Bravo) cleanly behind the wall apron so they NEVER stand inside Alpha's wall-line or on the enemy side!
-                const FVector2D GoalWorld = InWorld(Goal);
-                const FVector2D RelToWall = GoalWorld - Wall.SafeCenter;
-                const double AlongDist = FVector2D::DotProduct(RelToWall, Wall.AlongWall);
-                const double NormalDist = FVector2D::DotProduct(RelToWall, Wall.SafeNormal);
-                if (FMath::Abs(AlongDist) < Wall.WallLen * 0.5 + 1.35 && NormalDist < 2.25)
+                // Overflow fireteam (e.g. Bravo when Alpha fills the cover wall):
+                // 1) Try to claim the nearest alternate cover wall within 11.5 m (excluding the primary wall).
+                // 2) Otherwise check for nearby infantry shelter (cover/concealment) outside the primary wall.
+                // 3) If no nearby cover exists, spread behind the cover apron and go prone!
+                bool bFoundOverflowCover = false;
+                FBox2D AltBarrier;
+                FVector2D AltSafeCenter, AltSafeNormal, AltAlongWall;
+                double AltWallLen = 0.0;
+                if (Environment->FindAlternateCoverWallNear(GroundPosition, ThreatDir, Wall.SafeCenter, 11.5,
+                    AltBarrier, AltSafeCenter, AltSafeNormal, AltAlongWall, AltWallLen))
                 {
-                    const FVector2D PushedWorld = GoalWorld + Wall.SafeNormal * (2.25 - NormalDist);
-                    if (Environment->CanMoveTo(PushedWorld, 0.22f))
+                    int32 OverflowIdx = 0;
+                    int32 OverflowCount = 0;
+                    for (int32 S = 0; S < Soldiers.Num(); ++S)
                     {
-                        const FVector2D Shift = PushedWorld - GroundPosition;
+                        if (GetSoldierSpec(S).Team == Spec.Team)
+                        {
+                            if (S < Index) ++OverflowIdx;
+                            ++OverflowCount;
+                        }
+                    }
+                    OverflowCount = FMath::Max(1, OverflowCount);
+                    const double AltSpan = FMath::Max(1.0, AltWallLen - 0.65);
+                    const double AltFrac = (OverflowCount == 1) ? 0.0 : (double(OverflowIdx) / double(OverflowCount - 1) - 0.5);
+                    const double AltDepth = (OverflowIdx % 2 == 0) ? -0.26 : -0.22;
+                    const FVector2D AltSlot = AltSafeCenter + AltAlongWall * (AltFrac * AltSpan) + AltSafeNormal * AltDepth;
+                    if (Environment->CanMoveTo(AltSlot, 0.14f))
+                    {
+                        Shelter = ERiverfrontShelter::Cover;
+                        WallSafeNormal = AltSafeNormal;
+                        const FVector2D Shift = AltSlot - GroundPosition;
+                        const FVector Local = Rotation.UnrotateVector(FVector(Shift.X, Shift.Y, 0));
+                        Goal = {Local.X, Local.Y};
+                        bFoundOverflowCover = true;
+                        if (!Soldier.bPoseInitialized)
+                        {
+                            const FVector2D CurW = InWorld(Soldier.Placement);
+                            if (FVector2D::DotProduct(CurW - AltSafeCenter, AltSafeNormal) < -0.10 || !Environment->CanMoveTo(CurW, 0.14f))
+                            {
+                                Soldier.Placement = Goal;
+                            }
+                        }
+                    }
+                }
+                if (!bFoundOverflowCover)
+                {
+                    // Keep non-wall support fireteam cleanly behind the primary wall apron so they NEVER stand inside Alpha's line or on the enemy side!
+                    FVector2D PushedWorld = InWorld(Goal);
+                    const FVector2D RelToWall = PushedWorld - Wall.SafeCenter;
+                    const double AlongDist = FVector2D::DotProduct(RelToWall, Wall.AlongWall);
+                    const double NormalDist = FVector2D::DotProduct(RelToWall, Wall.SafeNormal);
+                    if (FMath::Abs(AlongDist) < Wall.WallLen * 0.5 + 1.35 && NormalDist < 2.25)
+                    {
+                        const FVector2D Cand = PushedWorld + Wall.SafeNormal * (2.25 - NormalDist);
+                        if (Environment->CanMoveTo(Cand, 0.22f))
+                        {
+                            PushedWorld = Cand;
+                            const FVector2D Shift = PushedWorld - GroundPosition;
+                            const FVector Local = Rotation.UnrotateVector(FVector(Shift.X, Shift.Y, 0));
+                            Goal = {Local.X, Local.Y};
+                        }
+                    }
+                    const FRiverfrontShelterSpot NearSpot = Environment->FindInfantryShelter(PushedWorld, ThreatDir);
+                    if (NearSpot.Kind != ERiverfrontShelter::Open
+                        && FVector2D::Distance(NearSpot.Position, Wall.SafeCenter) > 2.2
+                        && Environment->CanMoveTo(NearSpot.Position, 0.16f))
+                    {
+                        Shelter = NearSpot.Kind;
+                        const FVector2D Shift = NearSpot.Position - GroundPosition;
                         const FVector Local = Rotation.UnrotateVector(FVector(Shift.X, Shift.Y, 0));
                         Goal = {Local.X, Local.Y};
                     }
-                }
-                if (!Soldier.bPoseInitialized)
-                {
-                    const FVector2D CurW = InWorld(Soldier.Placement);
-                    const double CurNormalDist = FVector2D::DotProduct(CurW - Wall.SafeCenter, Wall.SafeNormal);
-                    if (CurNormalDist < 0.60 || !Environment->CanMoveTo(CurW, 0.14f))
+                    else
                     {
-                        Soldier.Placement = Goal;
+                        bCoverOverflowProne = true;
+                    }
+                    if (!Soldier.bPoseInitialized)
+                    {
+                        const FVector2D CurW = InWorld(Soldier.Placement);
+                        const double CurNormalDist = FVector2D::DotProduct(CurW - Wall.SafeCenter, Wall.SafeNormal);
+                        if (CurNormalDist < 0.60 || !Environment->CanMoveTo(CurW, 0.14f))
+                        {
+                            Soldier.Placement = Goal;
+                        }
                     }
                 }
+            }
+            else if (bDiggingFoxhole)
+            {
+                Shelter = ERiverfrontShelter::Cover;
             }
             else if (bAlert && Shelter == ERiverfrontShelter::Open)
             {
@@ -2178,7 +2578,9 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
             const double Elapsed = Soldier.bWallLullActive ? FMath::Max(0.0, Now - Soldier.WallLullStartAt) : 0.0;
             const double TimeLeft = Soldier.bWallLullActive ? FMath::Max(0.0, Soldier.WallLullEndAt - Now) : 0.0;
             const double TotalDur = Soldier.bWallLullActive ? FMath::Max(4.5, Soldier.WallLullEndAt - Soldier.WallLullStartAt) : 1.0;
-            const double WatchYaw = FRotator::NormalizeAxis(Facing + (bOnWallEdge ? WallEdgeSign * 8.0 : 0.0));
+            const double WatchYaw = bRearGuard && !WallSafeNormal.IsNearlyZero()
+                ? FMath::RadiansToDegrees(FMath::Atan2(WallSafeNormal.Y, WallSafeNormal.X))
+                : FRotator::NormalizeAxis(Facing + (bOnWallEdge ? WallEdgeSign * 8.0 : 0.0));
 
             double ActYaw = WatchYaw;
             if (Act == ERiverfrontWallIdle::BackToWallSmoke) ActYaw = FRotator::NormalizeAxis(Facing + 168.0);
@@ -2277,14 +2679,20 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
                 ThighA[1] = RearThighW; ShinA[1] = RearShinW - RearThighW;
                 bUseLeftHandIK = true;
                 bUseRightHandIK = true;
-                const FVector ChestL(18.0, -12.0, 26.0);
-                const FVector ChestR(18.0, +12.0, 26.0);
-                const FVector EyeL(17.0, -6.0, 56.0);
-                const FVector EyeR(17.0, +6.0, 56.0);
+                const FVector HeadPivotLoc = IsOpforInfantry() ? FVector(-6.6, 0.0, 50.7) : FVector(1.8, 0.0, 57.0);
+                const FVector BinoEyeLocal = IsOpforInfantry() ? FVector(11.5, 0.0, 11.5) : FVector(11.5, 0.0, 10.5);
+                if (Soldier.BinocularsProp)
+                {
+                    Soldier.BinocularsProp->SetRelativeLocation(FMath::Lerp(FVector(12.0, 0.0, -8.0), BinoEyeLocal, RiseT));
+                }
+                const FVector ChestL(18.0, -12.0, 30.0);
+                const FVector ChestR(18.0, +12.0, 30.0);
+                const FVector EyeL = HeadPivotLoc + HeadRot.RotateVector(BinoEyeLocal + FVector(6.5, -5.8, -0.5));
+                const FVector EyeR = HeadPivotLoc + HeadRot.RotateVector(BinoEyeLocal + FVector(6.5, +5.8, -0.5));
                 LeftHandTarget = FMath::Lerp(ChestL, EyeL, RiseT);
                 RightHandTarget = FMath::Lerp(ChestR, EyeR, RiseT);
-                LeftElbowHint = FVector(0.10, -0.72, -0.80);
-                RightElbowHint = FVector(0.10, +0.72, -0.80);
+                LeftElbowHint = FVector(0.14, -0.76, -0.72);
+                RightElbowHint = FVector(0.14, +0.76, -0.72);
                 SetVis(Soldier.BinocularsProp, RiseT > 0.15);
             }
             else if (Act == ERiverfrontWallIdle::RadioCall)
@@ -2520,17 +2928,17 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
                 const double OpticT = FMath::SmoothStep(0.0, 1.0, Soldier.WallOpticBlend) * PeekT;
                 const double EdgeDir = bOnWallEdge ? WallEdgeSign : -1.0;
                 const double OpticSweep = FMath::Sin(Now * 0.65 + Phase) * 12.0 * OpticT;
-                const double ShoulderZ = IsOpforInfantry() ? 44.5 : 47.5;
-                const double ShoulderX = IsOpforInfantry() ? 22.0 : 24.5;
+                const double ShoulderZ = IsOpforInfantry() ? 49.0 : 54.0;
+                const double ShoulderX = IsOpforInfantry() ? 21.5 : 23.5;
                 HipsLoc = FVector(4.0 + 3.0 * PeekT, EdgeDir * 22.0 * PeekT, 54.0);
                 TorsoRot = FRotator(-14.0 + 8.0 * PeekT - 2.0 * OpticT + Breath,
                     EdgeDir * 10.0 * PeekT + 11.0 * OpticT + OpticSweep,
                     EdgeDir * 22.0 * PeekT);
-                HeadRot = FRotator(-6.0 + 10.0 * PeekT - 10.0 * OpticT,
+                HeadRot = FRotator(-6.0 + 10.0 * PeekT - 13.0 * OpticT,
                     FMath::Lerp(Soldier.HeadScanYaw * 0.55 * PeekT, -11.0, OpticT),
-                    EdgeDir * 8.0 * PeekT + 14.5 * OpticT);
+                    EdgeDir * 8.0 * PeekT + 20.0 * OpticT);
                 const FVector ReadyLoc(17.0 + 9.0 * PeekT, 12.5, 24.0 + 7.0 * PeekT);
-                const FVector AimLoc(ShoulderX, 10.0, ShoulderZ);
+                const FVector AimLoc(ShoulderX, 6.8, ShoulderZ);
                 WeaponLoc = FMath::Lerp(ReadyLoc, AimLoc, OpticT);
                 WeaponRot = FRotator(FMath::Lerp(-22.0 + 10.0 * PeekT, 0.5, OpticT), FMath::Lerp(-26.0 * (1.0 - PeekT), -11.0, OpticT), EdgeDir * 10.0 * PeekT);
                 ThighA[0] = 86.0; ShinA[0] = -90.0;      // front boot planted flat on grass
@@ -2546,18 +2954,18 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
                 const double PeekT = FMath::SmoothStep(0.0, 1.0, Soldier.WallSecurityBlend);
                 const double OpticT = FMath::SmoothStep(0.0, 1.0, Soldier.WallOpticBlend) * PeekT;
                 const double OpticSweep = FMath::Sin(Now * 0.58 + Phase) * 14.0 * OpticT;
-                const double ShoulderZ = IsOpforInfantry() ? 45.0 : 48.0;
-                const double ShoulderX = IsOpforInfantry() ? 22.0 : 24.5;
+                const double ShoulderZ = IsOpforInfantry() ? 49.5 : 54.5;
+                const double ShoulderX = IsOpforInfantry() ? 21.5 : 23.5;
                 const double WatchHipZ = FMath::Lerp(52.0, 87.5, PeekT);
                 HipsLoc = FVector(FMath::Lerp(-3.0, 3.0, PeekT), 0.0, WatchHipZ);
                 TorsoRot = FRotator(FMath::Lerp(-12.0, -5.0, PeekT) - 1.5 * OpticT + Breath,
                     12.5 * OpticT + OpticSweep, 0.0);
-                HeadRot = FRotator(FMath::Lerp(-6.0, 2.0, PeekT) - 9.0 * OpticT,
+                HeadRot = FRotator(FMath::Lerp(-6.0, 2.0, PeekT) - 13.0 * OpticT,
                     FMath::Lerp(Soldier.HeadScanYaw * (0.35 + 0.65 * PeekT), -12.5, OpticT),
-                    15.0 * OpticT);
+                    20.0 * OpticT);
                 const FVector TuckedLoc(16.0, 11.5, 24.0);
                 const FVector ReadyOverWallLoc(24.0, 12.0, 40.0);
-                const FVector AimLoc(ShoulderX, 9.8, ShoulderZ);
+                const FVector AimLoc(ShoulderX, 6.8, ShoulderZ);
                 WeaponLoc = FMath::Lerp(FMath::Lerp(TuckedLoc, ReadyOverWallLoc, PeekT), AimLoc, OpticT);
                 WeaponRot = FRotator(FMath::Lerp(FMath::Lerp(-26.0, -8.0, PeekT), 0.5, OpticT),
                     FMath::Lerp(-32.0 * (1.0 - PeekT), -12.5, OpticT), 0.0);
@@ -2655,7 +3063,7 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
         }
 
         const double BlendSpeed = (bSoldierMoving || bWalkingToSlot) ? 7.5 : 3.0 + (Index % 4) * 0.35;
-        const bool bSeekShelter = !bSoldierMoving && !bWalkingToSlot && bAlert;
+        const bool bSeekShelter = !bSoldierMoving && !bWalkingToSlot && (bAlert || bCoverOverflowProne);
         const bool bAnimatingMove = bSoldierMoving || bWalkingToSlot;
         // If alerted while calmly crouched/seated behind cover, inherit shelter directly into CoverBlend
         // so soldiers NEVER pop straight up to 92 cm standing before ducking behind the wall!
@@ -2740,27 +3148,25 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
                 const double SignedFromCenter = FVector2D::DotProduct(Soldier.WorldPos - Barrier.Center, Barrier.ThroughNormal);
                 const double DistToNearFace = (-SignedFromCenter) - Barrier.HalfThick;
 
-                // Check if this agile soldier is a great candidate to vault right over the middle of the low wall!
-                const bool bAgileVaulter = !bLimping && !IsMortar()
-                    && Spec.Weapon != ERiverfrontSquadWeapon::M249SAW
-                    && Spec.Weapon != ERiverfrontSquadWeapon::PKM
-                    && Spec.Weapon != ERiverfrontSquadWeapon::RPG;
+                // Check if this soldier can vault/hop right over low cover (any non-mortar, non-downed fighter including Taliban!)
+                const bool bCanVault = !bLimping && !IsMortar();
                 bool bApproachingVault = false;
-                if (bSoldierMoving && Barrier.bVaultable && bAgileVaulter
+                const bool bPathingPinned = (Soldier.StuckNearBarrierSec >= 0.35) && (DistToNearFace <= 1.95);
+                if ((bSoldierMoving || bActuallyWalkingToSlot || bPathingPinned) && Barrier.bVaultable && bCanVault
                     && Now >= Soldier.VaultCooldownUntil
-                    && FMath::Abs(AlongOff) <= Barrier.WallLen * 0.36)
+                    && FMath::Abs(AlongOff) <= Barrier.WallLen * 0.46)
                 {
-                    if (VaultingNowCount < 2 && DistToNearFace >= -0.25 && DistToNearFace <= 1.28)
+                    if (VaultingNowCount < 4 && DistToNearFace >= -0.25 && DistToNearFace <= 1.45)
                     {
                         const FVector2D LandingSpot = Barrier.Center + Barrier.AlongWall * AlongOff
-                            + Barrier.ThroughNormal * (Barrier.HalfThick + 0.96);
+                            + Barrier.ThroughNormal * (Barrier.HalfThick + 0.92);
                         bool bLandingClear = Environment->CanMoveTo(LandingSpot, 0.16f);
                         if (bLandingClear)
                         {
                             for (int32 Other = 0; Other < Soldiers.Num(); ++Other)
                             {
                                 if (Other != Index && Soldiers[Other].bVaulting
-                                    && FVector2D::DistSquared(Soldiers[Other].VaultEndPos, LandingSpot) < FMath::Square(1.15))
+                                    && FVector2D::DistSquared(Soldiers[Other].VaultEndPos, LandingSpot) < FMath::Square(1.05))
                                 {
                                     bLandingClear = false;
                                     break;
@@ -2774,16 +3180,17 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
                             Soldier.VaultStartPos = Soldier.WorldPos;
                             Soldier.VaultEndPos = LandingSpot;
                             Soldier.VaultWallHeightM = Barrier.HeightM;
-                            Soldier.VaultDuration = FMath::Clamp(0.68 + FVector2D::Distance(Soldier.WorldPos, LandingSpot) * 0.095, 0.76, 0.96);
+                            Soldier.VaultDuration = FMath::Clamp(0.66 + FVector2D::Distance(Soldier.WorldPos, LandingSpot) * 0.095, 0.74, 0.94);
                             Soldier.VaultYaw = FMath::RadiansToDegrees(FMath::Atan2(Barrier.ThroughNormal.Y, Barrier.ThroughNormal.X));
                             Soldier.VaultSideSign = -1.0;
+                            Soldier.StuckNearBarrierSec = 0.0;
                             ++VaultingNowCount;
                             bHandledActiveBarrier = true;
                         }
                     }
-                    else if ((VaultingNowCount + VaultApproachCount) < 2
-                        && DistToNearFace > 1.28 && DistToNearFace <= 5.5
-                        && FMath::Abs(AlongOff) <= Barrier.WallLen * 0.35)
+                    else if ((VaultingNowCount + VaultApproachCount) < 4
+                        && DistToNearFace > 1.45 && DistToNearFace <= 5.5
+                        && FMath::Abs(AlongOff) <= Barrier.WallLen * 0.44)
                     {
                         // Sprint straight toward the low wall takeoff spot instead of feinting diagonally toward a corner!
                         const FVector2D TakeoffSpot = Barrier.Center + Barrier.AlongWall * AlongOff
@@ -2799,17 +3206,16 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
                     }
                 }
 
-                // Non-vaulting soldiers split smoothly around THEIR nearer wall end (left OR right!) as they close within 5.5 m
+                // Non-vaulting soldiers split smoothly around THEIR nearer wall end (left OR right!) without swinging wide into brush
                 if (!Soldier.bVaulting && !bApproachingVault && SignedFromCenter < Barrier.HalfThick + 0.35 && DistToNearFace <= 5.5)
                 {
                     const double SideSign = (FMath::Abs(AlongOff) > 0.20)
                         ? ((AlongOff >= 0.0) ? 1.0 : -1.0)
                         : ((Index % 2 == 0) ? 1.0 : -1.0);
-                    const double CornerSpan = Barrier.WallLen * 0.5 + 1.10 + (Index % 3) * 0.22;
-                    // Push corner waypoint well onto the far side of the wall so flankers sweep cleanly past the edge & straight ahead!
+                    const double CornerSpan = Barrier.WallLen * 0.5 + 0.78 + (Index % 3) * 0.16;
                     const FVector2D CornerClear = Barrier.Center
                         + Barrier.AlongWall * (SideSign * CornerSpan)
-                        + Barrier.ThroughNormal * (Barrier.HalfThick + 1.35);
+                        + Barrier.ThroughNormal * (Barrier.HalfThick + 0.95);
                     if (Environment->CanMoveTo(CornerClear, 0.16f))
                     {
                         EffectiveGoalWorld = CornerClear;
@@ -2944,6 +3350,14 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
             Soldier.Placement = WorldToLocal2D(Soldier.WorldPos);
 
             const double SpeedNow = Soldier.WorldVel.Size();
+            if (SpeedNow < 0.45 && EffDistM > 0.85)
+            {
+                Soldier.StuckNearBarrierSec += DtSafe;
+            }
+            else
+            {
+                Soldier.StuckNearBarrierSec = FMath::Max(0.0, Soldier.StuckNearBarrierSec - DtSafe * 2.0);
+            }
             Soldier.StrideDistance += SpeedNow * DtSafe;
             double TargetWorldYaw = Soldier.WorldYaw;
             if (SpeedNow > 0.28)
@@ -3101,9 +3515,13 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
         const bool bOpforBlindCover = bIsOpfor && !bRPG && !bOnWallEdge && bSeekShelter && Shelter == ERiverfrontShelter::Cover
             && Soldier.CombatFireStance == ERiverfrontFireStance::OverheadBlindFire;
 
-        // RPG-7 is fired kneeling or upright (never prone); hip-firing Taliban fighters stay upright/crouched in the open!
+        // RPG-7 is fired kneeling or upright (never prone); hip-firing Taliban fighters stay upright/crouched in the open;
+        // Suppressed squads (except Taliban in ChargePosition) drop prone in the open after the brief initial reaction delay!
+        const bool bSuppressedDropProne = IsSuppressed(Now) && !IsChargingPosition()
+            && (Now - GetSuppressionStartedAt()) >= 0.40 && Shelter == ERiverfrontShelter::Open;
         Soldier.ProneBlend = FMath::FInterpConstantTo(Soldier.ProneBlend,
-            (!bRPG && !bOpforHipOpen && bSeekShelter && Shelter == ERiverfrontShelter::Open) ? 1.0 : 0.0, DeltaSeconds, BlendSpeed);
+            (!bRPG && (bSuppressedDropProne || (!bOpforHipOpen && bSeekShelter && Shelter == ERiverfrontShelter::Open))) ? 1.0 : 0.0,
+            DeltaSeconds, BlendSpeed);
         Soldier.CoverBlend = FMath::FInterpConstantTo(Soldier.CoverBlend,
             bSeekShelter && Shelter == ERiverfrontShelter::Cover ? 1.0 : 0.0, DeltaSeconds, BlendSpeed);
         Soldier.ConcealmentBlend = FMath::FInterpConstantTo(Soldier.ConcealmentBlend,
@@ -3123,17 +3541,17 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
                 Soldier.bCoverPeeking = !Soldier.bCoverPeeking;
                 if (Soldier.bCoverPeeking)
                 {
-                    // Hold steady on target for 2.4-4.8 s (spotters hold 4.2-7.0 s!)
+                    // Hold steady on target for 2.8-5.0 s (spotters hold 4.5-7.0 s)
                     Soldier.CoverPeekNextSwitch = Now + (Soldier.CoverStance == 3
-                        ? Soldier.WanderRandom.FRandRange(4.2f, 7.0f)
-                        : Soldier.WanderRandom.FRandRange(2.4f, 4.8f));
+                        ? Soldier.WanderRandom.FRandRange(4.5f, 7.0f)
+                        : Soldier.WanderRandom.FRandRange(2.8f, 5.0f));
                 }
                 else
                 {
-                    // Stay tucked safely behind cover for 2.8-6.4 s (spotters dip briefly 1.8-3.2 s)
+                    // Brief tactical duck behind cover for 1.5-3.2 s so firefights stay brisk
                     Soldier.CoverPeekNextSwitch = Now + (Soldier.CoverStance == 3
-                        ? Soldier.WanderRandom.FRandRange(1.8f, 3.2f)
-                        : Soldier.WanderRandom.FRandRange(2.8f, 6.4f));
+                        ? Soldier.WanderRandom.FRandRange(1.2f, 2.2f)
+                        : Soldier.WanderRandom.FRandRange(1.5f, 3.2f));
                 }
             }
         }
@@ -3263,10 +3681,10 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
         const double CombatHeadYaw = (Soldier.CoverStance == 3 && HighCoverKneel > 0.4 && AimT < 0.3)
             ? (Soldier.HeadScanYaw * 0.55)
             : FMath::Lerp(IdleHeadYaw, -StanceTorsoYaw, FMath::Clamp(AimT + HipT, 0.0, 1.0));
-        // Cheek-weld head dip (-7 deg pitch, +15 deg roll onto stock) when shouldered; deep tuck (-32 deg) during overhead blind-fire!
-        const double BaseHeadPitch = -24.0 * DeepDuckFactor + 4.0 * HighCoverKneel - 7.5 * AimT + 2.0 * HipT;
+        // Cheek-weld head dip (-12.5 deg pitch, +20 deg roll onto stock) when shouldered; deep tuck (-32 deg) during overhead blind-fire!
+        const double BaseHeadPitch = -24.0 * DeepDuckFactor + 4.0 * HighCoverKneel - 12.5 * AimT + 2.0 * HipT;
         const double CoverHeadPitch = FMath::Lerp(BaseHeadPitch, -32.0, BlindT);
-        const double CheekWeldRoll = 15.0 * AimT + 11.0 * ProneAimT;
+        const double CheekWeldRoll = 20.0 * AimT + 14.0 * ProneAimT;
         Soldier.Head->SetRelativeRotation(FRotator(-14.0 * Recline + 59.0 * Prone + CoverHeadPitch,
             CombatHeadYaw, 9.0 * Recline + CheekWeldRoll));
 
@@ -3311,9 +3729,9 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
         const FQuat LowReadyRot = FRotator(-24.0 * Idle - 12.0 * ActiveGait - 14.0 * (1.0 - Idle) + 6.0 * Kick - 26.0 * DeepDuckFactor - LowReadyDip + 14.0 * Raise,
             -32.0 * Duck, 0.0).Quaternion();
 
-        const double ShoulderX = bIsOpfor ? 22.0 : 24.5;
-        const double ShoulderZ = bIsOpfor ? 45.0 : 48.0;
-        const FVector AimLoc(ShoulderX - 4.2 * Kick, 9.8, ShoulderZ + 0.8 * Kick);
+        const double ShoulderX = bIsOpfor ? 21.5 : 23.5;
+        const double ShoulderZ = bIsOpfor ? 49.5 : 54.5;
+        const FVector AimLoc(ShoulderX - 4.2 * Kick, 6.8, ShoulderZ + 0.8 * Kick);
         const FQuat AimRot = FRotator(0.5 + 4.8 * Kick + 12.0 * Raise, -13.0, 0.0).Quaternion();
 
         const double HipKickSway = 6.5 * FMath::Sin(Now * 17.0 + Phase) * Kick;
@@ -3334,7 +3752,7 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
 
         const FVector RestingProp = TorsoOrientation.UnrotateVector(FVector(-14, 5, 26));
         const FVector LowProp = TorsoOrientation.UnrotateVector(FVector(FMath::Lerp(68.0, 58.0, ProneAimT) - 2.5 * Kick,
-            FMath::Lerp(13.0, 10.5, ProneAimT), FMath::Lerp(12.0, 15.5, ProneAimT) + 4.0 * Raise));
+            FMath::Lerp(13.0, 7.2, ProneAimT), FMath::Lerp(12.0, 17.5, ProneAimT) + 4.0 * Raise));
         Soldier.Weapon->SetRelativeLocation(FMath::Lerp(FMath::Lerp(Carry, RestingProp, Recline), LowProp, Prone));
         const FQuat RestingRotation = TorsoOrientation.Inverse() * FRotator(-4, -46, 15).Quaternion();
         const FQuat LowRotation = TorsoOrientation.Inverse() * FRotator(2.5 * Kick + 8.0 * Raise, 0, 0).Quaternion();
@@ -3648,11 +4066,11 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
                     }
                     for (int32 A = 0; A < Soldiers.Num(); ++A)
                     {
-                        if (Soldiers[A].IsDown()) continue;
+                        if (Soldiers[A].IsDown() || Soldiers[A].bInMelee) continue;
                         const FVector2D PosA = LocalToWorldXY(Soldiers[A].Placement);
                         for (const FRiverfrontSoldierVisual& OS : OtherUnit->Soldiers)
                         {
-                            if (OS.IsDown() || !OS.Root) continue;
+                            if (OS.IsDown() || OS.bInMelee || !OS.Root) continue;
                             const FVector OW = OS.Root->GetComponentLocation();
                             const FVector2D PosB(OW.X / Cm, OW.Y / Cm);
                             const FVector2D Delta = PosA - PosB;
@@ -3682,4 +4100,67 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
             }
         }
     }
+}
+
+bool ARiverfrontUnit::CanSoldierFireAt(int32 SoldierIndex, const ARiverfrontUnit& Target) const
+{
+    return CanSoldierFireAtPoint(SoldierIndex, Target.GetGroundPosition(), Target.IsAircraft());
+}
+
+bool ARiverfrontUnit::CanSoldierFireAtPoint(int32 SoldierIndex, FVector2D TargetGround, bool bTargetAircraft) const
+{
+    if (!IsInfantry() || !Soldiers.IsValidIndex(SoldierIndex) || Soldiers[SoldierIndex].IsDown() || Soldiers[SoldierIndex].bInMelee || !Environment)
+    {
+        return false;
+    }
+    if (bTargetAircraft)
+    {
+        return true;
+    }
+    const FRiverfrontSoldierVisual& S = Soldiers[SoldierIndex];
+    const FQuat Rot = GetActorQuat();
+    const FVector Horiz = Rot.RotateVector(FVector(S.Placement.X, S.Placement.Y, 0.0));
+    const FVector2D SoldierPos = S.bWorldLocomotionInit ? S.WorldPos : (GroundPosition + FVector2D(Horiz.X, Horiz.Y));
+    if (!Environment->HasClearShot(SoldierPos, TargetGround))
+    {
+        return false;
+    }
+    FRiverfrontBarrierCrossInfo Barrier;
+    if (Environment->FindBarrierBetween(SoldierPos, TargetGround, Barrier))
+    {
+        const double SignedFromCenter = FVector2D::DotProduct(SoldierPos - Barrier.Center, Barrier.ThroughNormal);
+        const double DistToNearFace = (-SignedFromCenter) - Barrier.HalfThick;
+        // Must be near low cover (<= 1.25 m) and behind peekable cover (<= 1.55 m) to fire over it
+        if (DistToNearFace > 1.25 || Barrier.HeightM > 1.55)
+        {
+            return false;
+        }
+        if (S.ProneBlend > 0.35)
+        {
+            return false;
+        }
+        const double NowTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+        if (IsPinned(NowTime) && S.CoverBlend > 0.35 && S.CoverPeekBlend < 0.25 && S.CombatFireStance != ERiverfrontFireStance::OverheadBlindFire)
+        {
+            return false;
+        }
+    }
+
+    // Physical 3D muzzle-to-target ray check: prevent a soldier (e.g. prone behind cover) from shooting into friendly-side cover
+    // right in front of them, without blocking fire aimed at an enemy who is behind distant low cover.
+    const double SoldierGroundZ = Environment->SurfaceZ(SoldierPos) * 100.0;
+    const double MuzzleHeightCm = (S.ProneBlend > 0.45) ? 40.0 : 136.0;
+    const FVector ApproxMuzzleCm(SoldierPos.X * 100.0, SoldierPos.Y * 100.0, SoldierGroundZ + MuzzleHeightCm);
+    const FVector ApproxTargetCm(TargetGround.X * 100.0, TargetGround.Y * 100.0, Environment->SurfaceZ(TargetGround) * 100.0 + 135.0);
+    const FRiverfrontBulletHit RayCheck = Environment->TraceBulletImpact(ApproxMuzzleCm, ApproxTargetCm);
+    if (RayCheck.bHitVerticalCover)
+    {
+        const double HitDistSq = FVector::DistSquaredXY(ApproxMuzzleCm, RayCheck.WorldPos);
+        const double TargetDistSq = FVector::DistSquaredXY(ApproxMuzzleCm, ApproxTargetCm);
+        if (HitDistSq < FMath::Square(350.0) && HitDistSq < TargetDistSq * 0.65)
+        {
+            return false;
+        }
+    }
+    return true;
 }

@@ -53,6 +53,11 @@ RECORDED_FILES = [
     # Technical catastrophic fuel/ammo cook-off explosions
     "SW_VehicleCookoff01.wav",
     "SW_VehicleCookoff02.wav",
+    # Vehicle engine loops (Humvee 6.2L Detroit Diesel V8 + Technical 4-cyl turbodiesel)
+    "SW_HumveeEngineLow.wav",
+    "SW_HumveeEngineHigh.wav",
+    "SW_TechnicalEngineLow.wav",
+    "SW_TechnicalEngineHigh.wav",
 ]
 
 recordings = Path(__file__).resolve().with_name("RiverfrontAudio")
@@ -81,7 +86,13 @@ for path in paths:
     if not isinstance(sound, unreal.SoundWave) or sound.get_editor_property("duration") <= 0.0:
         raise RuntimeError(f"Could not import {name}")
     sound.set_sound_asset_compression_type(unreal.SoundAssetCompressionType.PCM)
-    if name == "SW_ApacheRotorLoop":
+    if name in {
+        "SW_ApacheRotorLoop",
+        "SW_HumveeEngineLow",
+        "SW_HumveeEngineHigh",
+        "SW_TechnicalEngineLow",
+        "SW_TechnicalEngineHigh",
+    }:
         sound.set_editor_property("looping", True)
     if not unreal.EditorAssetLibrary.save_loaded_asset(sound, False):
         raise RuntimeError(f"Could not save weapon recording: {name}")

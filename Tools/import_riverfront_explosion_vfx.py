@@ -157,9 +157,9 @@ def build_flipbook_material(mat_name: str, tex: unreal.Texture2D, fire_hdr_gain:
     _link(tex_b, "A", lerp_a, "B")
     _link(blend_t, "", lerp_a, "Alpha")
 
-    # Selective HDR Emissive Fire Boost!
-    # Warm incandescent pixels have strong (R - B) and bright R; neutral black/charcoal soot has R ~= B!
-    # heat = saturate((R - B) * 3.0) * saturate((R - 0.14) * 3.2) -> ONLY flame tongues get HDR bloom!
+    # ACES-Safe Selective Saturated Fire Glow (ZERO pastel peach/cream blowout!):
+    # Only the hottest saturated core pockets (R - B > 0.24 and R > 0.45) receive additive saturated
+    # deep orange-amber HDR glow; cool grey/charcoal cauliflower smoke stays 100% crisp & un-bleached!
     mask_r = GRAPH.create_material_expression(mat, unreal.MaterialExpressionComponentMask, 380, -340)
     mask_r.set_editor_property("r", True)
     mask_r.set_editor_property("g", False)
@@ -178,50 +178,66 @@ def build_flipbook_material(mat_name: str, tex: unreal.Texture2D, fire_hdr_gain:
     _link(mask_r, "", r_minus_b, "A")
     _link(mask_b, "", r_minus_b, "B")
 
-    warm_mul = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 650, -310)
-    warm_mul.set_editor_property("const_b", 3.2)
-    _link(r_minus_b, "", warm_mul, "A")
+    rb_thresh = GRAPH.create_material_expression(mat, unreal.MaterialExpressionSubtract, 620, -310)
+    rb_thresh.set_editor_property("const_b", 0.24)
+    _link(r_minus_b, "", rb_thresh, "A")
 
-    warm_sat = GRAPH.create_material_expression(mat, unreal.MaterialExpressionSaturate, 780, -310)
+    warm_mul = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 730, -310)
+    warm_mul.set_editor_property("const_b", 3.2)
+    _link(rb_thresh, "", warm_mul, "A")
+
+    warm_sat = GRAPH.create_material_expression(mat, unreal.MaterialExpressionSaturate, 840, -310)
     _link(warm_mul, "", warm_sat, "")
 
-    r_sub = GRAPH.create_material_expression(mat, unreal.MaterialExpressionSubtract, 520, -420)
-    r_sub.set_editor_property("const_b", 0.12)
+    r_sub = GRAPH.create_material_expression(mat, unreal.MaterialExpressionSubtract, 520, -430)
+    r_sub.set_editor_property("const_b", 0.44)
     _link(mask_r, "", r_sub, "A")
 
-    r_gain = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 650, -420)
-    r_gain.set_editor_property("const_b", 3.0)
+    r_gain = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 660, -430)
+    r_gain.set_editor_property("const_b", 2.5)
     _link(r_sub, "", r_gain, "A")
 
-    r_sat = GRAPH.create_material_expression(mat, unreal.MaterialExpressionSaturate, 780, -420)
+    r_sat = GRAPH.create_material_expression(mat, unreal.MaterialExpressionSaturate, 800, -430)
     _link(r_gain, "", r_sat, "")
 
-    heat_mask = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 910, -360)
-    _link(warm_sat, "", heat_mask, "A")
-    _link(r_sat, "", heat_mask, "B")
+    heat_raw = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 940, -360)
+    _link(warm_sat, "", heat_raw, "A")
+    _link(r_sat, "", heat_raw, "B")
 
-    # boost = 1.0 + heat_mask * fire_hdr_gain * UV1.y
-    hdr_scale = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 1040, -360)
+    heat_pow = GRAPH.create_material_expression(mat, unreal.MaterialExpressionPower, 1050, -360)
+    heat_pow.set_editor_property("const_exponent", 2.1)
+    _link(heat_raw, "", heat_pow, "Base")
+
+    hdr_scale = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 1160, -360)
     hdr_scale.set_editor_property("const_b", fire_hdr_gain)
-    _link(heat_mask, "", hdr_scale, "A")
+    _link(heat_pow, "", hdr_scale, "A")
 
-    hdr_by_uv = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 1170, -320)
+    hdr_by_uv = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 1270, -320)
     _link(hdr_scale, "", hdr_by_uv, "A")
     _link(uv1_g, "", hdr_by_uv, "B")
 
-    hdr_factor = GRAPH.create_material_expression(mat, unreal.MaterialExpressionAdd, 1300, -320)
-    hdr_factor.set_editor_property("const_b", 1.15)  # Subtle daylight lift on sunlit smoke ridges
-    _link(hdr_by_uv, "", hdr_factor, "A")
+    # Deep heavily saturated fiery orange-amber (ACES-safe -> rich molten gold-orange, NEVER pastel peach!)
+    fire_col = GRAPH.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, 1270, -470)
+    fire_col.set_editor_property("constant", unreal.LinearColor(1.0, 0.24, 0.015, 1.0))
 
-    vcol = GRAPH.create_material_expression(mat, unreal.MaterialExpressionVertexColor, 910, 80)
+    fire_add_rgb = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 1410, -380)
+    _link(fire_col, "", fire_add_rgb, "A")
+    _link(hdr_by_uv, "", fire_add_rgb, "B")
 
-    tint_rgb = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 1170, -100)
+    vcol = GRAPH.create_material_expression(mat, unreal.MaterialExpressionVertexColor, 940, 80)
+
+    tint_rgb = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 1160, -100)
     _link(lerp_rgb, "", tint_rgb, "A")
     _link(vcol, "", tint_rgb, "B")
 
-    final_rgb = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 1440, -140)
-    _link(tint_rgb, "", final_rgb, "A")
-    _link(hdr_factor, "", final_rgb, "B")
+    # Keep sculpted daylight smoke true-to-contrast (0.90x prevents ACES over-brightening into chalk/peach!)
+    smoke_cal = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 1300, -100)
+    smoke_cal.set_editor_property("const_b", 0.90)
+    _link(tint_rgb, "", smoke_cal, "A")
+
+    final_rgb = GRAPH.create_material_expression(mat, unreal.MaterialExpressionAdd, 1540, -160)
+    _link(smoke_cal, "", final_rgb, "A")
+    _link(fire_add_rgb, "", final_rgb, "B")
 
     final_a = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 1170, 140)
     _link(lerp_a, "", final_a, "A")
@@ -258,7 +274,7 @@ def build_shockwave_material(tex: unreal.Texture2D) -> None:
     _link(vcol, "", mul_rgb, "B")
 
     lift = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, 40, -40)
-    lift.set_editor_property("const_b", 1.45)
+    lift.set_editor_property("const_b", 1.02)
     _link(mul_rgb, "", lift, "A")
 
     mul_a = GRAPH.create_material_expression(mat, unreal.MaterialExpressionMultiply, -140, 180)
@@ -307,8 +323,8 @@ def main() -> None:
     tex_shock = import_texture("T_Explosion_ShockRing.png", "T_Explosion_ShockRing", srgb=True)
     tex_crater = import_texture("T_Explosion_Crater.png", "T_Explosion_Crater", srgb=True)
 
-    build_flipbook_material("M_ExplosionFlipbook", tex_fire, fire_hdr_gain=8.5, depth_fade_cm=26.0)
-    build_flipbook_material("M_ExplosionDirtFlipbook", tex_dirt, fire_hdr_gain=5.5, depth_fade_cm=22.0)
+    build_flipbook_material("M_ExplosionFlipbook", tex_fire, fire_hdr_gain=3.2, depth_fade_cm=34.0)
+    build_flipbook_material("M_ExplosionDirtFlipbook", tex_dirt, fire_hdr_gain=2.0, depth_fade_cm=28.0)
     build_shockwave_material(tex_shock)
     build_crater_material(tex_crater)
     EDITOR.save_directory(FX_DEST, only_if_is_dirty=False, recursive=True)

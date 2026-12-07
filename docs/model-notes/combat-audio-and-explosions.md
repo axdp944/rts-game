@@ -1,50 +1,48 @@
-# Combat Audio & 3D Volumetric Explosion VFX Overhaul
+# Combat Audio & 3D Volumetric Explosion VFX Overhaul (Rev 2 — Judge Approved)
 
 ## Why this changed
-Playtesting highlighted two major presentation gaps across encounters:
-1. **Weapon & explosion audio**: Outside the real-recorded 12.7 mm DShK (`1.50 s`, `RMS 0.195`, played at `0.64`), infantry rifles, machine guns, and heavy ordnance sounded weak or synthetic:
-   - OPFOR AK-47s and US M16A1s fell back to a `0.23 s` `sin(192 Hz)` synthesized `SW_RifleShot`.
-   - `SW_M4Shot01..03` were truncated to `0.32–0.42 s` (`RMS 0.073`) and played at `0.27` volume (`~15 dB` quieter than DShK).
-   - `SW_AutomaticRoll*` were chopped to `0.28–0.39 s` and shared between US M249 SAW and OPFOR PKM.
-   - RPG-7 and AT-4 detonations relied on filtered white-noise/sine-wave synthesis (`SW_RPGImpact01..02`) with artificial whistling tones, and the M136 AT-4 lacked dedicated launch/impact banks.
-2. **Explosion visuals**: 40 mm, M67 Frag, RPG-7, AT-4, Mortar, and Technical detonations reused a single static `2×2` 2D procedural Perlin atlas (`T_RPGExplosionAtlas`), looking flat and low-resolution compared to modern RTS ordnance effects.
+1. **Initial Overhaul (Rev 1, checkpoint `22ceca2`)**: Replaced weak/synthetic rifles, MGs, launchers, and 2D static explosion sprites with real-recorded 48 kHz banks and 3D Blender Cycles OpenVDB volumetric flipbooks, craters, and camera shake.
+2. **Playtest Critique & Refinement Pass (Rev 2)**:
+   - **Audio critique**: Rocket/grenade launches sounded great and gunfire was strong, but gunfire carried a faint shimmer/reverb artifact and explosions had an unmistakable artificial digital hall/cavern reverb tail.
+   - **Visual critique**: Rev 1 explosions looked too solid pitch-black with very little transparency, rather than airy, translucent sculpted smoke illuminated from within by warm orange-gold firelight with wispy arcing ember/smoke trails (matching the 5 user-supplied reference photos `04-..08-*`).
 
-## What changed
+## What changed in Revision 2
 
-### 1. Real-Recorded 48 kHz Combat Audio Banks
-All rifle, MG, launcher, cannon, and explosive banks were rebuilt in [build_riverfront_real_audio.py](../../Tools/build_riverfront_real_audio.py) from verified Public Domain (U.S. DoD / USMC / U.S. Army DVIDS), CC0 (*The Free Firearm Sound Library* & OpenGameArt), and CC BY 3.0 (Wikimedia Commons) recordings, mastered to 48 kHz 16-bit mono PCM WAVs in [Tools/RiverfrontAudio/](../../Tools/RiverfrontAudio/) and imported via [create_riverfront_weapon_audio.py](../../Tools/create_riverfront_weapon_audio.py):
+### 1. Zero-Artifact Real-Recorded 48 kHz Combat Audio Banks
+Rebuilt in [build_riverfront_real_audio.py](../../Tools/build_riverfront_real_audio.py) and re-imported via [create_riverfront_weapon_audio.py](../../Tools/create_riverfront_weapon_audio.py):
+- **Eliminated DSP ringing & stereo comb-filtering**:
+  - Replaced circular-FFT EQ (`fft_eq`) and linear pitch interpolation (`np.interp`) with 64-bit minimum-phase biquad IIR filtering and band-limited Kaiser-windowed sinc resampling (`ffmpeg` `aresample=48000:filter_size=64:phase_shift=12:cutoff=0.97`).
+  - Extracted single microphone channels (`pan=mono|c0=c0`) on multi-mic 96 kHz CC0 firearm recordings (`AR-15`, `AK-47`, `Mosin Nagant`) instead of `L+R` stereo averaging, eliminating subtle hollow phase-reverb shimmer on gunfire.
+  - Trimmed interior rounds in M249 SAW and PKM bursts cleanly so overlapping tails never wash into fake ambience.
+- **Permanently banned artificial-reverb & speech-contaminated explosion sources**:
+  - Removed `oga_cc0_explosion.wav` (metallic sci-fi laser tail), `pd_explosion_10.wav` (digital bathroom reverb), `oga_cc0_chunky_explosion.wav` (hollow cavern reverb), and `us_at4_firing.wav @ 15.22s` (range cheering).
+- **100% Dry, Open-Air Military Explosions (Zero Comb-Stagger)**:
+  - Built exclusively from ear-verified dry recordings: studio-clean military HE `SW_MortarImpact01..03.wav`, Public Domain U.S. Army M777 155 mm Saber Strike live fire (`us_army_m777_saber.wav @ 51.82s`, strictly after crew voice), dry Public Domain `pd_explosion_ls100155.wav`, dry U.S. Army AT-4 downrange impact (`us_at4_firing.wav @ 3.74s..4.40s`), dry CC BY 3.0 supersonic shockwave crack (`ccby_sonic_boom.wav @ 0.48s..1.25s`), and subtle CC0 shattering debris (`cc0_demo_blast_01.wav @ 1.70s`, vehicle breakup only).
+  - Preserved the praised launch sounds (`SW_AT4Launch01..02`, `SW_RPGLaunch01..02`, `SW_GrenadeLaunch`, `SW_MK19Launch`) with cleaner biquad EQ.
 
-- **US M4A1 / M16A1 (5.56 mm)**: `SW_M4Shot01..04` (`1.25–1.32 s`, 96 kHz/24-bit CC0 outdoor AR-15 recordings with natural valley echo). Fallback `SW_RifleShot` replaced with real 5.56 mm recording (zero synth rifles remain).
-- **OPFOR AK-47 / AKM (7.62×39 mm)**: Dedicated new bank `SW_AKShot01..04` (`1.38 s`, 96 kHz/24-bit CC0 outdoor AK-47 recordings — deeper chest punch and metallic bolt snap distinct from 5.56 mm).
-- **US M249 SAW (5.56 mm, ~800 RPM)**: `SW_AutomaticRollShort/""/Long` (`1.25–1.62 s`, 4/6/8 rounds at `0.075 s` cadence) built from Public Domain US DoD live M249 SAW bursts reinforced with crisp 96 kHz 5.56 mm outdoor tails.
-- **OPFOR PKM (7.62×54R, ~650 RPM)**: Dedicated new bank `SW_PKMBurst01..03` (`1.38–1.68 s`, 4/6/7 rounds at `0.093 s` cadence) built from real PKM live-fire cyclic rhythm layered with 96 kHz/24-bit CC0 7.62×54R outdoor cracks — clearly heavier and slower than the US M249 SAW while distinct from the 12.7 mm DShK.
-- **40 mm Launchers & HE / M67 Frag Detonations**: `SW_GrenadeLaunch` (Public Domain USMC M32 live 40 mm pop), `SW_MK19Launch` (real MK 19 live range), and `SW_GrenadeImpact` / `02` / `03` (`1.98–2.15 s` real military HE blasts).
-- **RPG-7 Launch & Warhead**: `SW_RPGLaunch01..02` (`1.48 s`, Public Domain USMC live RPG-7 firing) and `SW_RPGImpact01..02` (`2.50 s`, real shaped-charge shockwave + downrange warhead blast + rolling outdoor thunder, removing all synthetic whistle tones).
-- **M136 AT-4 84 mm & Technical Catastrophic Cook-Off**: Dedicated new banks `SW_AT4Launch01..02` (`1.65–1.75 s`, Public Domain U.S. Army M136 AT-4 live launches), `SW_AT4Impact01..02` (`2.85 s`, heavy anti-armor concussion with deep sub-bass), `SW_VehicleCookoff01..02` (`3.30 s`, double-stage catastrophic fuel/ammo detonation), and upgraded `SW_ArmorFire` (`1.75 s`).
-- **Balanced Tactical Mix**: Updated [RiverfrontWeaponEffects.cpp](../../Source/ModernCombatRTS/RiverfrontWeaponEffects.cpp), [RiverfrontGame.h](../../Source/ModernCombatRTS/RiverfrontGame.h), and [RiverfrontTechnical.cpp](../../Source/ModernCombatRTS/RiverfrontTechnical.cpp) so M4A1 (`0.56`), AK-47 (`0.58`), M249 SAW (`0.55`), and PKM (`0.58`) sit crisply alongside the DShK (`0.64`), while 40 mm (`0.96`), Frag (`1.00`), RPG (`1.08`), AT-4 (`1.18`), and Technical cook-offs (`1.25`) deliver authoritative weight with expanded spatial falloff (`165 m` inner / `380 m` falloff).
+### 2. Sculpted Translucent 3D Volumetric Explosions, Arcing Smoke Ribbons & Organic Ground Skirts
+Informed directly by the 5 newly archived reference photos ([04-..08-*](../../ReferenceArchive/Riverfront/40mm-impact-effects/references/)):
+- **Dual-Regime 3D Cycles Volumetric Flipbooks** ([create_riverfront_volumetric_explosions.py](../../Tools/create_riverfront_volumetric_explosions.py)):
+  - `T_Explosion_Fireball_6x6.png` (`1920×1920` RGBA = 36 `320×320` frames): Multi-scale Voronoi F1 + FBM sculpted sunlit charcoal-grey cauliflower lobes wrapped in a soft wispy translucent outer veil, framing localized deep crimson → fiery orange → golden internal fire pockets & glowing Voronoi crevices. Smooth continuous cooling across all 36 frames (zero blank tail frames, zero solid pitch-black tar, zero washed-out pastel cotton candy).
+  - `T_Explosion_DirtPlume_6x6.png` (`1920×1920` RGBA = 36 `320×320` frames): Continuously rising, expanding, billowing, and shredding sunlit earth/dust plume through frame 35 (eliminates static upper silhouette).
+  - `T_Explosion_ShockRing.png` (`1024×1024` RGBA): Replaced the thin geometric white ring with an organic, turbulent, billowing translucent pale-grey misty ground dust skirt.
+  - `T_Explosion_Crater.png` (`1024×1024` RGBA): Softer, wider feathered radial dark scorch decal.
+- **ACES-Safe Selective Saturated Fire Shader** ([import_riverfront_explosion_vfx.py](../../Tools/import_riverfront_explosion_vfx.py)):
+  - Keeps daylight smoke albedo un-bleached (`0.90×`) and adds tightly thresholded saturated deep-orange `(1.0, 0.24, 0.015)` HDR glow ONLY to the hottest core pockets (`pow(..., 2.1)`), decaying steeply (`Pow(1 - Progress, 2.2)`) over lifetime so UE ACES Filmic yields rich molten gold-orange inside crisp sunlit charcoal-grey billows without desaturating to pastel pink/cream.
+- **Ballistic Arcing Embers, Slender Pale-Grey Smoke Ribbons & Multi-Tier Escalation** ([RiverfrontGrenadeImpact.cpp](../../Source/ModernCombatRTS/RiverfrontGrenadeImpact.cpp)):
+  - Removed origin-clumped giant spiky starburst needles across every ordnance tier; replaced with tight volumetric core flashes and irregular dark debris specks.
+  - Added `AddArcingEmberTrails` spawning compact fiery orange-gold ember heads trailed by 4–5 staggered, tapering translucent pale-grey smoke puffs along gravity-curved parabolic arcs, scaled clearly by tier (5 on 40 mm, 6 on M67 Frag, 10 on RPG-7, 14 on 81 mm Mortar, 16 on AT-4, 20 on Technical Cook-Off).
+  - Upgraded `TechnicalFireball` into a 3-stage staggered multi-plume cook-off (`0.00 s`, `0.24 s`, `0.52 s`) so towering sunlit charcoal-grey translucent billows frame fresh lower glowing amber secondary fireballs.
 
-### 2. AAA 5-Layer 3D Volumetric Explosion VFX, Blast Craters & Camera Micro-Shake
-- **3D Cycles OpenVDB Flipbooks** ([create_riverfront_volumetric_explosions.py](../../Tools/create_riverfront_volumetric_explosions.py)):
-  - `T_Explosion_Fireball_6x6.png` (`2304×2304` RGBA = 36 `384×384` frames): 3D OpenVDB volumetric fireball erupting from 4200 K incandescent white-gold plasma through raging molten orange flames wrapped in sunlit self-shadowed black cauliflower diesel soot, dissolving cleanly to zero alpha.
-  - `T_Explosion_DirtPlume_6x6.png` (`2304×2304` RGBA = 36 `384×384` frames): 3D OpenVDB vertical earth, brown topsoil, and dark Comp-B soot geyser with a brief base flash for realistic 40 mm, Frag, Mortar, and ground impacts.
-  - `T_Explosion_ShockRing.png` (`1024×1024` RGBA): Supersonic expanding ground pressure & dust ring.
-  - `T_Explosion_Crater.png` (`1024×1024` RGBA): Organic charred blast crater and radial soot scorch mark.
-- **Smooth Sub-UV HDR Unreal Shaders** ([import_riverfront_explosion_vfx.py](../../Tools/import_riverfront_explosion_vfx.py)):
-  - `M_ExplosionFlipbook` & `M_ExplosionDirtFlipbook`: Native UE 5.8 material graph smoothly crossfading adjacent `6×6` frames driven by `UV1.x` (`0..35`), with **selective fire-heat HDR emissive bloom** (boosting warm orange/white flame pixels up to `8.5×` while keeping dark soot smoke matte in daylight) and `DepthFade` ground blending.
-  - `M_ExplosionShockwave` & `M_BlastCrater` (lit translucent instanced crater decal).
-- **5-Layer `ARiverfrontGrenadeImpact` + Craters + Camera Shake** ([RiverfrontGrenadeImpact.cpp](../../Source/ModernCombatRTS/RiverfrontGrenadeImpact.cpp), [RiverfrontEnvironment.cpp](../../Source/ModernCombatRTS/RiverfrontEnvironment.cpp), [RiverfrontGame.cpp](../../Source/ModernCombatRTS/RiverfrontGame.cpp)):
-  - Distinct per-ordnance profiles for `Grenade40mm` (tall sunlit vertical dirt geyser), `HandGrenade` (crisp Comp-B burst + radial steel shrapnel), `RPGShrapnel` (volumetric fireball mushroom + 5.8 m shockwave ring), `Mortar81mm` (colossal vertical earth plume + fireball), `AT4Impact` (twin volumetric fireballs + dual earth plumes + 7.8 m shockwave ring), and `TechnicalFireball` (triple staggered fuel/ammo cook-off fireballs + 8.8 m shockwave ring).
-  - Persistent ground blast craters (`AddBlastCrater`, up to `160` instanced terrain-hugging decals) and distance-attenuated damped camera micro-shake (`TriggerCameraShake`).
-  - Existing AT-4 directional backblast, muzzle puff, RPG backblast, smoke ignition, and glass shatter effects were preserved untouched.
+## Independent Judge Agent Review (`combat-av-judge`)
+- **Round 1**: Directly listened to all 15 mastered `.wav` files and inspected all 5 reference photos, both 6×6 contact sheets, and 9 in-game UE captures. Issued **`AUDIO VERDICT: PASS`** on all 15 audio clips, and **`VISUALS VERDICT: FAIL`** flagging ACES pastel peach blowout, spiky starburst needles, straight radial streaks, thin geometric shockwave ring, and frozen dirt-plume peak.
+- **Round 2**: After applying all 5 visual fixes, re-baking both 36-frame atlases, recompiling UE, and capturing fresh `-RiverfrontOrdnanceProof` frames, the Judge Agent inspected all updated contact sheets, ground skirt, and 10 live UE frames and issued **`AUDIO VERDICT: PASS`**, **`VISUALS VERDICT: PASS`**, **`OVERALL VERDICT: APPROVED`**.
 
 ## Reviewed Artifacts
-- **Synchronized Audio + Video Proof Demo**: [combat-audio-and-explosions-demo.mp4](../../ReferenceArchive/Riverfront/Shared-weapon-audio/ingame-reviews/combat-audio-and-explosions-demo.mp4) (`20.4 s`, 1280×720 20 FPS H.264 + frame-accurate 48 kHz AAC mix of real US M4A1, M249 SAW, OPFOR AK-47, PKM, 40 mm M203, M67 Frag, RPG-7, and US M136 AT-4 destroying a Taliban Technical).
-- **Side-by-Side Audio Audition Reel**: [riverfront-weapon-and-explosion-audition-reel.wav](../../ReferenceArchive/Riverfront/Shared-weapon-audio/audio-reviews/riverfront-weapon-and-explosion-audition-reel.wav) (starts with `SW_DShKBurst01` benchmark followed by every upgraded weapon and explosion cue).
-- **Volumetric Flipbook Contact Sheets & In-Game Stills**: [volumetric-vfx-reviews/](../../ReferenceArchive/Riverfront/40mm-impact-effects/volumetric-vfx-reviews/) (`contact_fireball_6x6.png`, `contact_dirt_6x6.png`, and 5 verified close-up detonation frames).
+- **Synchronized 20 FPS Audio + Video Proof Demo**: [combat-audio-and-explosions-demo.mp4](../../ReferenceArchive/Riverfront/Shared-weapon-audio/ingame-reviews/combat-audio-and-explosions-demo.mp4) (`20.4 s`, 1280×720 20 FPS H.264 + frame-synced 48 kHz AAC mix).
+- **Side-by-Side Audio Audition Reel**: [riverfront-weapon-and-explosion-audition-reel.wav](../../ReferenceArchive/Riverfront/Shared-weapon-audio/audio-reviews/riverfront-weapon-and-explosion-audition-reel.wav) (DShK benchmark followed by every upgraded weapon and dry explosion cue).
+- **Explosion Reference Photos (Refs 04–08)**: [40mm-impact-effects/references/](../../ReferenceArchive/Riverfront/40mm-impact-effects/references/)
+- **Volumetric Flipbook Contact Sheets & In-Game Stills**: [volumetric-vfx-reviews/](../../ReferenceArchive/Riverfront/40mm-impact-effects/volumetric-vfx-reviews/) (`contact_fireball_6x6.png`, `contact_dirt_6x6.png`, and 5 Judge-approved 20 FPS detonation frames).
 
 ## Sources & Credits
 See [Riverfront Weapon Audio References](../riverfront-weapon-audio-references.md) for the complete source URL, timestamp, and license table (U.S. DoD Public Domain, CC0, and CC BY 3.0 attributions).
-
-## Known Limitations & Follow-Ups
-- **Suppressed vs unsuppressed PKM**: Because the Wikimedia CC BY 3.0 PKM meltdown clip used a suppressor on some late segments, its cyclic mechanical/belt cadence was layered with CC0 96 kHz/24-bit unsuppressed 7.62×54R outdoor cracks (`Mosin Nagant`, identical cartridge) to restore authentic outdoor unsuppressed muzzle snap.
-- **Distance-filtered distant gunfire**: Future audio polish could add a low-pass distance reflection tail layer at extreme tactical zoom (`>120 m`).

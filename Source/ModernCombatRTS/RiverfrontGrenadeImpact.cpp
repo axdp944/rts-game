@@ -111,6 +111,63 @@ void ARiverfrontGrenadeImpact::BeginPlay()
         return FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0);
     };
 
+    // Spawns gravity-curved parabolic fiery ember heads trailed by slender tapering pale-grey smoke ribbons (Refs 06 & 07!)
+    // Replaces cartoon straight spiky starburst needles with authentic ballistic arcing debris fountains.
+    const auto AddArcingEmberTrails = [&](int32 TrailCount, double MinHSpd, double MaxHSpd,
+        double MinVz, double MaxVz, int32 RibbonPuffs, double StartZ, double MaxStartDelay)
+    {
+        for (int32 t = 0; t < TrailCount; ++t)
+        {
+            const double Angle = (static_cast<double>(t) / FMath::Max(1, TrailCount)) * 2.0 * HalfTurn
+                + Random.FRandRange(-0.32f, 0.32f);
+            const FVector Dir(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
+            const double HSpd = Random.FRandRange(static_cast<float>(MinHSpd), static_cast<float>(MaxHSpd));
+            const double Vz = Random.FRandRange(static_cast<float>(MinVz), static_cast<float>(MaxVz));
+            const FVector ArcVel = Dir * HSpd + FVector(0.0, 0.0, Vz);
+            const FVector StartPos = Dir * Random.FRandRange(22.0f, 68.0f) + FVector(0.0, 0.0, StartZ + Random.FRandRange(8.0f, 42.0f));
+            const double T0 = Random.FRandRange(0.015f, static_cast<float>(MaxStartDelay));
+            const double ArcLife = Random.FRandRange(0.68f, 1.28f);
+
+            // 1) Crisp compact glowing orange-gold ember head (NEVER a 2 m cartoon needle!)
+            Particles.Add({ArcVel,
+                FLinearColor(1.0f, Random.FRandRange(0.32f, 0.56f), 0.04f, 1.0f),
+                T0, ArcLife * 0.78,
+                Random.FRandRange(16.0f, 24.0f), Random.FRandRange(6.0f, 11.0f),
+                0.28, 0.0, 0.0, Random.FRand(), 0.94f, true, StartPos});
+
+            // 2) Tapering chain of slender translucent pale-grey smoke puffs tracing the parabolic arc behind the ember!
+            for (int32 p = 1; p <= RibbonPuffs; ++p)
+            {
+                const double Frac = static_cast<double>(p) / static_cast<double>(RibbonPuffs + 1);
+                const float Shade = Random.FRandRange(0.72f, 0.86f);
+                const float Alpha = static_cast<float>(Random.FRandRange(0.30f, 0.44f) * (1.0 - 0.35 * Frac));
+                const double VelScale = 1.0 - 0.24 * Frac;
+                Particles.Add({ArcVel * VelScale,
+                    FLinearColor(Shade, Shade * 0.99f, Shade * 0.97f, Alpha),
+                    T0 + p * 0.036, ArcLife * (0.95 + 0.22 * Frac),
+                    Random.FRandRange(18.0f, 28.0f) * (1.0 + 0.35 * Frac),
+                    Random.FRandRange(44.0f, 74.0f) * (1.0 + 0.45 * Frac),
+                    0.26, 0.0, 0.0, Random.FRand(), 0.08f, true, StartPos});
+            }
+        }
+    };
+
+    const auto AddDarkDebrisSpecks = [&](int32 Count, double MinSpd, double MaxSpd, double MinVz, double MaxVz, double StartZ)
+    {
+        for (int32 i = 0; i < Count; ++i)
+        {
+            const FVector Dir = Direction();
+            const FVector Vel = Dir * Random.FRandRange(static_cast<float>(MinSpd), static_cast<float>(MaxSpd))
+                + FVector(0.0, 0.0, Random.FRandRange(static_cast<float>(MinVz), static_cast<float>(MaxVz)));
+            Particles.Add({Vel,
+                FLinearColor(0.11f, 0.10f, 0.09f, 0.94f),
+                Random.FRandRange(0.0f, 0.04f), Random.FRandRange(0.50f, 1.10f),
+                Random.FRandRange(9.0f, 17.0f), Random.FRandRange(6.0f, 11.0f),
+                0.58, 0.0, 0.0, Random.FRand(), 0.78f, true,
+                Dir * Random.FRandRange(12.0f, 48.0f) + FVector(0.0, 0.0, StartZ)});
+        }
+    };
+
     if (Style == ERiverfrontImpactStyle::RPGBackblast)
     {
         SetLifeSpan(2.1f);
@@ -284,146 +341,102 @@ void ARiverfrontGrenadeImpact::BeginPlay()
     }
     else if (Style == ERiverfrontImpactStyle::AT4Impact)
     {
-        // Devastating 84 mm HEAT armor-piercing detonation: twin 3D volumetric fireballs + towering earth plume
-        // + wide supersonic shockwave ring + blistering radial steel/armor spall shower!
-        SetLifeSpan(3.3f);
+        // Devastating 84 mm HEAT anti-armor detonation: sculpted high-contrast volumetric fireball
+        // + flanking dust geyser + organic billowing misty ground skirt + 16 high-arcing ember/smoke ribbons!
+        SetLifeSpan(3.5f);
         PeakLightIntensity = 110000.0f;
-        LightDuration = 0.42;
-        if (BlastLight)
-        {
-            BlastLight->SetAttenuationRadius(2100.0f);
-            BlastLight->SetLightColor(FLinearColor(1.0f, 0.64f, 0.22f));
-        }
-
-        // Layer 1: Twin staggered 3D Cycles volumetric fireballs (raging incandescent fire -> dense black mushroom!)
-        FireballPlumes.Add({FVector(0.0, 0.0, -24.0), FLinearColor(1.0f, 0.96f, 0.92f, 1.0f),
-            0.0, 2.75, 275.0, 470.0, 1.12, 0.78, 1.45f, Random.FRand() < 0.5f});
-        FireballPlumes.Add({Direction() * 88.0 + FVector(0.0, 0.0, 8.0), FLinearColor(1.0f, 0.90f, 0.84f, 0.94f),
-            0.07, 3.00, 210.0, 385.0, 1.18, 0.82, 1.32f, Random.FRand() < 0.5f});
-
-        // Layer 2: Flanking vertical earth & dust eruption plumes
-        DirtPlumes.Add({Direction() * 78.0 + FVector(0.0, 0.0, -20.0), FLinearColor(0.95f, 0.92f, 0.88f, 0.94f),
-            0.02, 2.45, 230.0, 420.0, 1.28, 0.80, 1.10f, false});
-        DirtPlumes.Add({Direction() * 105.0 + FVector(0.0, 0.0, -20.0), FLinearColor(0.90f, 0.86f, 0.82f, 0.84f),
-            0.08, 2.20, 190.0, 355.0, 1.16, 0.84, 0.70f, true});
-
-        // Layer 3: Wide supersonic ground shockwave dust & pressure ring (expands to 7.8 m radius!)
-        ShockRings.Add({0.0, 0.54, 48.0, 780.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(1.0f, 0.95f, 0.84f, 0.88f)});
-        ShockRings.Add({0.06, 0.74, 60.0, 620.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.76f, 0.68f, 0.56f, 0.58f)});
-
-        // Layer 4: Brief blinding white-hot flash + 82 razor-sharp glowing amber armor spall sparks & earth clods
-        Particles.Reserve(88);
-        for (int32 i = 0; i < 6; ++i)
-        {
-            Particles.Add({Direction() * Random.FRandRange(15, 95) + FVector(0, 0, Random.FRandRange(35, 130)),
-                FLinearColor(1.0f, Random.FRandRange(0.76f, 0.92f), 0.34f, 0.96f),
-                0.0, Random.FRandRange(0.12f, 0.22f),
-                Random.FRandRange(75, 125), Random.FRandRange(195, 290), 1.0,
-                Random.FRandRange(-HalfTurn, HalfTurn), Random.FRandRange(-1.4f, 1.4f), Random.FRand(), 0.52f, false});
-        }
-        for (int32 i = 0; i < 82; ++i)
-        {
-            const bool bHotSpark = (i < 54);
-            const FLinearColor Tint = bHotSpark
-                ? FLinearColor(1.0f, Random.FRandRange(0.52f, 0.78f), 0.14f, 1.0f)
-                : FLinearColor(0.09f, 0.08f, 0.07f, 0.98f);
-            const double Speed = bHotSpark ? Random.FRandRange(820, 2250) : Random.FRandRange(420, 1280);
-            Particles.Add({Direction() * Speed + FVector(0, 0, Random.FRandRange(140, 920)),
-                Tint, Random.FRandRange(0.0f, 0.04f),
-                bHotSpark ? Random.FRandRange(0.32f, 0.76f) : Random.FRandRange(0.45f, 0.98f),
-                bHotSpark ? Random.FRandRange(64, 118) : Random.FRandRange(22, 42),
-                bHotSpark ? 26.0 : 14.0,
-                bHotSpark ? 0.085 : 0.28,
-                0.0, 0.0, Random.FRand(), bHotSpark ? 0.94f : 0.78f, true});
-        }
-    }
-    else if (Style == ERiverfrontImpactStyle::RPGShrapnel)
-    {
-        // RPG-7 shaped-charge warhead blast: blazing 3D volumetric fireball + dirt column + 5.8 m shock ring + crisp sparks
-        SetLifeSpan(2.85f);
-        PeakLightIntensity = 82000.0f;
         LightDuration = 0.36;
         if (BlastLight)
         {
+            BlastLight->SetAttenuationRadius(2100.0f);
+            BlastLight->SetLightColor(FLinearColor(1.0f, 0.54f, 0.14f));
+        }
+
+        FireballPlumes.Add({FVector(0.0, 0.0, -24.0), FLinearColor(1.0f, 0.98f, 0.96f, 0.96f),
+            0.0, 2.95, 265.0, 480.0, 1.14, 0.78, 1.15f, Random.FRand() < 0.5f});
+        FireballPlumes.Add({Direction() * 105.0 + FVector(0.0, 0.0, 10.0), FLinearColor(0.96f, 0.95f, 0.94f, 0.84f),
+            0.16, 3.15, 200.0, 395.0, 1.20, 0.82, 0.95f, Random.FRand() < 0.5f});
+
+        DirtPlumes.Add({Direction() * 92.0 + FVector(0.0, 0.0, -20.0), FLinearColor(0.94f, 0.92f, 0.89f, 0.82f),
+            0.03, 2.65, 220.0, 415.0, 1.24, 0.80, 0.85f, false});
+
+        // Organic billowing pale-grey misty ground dust skirt (Ref 06!)
+        ShockRings.Add({0.0, 0.92, 65.0, 740.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.86f, 0.84f, 0.80f, 0.62f)});
+        ShockRings.Add({0.10, 1.25, 90.0, 620.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.76f, 0.74f, 0.70f, 0.46f)});
+
+        Particles.Reserve(130);
+        // Tight volumetric core flash (0.10 s, NO spiky needles!)
+        for (int32 i = 0; i < 4; ++i)
+        {
+            Particles.Add({Direction() * Random.FRandRange(10, 55) + FVector(0, 0, Random.FRandRange(20, 85)),
+                FLinearColor(1.0f, 0.64f, 0.16f, 0.94f),
+                0.0, Random.FRandRange(0.09f, 0.14f),
+                Random.FRandRange(70, 110), Random.FRandRange(165, 235), 1.0,
+                Random.FRandRange(-HalfTurn, HalfTurn), Random.FRandRange(-1.2f, 1.2f), Random.FRand(), 0.52f, false});
+        }
+        AddArcingEmberTrails(16, 360.0, 920.0, 520.0, 1080.0, 5, 24.0, 0.09);
+        AddDarkDebrisSpecks(26, 260.0, 960.0, 320.0, 860.0, 20.0);
+    }
+    else if (Style == ERiverfrontImpactStyle::RPGShrapnel)
+    {
+        // RPG-7 shaped-charge warhead blast (Ref 08 panels 1-3!): punchy golden-in-charcoal cauliflower fireball
+        // + organic ground dust skirt + 10 parabolic arcing fiery ember & pale-grey smoke-ribbon trails!
+        SetLifeSpan(3.05f);
+        PeakLightIntensity = 82000.0f;
+        LightDuration = 0.28;
+        if (BlastLight)
+        {
             BlastLight->SetAttenuationRadius(1750.0f);
-            BlastLight->SetLightColor(FLinearColor(1.0f, 0.60f, 0.20f));
+            BlastLight->SetLightColor(FLinearColor(1.0f, 0.52f, 0.12f));
         }
 
-        // Seat down -48 cm to cancel DirectImpact +52 cm launch height so mushroom erupts flush from charred ground crater!
-        FireballPlumes.Add({FVector(0.0, 0.0, -48.0), FLinearColor(1.0f, 0.95f, 0.90f, 1.0f),
-            0.0, 2.45, 225.0, 395.0, 1.12, 0.80, 1.32f, Random.FRand() < 0.5f});
-        DirtPlumes.Add({Direction() * 62.0 + FVector(0.0, 0.0, -48.0), FLinearColor(0.94f, 0.90f, 0.86f, 0.92f),
-            0.02, 2.25, 200.0, 355.0, 1.26, 0.82, 0.95f, Random.FRand() < 0.5f});
-        ShockRings.Add({0.0, 0.46, 42.0, 580.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(1.0f, 0.94f, 0.82f, 0.84f)});
+        FireballPlumes.Add({FVector(0.0, 0.0, -48.0), FLinearColor(1.0f, 0.98f, 0.96f, 0.95f),
+            0.0, 2.75, 215.0, 395.0, 1.14, 0.78, 1.05f, Random.FRand() < 0.5f});
+        DirtPlumes.Add({Direction() * 68.0 + FVector(0.0, 0.0, -48.0), FLinearColor(0.94f, 0.92f, 0.89f, 0.76f),
+            0.03, 2.45, 190.0, 355.0, 1.22, 0.80, 0.75f, Random.FRand() < 0.5f});
+        ShockRings.Add({0.0, 0.82, 55.0, 540.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.84f, 0.82f, 0.78f, 0.56f)});
 
-        Particles.Reserve(74);
-        for (int32 i = 0; i < 5; ++i)
+        Particles.Reserve(90);
+        for (int32 i = 0; i < 3; ++i)
         {
-            Particles.Add({Direction() * Random.FRandRange(15, 85) + FVector(0, 0, Random.FRandRange(0, 85)),
-                FLinearColor(1.0f, Random.FRandRange(0.72f, 0.90f), 0.28f, 0.96f),
-                0.0, Random.FRandRange(0.12f, 0.22f),
-                Random.FRandRange(62, 102), Random.FRandRange(165, 240), 1.0,
-                Random.FRandRange(-HalfTurn, HalfTurn), Random.FRandRange(-1.4f, 1.4f), Random.FRand(), 0.52f, false});
+            Particles.Add({Direction() * Random.FRandRange(10, 45) + FVector(0, 0, Random.FRandRange(0, 55)),
+                FLinearColor(1.0f, 0.62f, 0.14f, 0.94f),
+                0.0, Random.FRandRange(0.08f, 0.13f),
+                Random.FRandRange(58, 88), Random.FRandRange(135, 195), 1.0,
+                Random.FRandRange(-HalfTurn, HalfTurn), Random.FRandRange(-1.2f, 1.2f), Random.FRand(), 0.52f, false});
         }
-        for (int32 i = 0; i < 69; ++i)
-        {
-            const bool bHotSpark = (i < 46);
-            const FLinearColor Tint = bHotSpark
-                ? FLinearColor(1.0f, Random.FRandRange(0.50f, 0.78f), 0.14f, 1.0f)
-                : FLinearColor(0.08f, 0.075f, 0.07f, 0.98f);
-            const double Speed = bHotSpark ? Random.FRandRange(720, 1920) : Random.FRandRange(400, 1180);
-            Particles.Add({Direction() * Speed + FVector(0, 0, Random.FRandRange(120, 820)),
-                Tint, Random.FRandRange(0.0f, 0.04f),
-                bHotSpark ? Random.FRandRange(0.28f, 0.68f) : Random.FRandRange(0.40f, 0.88f),
-                bHotSpark ? Random.FRandRange(54, 102) : Random.FRandRange(20, 38),
-                bHotSpark ? 22.0 : 12.0,
-                bHotSpark ? 0.085 : 0.28,
-                0.0, 0.0, Random.FRand(), bHotSpark ? 0.94f : 0.78f, true});
-        }
+        AddArcingEmberTrails(10, 320.0, 820.0, 460.0, 920.0, 5, -18.0, 0.07);
+        AddDarkDebrisSpecks(22, 220.0, 840.0, 260.0, 740.0, -24.0);
     }
     else if (Style == ERiverfrontImpactStyle::HandGrenade)
     {
-        // M67 / RGD-5 fragmentation hand grenade: razor-sharp flash + crisp dark Comp-B earth/smoke geyser + slim shrapnel fan!
-        SetLifeSpan(2.55f);
+        // M67 / RGD-5 fragmentation hand grenade: tight volumetric flash + crisp billowing earth/smoke geyser
+        // + organic ground dust puff + fast shrapnel specks & 6 snappy arcing ember trails (ZERO cartoon needles!)
+        SetLifeSpan(2.75f);
         PeakLightIntensity = 52000.0f;
-        LightDuration = 0.22;
+        LightDuration = 0.18;
         if (BlastLight)
         {
             BlastLight->SetAttenuationRadius(1350.0f);
-            BlastLight->SetLightColor(FLinearColor(1.0f, 0.76f, 0.38f));
+            BlastLight->SetLightColor(FLinearColor(1.0f, 0.68f, 0.24f));
         }
 
-        // Tall dark earth & Comp-B soot geyser + brief crisp core flash
-        DirtPlumes.Add({FVector::ZeroVector, FLinearColor(0.86f, 0.84f, 0.82f, 0.98f),
-            0.0, 2.20, 165.0, 300.0, 1.32, 0.76, 1.15f, Random.FRand() < 0.5f});
-        FireballPlumes.Add({FVector(0.0, 0.0, 0.0), FLinearColor(1.0f, 0.92f, 0.82f, 0.90f),
-            0.0, 0.85, 95.0, 165.0, 0.92, 0.68, 1.40f, Random.FRand() < 0.5f});
-        ShockRings.Add({0.0, 0.38, 30.0, 410.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.95f, 0.92f, 0.86f, 0.78f)});
+        DirtPlumes.Add({FVector::ZeroVector, FLinearColor(0.92f, 0.90f, 0.88f, 0.90f),
+            0.0, 2.45, 155.0, 305.0, 1.28, 0.78, 0.90f, Random.FRand() < 0.5f});
+        FireballPlumes.Add({FVector(0.0, 0.0, 0.0), FLinearColor(1.0f, 0.95f, 0.90f, 0.82f),
+            0.0, 0.92, 85.0, 165.0, 0.95, 0.70, 1.05f, Random.FRand() < 0.5f});
+        ShockRings.Add({0.0, 0.68, 38.0, 380.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.84f, 0.82f, 0.78f, 0.50f)});
 
-        Particles.Reserve(60);
-        for (int32 i = 0; i < 4; ++i)
+        Particles.Reserve(64);
+        for (int32 i = 0; i < 3; ++i)
         {
-            Particles.Add({Direction() * Random.FRandRange(10, 65) + FVector(0, 0, Random.FRandRange(20, 75)),
-                FLinearColor(1.0f, 0.80f, 0.36f, 0.96f), 0.0, Random.FRandRange(0.08f, 0.14f),
-                Random.FRandRange(44, 72), Random.FRandRange(110, 175), 1.0,
-                Random.FRandRange(-HalfTurn, HalfTurn), Random.FRandRange(-1.5f, 1.5f), Random.FRand(), 0.52f, false});
+            Particles.Add({Direction() * Random.FRandRange(8, 36) + FVector(0, 0, Random.FRandRange(15, 55)),
+                FLinearColor(1.0f, 0.68f, 0.20f, 0.92f), 0.0, Random.FRandRange(0.07f, 0.11f),
+                Random.FRandRange(38, 62), Random.FRandRange(92, 138), 1.0,
+                Random.FRandRange(-HalfTurn, HalfTurn), Random.FRandRange(-1.4f, 1.4f), Random.FRand(), 0.52f, false});
         }
-        // Razor-sharp lethal M67 radial steel fragment & amber spark spray
-        for (int32 i = 0; i < 56; ++i)
-        {
-            const bool bHotSpark = (i < 34);
-            const FLinearColor Tint = bHotSpark
-                ? FLinearColor(1.0f, Random.FRandRange(0.54f, 0.82f), 0.18f, 1.0f)
-                : FLinearColor(0.09f, 0.085f, 0.08f, 0.98f);
-            const double Speed = bHotSpark ? Random.FRandRange(680, 1680) : Random.FRandRange(380, 1080);
-            Particles.Add({Direction() * Speed + FVector(0, 0, Random.FRandRange(70, 520)),
-                Tint, Random.FRandRange(0.0f, 0.03f),
-                bHotSpark ? Random.FRandRange(0.22f, 0.50f) : Random.FRandRange(0.32f, 0.76f),
-                bHotSpark ? Random.FRandRange(44, 82) : Random.FRandRange(18, 34),
-                bHotSpark ? 18.0 : 10.0,
-                bHotSpark ? 0.085 : 0.26,
-                0.0, 0.0, Random.FRand(), bHotSpark ? 0.94f : 0.78f, true});
-        }
+        AddArcingEmberTrails(6, 260.0, 680.0, 380.0, 740.0, 4, 16.0, 0.05);
+        AddDarkDebrisSpecks(22, 220.0, 780.0, 200.0, 620.0, 14.0);
     }
     else if (Style == ERiverfrontImpactStyle::SmokeIgnition)
     {
@@ -444,92 +457,70 @@ void ARiverfrontGrenadeImpact::BeginPlay()
     }
     else if (Style == ERiverfrontImpactStyle::TechnicalFireball)
     {
-        // Catastrophic AT-4 / fuel + 12.7 mm ammo cook-off explosion: triple staggered 3D Cycles volumetric fireballs
-        // billowing into a colossal black diesel smoke mushroom + 8.4 m shockwave ring + burning debris shower!
-        SetLifeSpan(4.2f);
+        // Catastrophic fuel/ammo cook-off: dramatic 3-stage staggered multi-plume layered eruption!
+        // Towering sunlit charcoal-grey billows frame glowing amber under-crevices + 20 parabolic arcing ember/smoke fountains + wide misty ground skirt!
+        SetLifeSpan(4.6f);
         PeakLightIntensity = 125000.0f;
-        LightDuration = 0.65;
+        LightDuration = 0.55;
         if (BlastLight)
         {
             BlastLight->SetAttenuationRadius(2600.0f);
-            BlastLight->SetLightColor(FLinearColor(1.0f, 0.56f, 0.16f));
+            BlastLight->SetLightColor(FLinearColor(1.0f, 0.50f, 0.12f));
         }
 
-        FireballPlumes.Add({FVector(0.0, 0.0, -95.0), FLinearColor(1.0f, 0.96f, 0.92f, 1.0f),
-            0.0, 3.25, 300.0, 560.0, 1.15, 0.78, 1.55f, false});
-        FireballPlumes.Add({Direction() * 110.0 + FVector(0.0, 0.0, -75.0), FLinearColor(1.0f, 0.92f, 0.86f, 0.96f),
-            0.12, 3.60, 245.0, 470.0, 1.22, 0.82, 1.42f, true});
-        FireballPlumes.Add({Direction() * 90.0 + FVector(0.0, 0.0, -25.0), FLinearColor(1.0f, 0.88f, 0.80f, 0.90f),
-            0.26, 3.70, 210.0, 415.0, 1.25, 0.85, 1.28f, Random.FRand() < 0.5f});
+        // Stage 1: Primary towering hull-breach fireball cooling early into dramatic sunlit charcoal/grey cauliflower mushroom
+        FireballPlumes.Add({FVector(0.0, 0.0, -95.0), FLinearColor(1.0f, 0.98f, 0.96f, 0.96f),
+            0.0, 3.10, 295.0, 565.0, 1.20, 0.72, 1.20f, false});
+        // Stage 2: Offset flanking fuel-tank eruption billowing outward beside primary column (Refs 04 & 06!)
+        FireballPlumes.Add({Direction() * 155.0 + FVector(0.0, 0.0, -85.0), FLinearColor(0.96f, 0.94f, 0.92f, 0.86f),
+            0.24, 3.65, 235.0, 475.0, 1.15, 0.78, 1.10f, true});
+        // Stage 3: Delayed secondary ammo cook-off fireball glowing warmly inside lower-side smoke billows!
+        FireballPlumes.Add({Direction() * 145.0 + FVector(0.0, 0.0, -70.0), FLinearColor(0.98f, 0.95f, 0.92f, 0.80f),
+            0.52, 3.80, 195.0, 415.0, 1.12, 0.82, 1.05f, Random.FRand() < 0.5f});
 
-        DirtPlumes.Add({Direction() * 88.0 + FVector(0.0, 0.0, -100.0), FLinearColor(0.92f, 0.88f, 0.84f, 0.90f),
-            0.03, 2.75, 250.0, 450.0, 1.18, 0.82, 0.90f, false});
+        DirtPlumes.Add({Direction() * 110.0 + FVector(0.0, 0.0, -100.0), FLinearColor(0.92f, 0.90f, 0.88f, 0.76f),
+            0.04, 2.90, 240.0, 445.0, 1.18, 0.80, 0.75f, false});
 
-        ShockRings.Add({0.0, 0.64, 65.0, 880.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(1.0f, 0.92f, 0.78f, 0.90f)});
-        ShockRings.Add({0.10, 0.85, 85.0, 720.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.70f, 0.62f, 0.50f, 0.62f)});
+        // Wide billowing misty pale-grey ground skirt spreading across terrain (Ref 06!)
+        ShockRings.Add({0.0, 1.15, 85.0, 860.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.86f, 0.84f, 0.80f, 0.64f)});
+        ShockRings.Add({0.14, 1.55, 115.0, 760.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.74f, 0.72f, 0.68f, 0.48f)});
 
-        Particles.Reserve(78);
-        for (int32 i = 0; i < 6; ++i)
+        Particles.Reserve(160);
+        for (int32 i = 0; i < 4; ++i)
         {
-            Particles.Add({Direction() * Random.FRandRange(20, 130) + FVector(0, 0, Random.FRandRange(20, 140)),
-                FLinearColor(1.0f, Random.FRandRange(0.70f, 0.90f), 0.28f, 0.98f),
-                Random.FRandRange(0.0f, 0.08f), Random.FRandRange(0.16f, 0.30f),
-                Random.FRandRange(95, 155), Random.FRandRange(240, 360), 1.0,
-                Random.FRandRange(-HalfTurn, HalfTurn), Random.FRandRange(-1.4f, 1.4f), Random.FRand(), 0.52f, false});
+            Particles.Add({Direction() * Random.FRandRange(15, 95) + FVector(0, 0, Random.FRandRange(15, 95)),
+                FLinearColor(1.0f, 0.62f, 0.14f, 0.94f),
+                Random.FRandRange(0.0f, 0.06f), Random.FRandRange(0.12f, 0.19f),
+                Random.FRandRange(88, 138), Random.FRandRange(210, 305), 1.0,
+                Random.FRandRange(-HalfTurn, HalfTurn), Random.FRandRange(-1.2f, 1.2f), Random.FRand(), 0.52f, false});
         }
-        for (int32 i = 0; i < 72; ++i)
-        {
-            const bool bSpark = (i < 48);
-            const FLinearColor Tint = bSpark
-                ? FLinearColor(1.0f, Random.FRandRange(0.50f, 0.80f), 0.14f, 1.0f)
-                : FLinearColor(0.09f, 0.08f, 0.075f, 0.98f);
-            const double Speed = bSpark ? Random.FRandRange(640, 1850) : Random.FRandRange(360, 1080);
-            Particles.Add({Direction() * Speed + FVector(0, 0, Random.FRandRange(180, 920)),
-                Tint, Random.FRandRange(0.0f, 0.12f),
-                bSpark ? Random.FRandRange(0.36f, 0.88f) : Random.FRandRange(0.55f, 1.25f),
-                bSpark ? Random.FRandRange(58, 112) : Random.FRandRange(24, 48),
-                bSpark ? 22.0 : 14.0,
-                bSpark ? 0.085 : 0.32,
-                0.0, 0.0, Random.FRand(), bSpark ? 0.94f : 0.78f, true});
-        }
+        AddArcingEmberTrails(20, 340.0, 960.0, 560.0, 1180.0, 5, -35.0, 0.16);
+        AddDarkDebrisSpecks(32, 260.0, 920.0, 320.0, 880.0, -40.0);
     }
     else if (Style == ERiverfrontImpactStyle::Mortar81mm)
     {
-        // Heavy 81 mm mortar HE round: towering violent earth/dirt geyser + blazing volumetric fireball + 6.8 m shockwave!
+        // Heavy 81 mm mortar HE round: towering sunlit dust geyser + sculpted fireball + 14 arcing ember/smoke trails!
         SetLifeSpan(3.5f);
         PeakLightIntensity = 96000.0f;
-        LightDuration = 0.38;
+        LightDuration = 0.32;
         if (BlastLight)
         {
             BlastLight->SetAttenuationRadius(1950.0f);
-            BlastLight->SetLightColor(FLinearColor(1.0f, 0.62f, 0.22f));
+            BlastLight->SetLightColor(FLinearColor(1.0f, 0.56f, 0.16f));
         }
 
-        DirtPlumes.Add({FVector::ZeroVector, FLinearColor(0.98f, 0.95f, 0.90f, 1.0f),
-            0.0, 2.85, 220.0, 395.0, 1.26, 0.78, 1.25f, false});
-        DirtPlumes.Add({Direction() * 82.0, FLinearColor(0.90f, 0.86f, 0.82f, 0.88f),
-            0.06, 2.50, 175.0, 330.0, 1.12, 0.82, 0.85f, true});
-        FireballPlumes.Add({FVector(0.0, 0.0, 10.0), FLinearColor(1.0f, 0.94f, 0.88f, 0.96f),
-            0.0, 2.35, 195.0, 340.0, 1.05, 0.78, 1.38f, Random.FRand() < 0.5f});
+        DirtPlumes.Add({FVector::ZeroVector, FLinearColor(0.96f, 0.94f, 0.90f, 0.92f),
+            0.0, 2.95, 215.0, 405.0, 1.26, 0.78, 0.95f, false});
+        DirtPlumes.Add({Direction() * 88.0, FLinearColor(0.92f, 0.89f, 0.85f, 0.80f),
+            0.08, 2.65, 170.0, 335.0, 1.14, 0.82, 0.70f, true});
+        FireballPlumes.Add({FVector(0.0, 0.0, 10.0), FLinearColor(1.0f, 0.96f, 0.92f, 0.92f),
+            0.0, 2.55, 190.0, 345.0, 1.08, 0.76, 1.05f, Random.FRand() < 0.5f});
 
-        ShockRings.Add({0.0, 0.54, 52.0, 680.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(1.0f, 0.93f, 0.82f, 0.86f)});
+        ShockRings.Add({0.0, 0.92, 60.0, 680.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.86f, 0.83f, 0.78f, 0.58f)});
 
-        Particles.Reserve(68);
-        for (int32 i = 0; i < 68; ++i)
-        {
-            const bool bHot = (i < 34);
-            const FLinearColor Tint = bHot
-                ? FLinearColor(1.0f, Random.FRandRange(0.64f, 0.92f), 0.28f, 1.0f)
-                : FLinearColor(0.11f, 0.09f, 0.075f, 0.98f);
-            const double Speed = bHot ? Random.FRandRange(650, 1780) : Random.FRandRange(340, 1120);
-            Particles.Add({Direction() * Speed + FVector(0, 0, Random.FRandRange(240, 980)),
-                Tint, Random.FRandRange(0.0f, 0.04f),
-                bHot ? Random.FRandRange(0.32f, 0.74f) : Random.FRandRange(0.50f, 1.15f),
-                bHot ? Random.FRandRange(64, 115) : Random.FRandRange(26, 52),
-                bHot ? 26.0 : 16.0,
-                bHot ? 0.20 : 0.40,
-                0.0, 0.0, Random.FRand(), bHot ? 0.94f : 0.78f, true});
-        }
+        Particles.Reserve(110);
+        AddArcingEmberTrails(14, 300.0, 840.0, 480.0, 1020.0, 5, 22.0, 0.08);
+        AddDarkDebrisSpecks(26, 220.0, 860.0, 300.0, 840.0, 18.0);
     }
     else if (Style == ERiverfrontImpactStyle::GlassShatter)
     {
@@ -550,47 +541,33 @@ void ARiverfrontGrenadeImpact::BeginPlay()
     }
     else
     {
-        // 40 mm M203 / MK 19 HE grenade impact: towering 3D volumetric sunlit earth & dirt geyser hero + brief base flash
-        // + crisp ground shock ring + raining dark earth clods & slim amber sparks!
+        // 40 mm M203 / MK 19 HE grenade impact: crisp tight flash + airy continuously billowing sunlit dust/earth plume
+        // + organic ground dust skirt + raining earth clods & 5 fast arcing ember/smoke trails!
         SetLifeSpan(2.85f);
         PeakLightIntensity = 36000.0f;
-        LightDuration = 0.20;
+        LightDuration = 0.16;
         if (BlastLight)
         {
             BlastLight->SetAttenuationRadius(1250.0f);
-            BlastLight->SetLightColor(FLinearColor(1.0f, 0.66f, 0.26f));
+            BlastLight->SetLightColor(FLinearColor(1.0f, 0.62f, 0.20f));
         }
 
-        DirtPlumes.Add({FVector::ZeroVector, FLinearColor(1.0f, 0.96f, 0.90f, 1.0f),
-            0.0, 2.45, 185.0, 345.0, 1.46, 0.78, 1.25f, false});
-        DirtPlumes.Add({Direction() * 48.0, FLinearColor(0.92f, 0.88f, 0.82f, 0.88f),
-            0.04, 2.15, 145.0, 275.0, 1.22, 0.82, 0.75f, true});
-        FireballPlumes.Add({FVector(0.0, 0.0, 0.0), FLinearColor(1.0f, 0.92f, 0.82f, 0.92f),
-            0.0, 0.68, 90.0, 155.0, 0.88, 0.65, 1.35f, Random.FRand() < 0.5f});
-        ShockRings.Add({0.0, 0.38, 28.0, 350.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.95f, 0.88f, 0.76f, 0.74f)});
+        DirtPlumes.Add({FVector::ZeroVector, FLinearColor(0.98f, 0.96f, 0.92f, 0.90f),
+            0.0, 2.55, 175.0, 335.0, 1.32, 0.78, 0.85f, false});
+        FireballPlumes.Add({FVector(0.0, 0.0, 0.0), FLinearColor(1.0f, 0.95f, 0.88f, 0.82f),
+            0.0, 0.78, 82.0, 152.0, 0.92, 0.68, 1.00f, Random.FRand() < 0.5f});
+        ShockRings.Add({0.0, 0.68, 35.0, 350.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.86f, 0.83f, 0.78f, 0.50f)});
 
-        Particles.Reserve(36);
-        for (int32 i = 0; i < 4; ++i)
+        Particles.Reserve(56);
+        for (int32 i = 0; i < 3; ++i)
         {
-            Particles.Add({Direction() * Random.FRandRange(10, 55) + FVector(0, 0, Random.FRandRange(18, 72)),
-                FLinearColor(1.0f, 0.74f, 0.28f, 0.94f), 0.0, Random.FRandRange(0.08f, 0.14f),
-                Random.FRandRange(38, 62), Random.FRandRange(98, 148), 1.0,
-                Random.FRandRange(-HalfTurn, HalfTurn), Random.FRandRange(-1.4f, 1.4f), Random.FRand(), 0.52f, false});
+            Particles.Add({Direction() * Random.FRandRange(8, 32) + FVector(0, 0, Random.FRandRange(15, 52)),
+                FLinearColor(1.0f, 0.66f, 0.18f, 0.90f), 0.0, Random.FRandRange(0.07f, 0.11f),
+                Random.FRandRange(34, 54), Random.FRandRange(84, 128), 1.0,
+                Random.FRandRange(-HalfTurn, HalfTurn), Random.FRandRange(-1.2f, 1.2f), Random.FRand(), 0.52f, false});
         }
-        for (int32 i = 0; i < 32; ++i)
-        {
-            const bool bSpark = (i < 14);
-            const FLinearColor Tint = bSpark
-                ? FLinearColor(1.0f, Random.FRandRange(0.56f, 0.84f), 0.18f, 1.0f)
-                : FLinearColor(0.14f, 0.11f, 0.085f, 0.96f);
-            const double Speed = bSpark ? Random.FRandRange(480, 1280) : Random.FRandRange(200, 720);
-            Particles.Add({Direction() * Speed + FVector(0, 0, Random.FRandRange(180, 680)),
-                Tint, 0.0, bSpark ? Random.FRandRange(0.18f, 0.42f) : Random.FRandRange(0.35f, 0.82f),
-                bSpark ? Random.FRandRange(34, 62) : Random.FRandRange(18, 34),
-                bSpark ? 14.0 : 10.0,
-                bSpark ? 0.09 : 0.34,
-                0.0, 0.0, Random.FRand(), bSpark ? 0.92f : 0.78f, true});
-        }
+        AddArcingEmberTrails(5, 220.0, 560.0, 340.0, 660.0, 4, 14.0, 0.05);
+        AddDarkDebrisSpecks(18, 160.0, 620.0, 220.0, 620.0, 14.0);
     }
 
     auto InitFlipbookSection = [](UProceduralMeshComponent* Comp, const TArray<FVolPlume>& List,
@@ -747,8 +724,8 @@ void ARiverfrontGrenadeImpact::Tick(float DeltaSeconds)
                 * static_cast<float>(FMath::Clamp(Age / 0.025, 0.0, 1.0))
                 * static_cast<float>(FMath::Clamp((1.0 - Progress) / 0.18, 0.0, 1.0));
             const FLinearColor Col(Plume.Tint.R, Plume.Tint.G, Plume.Tint.B, Alpha);
-            // Taper HDR fire boost slightly as flames cool into billowing black soot
-            const double HdrNow = Plume.HdrGain * FMath::Lerp(1.15, 0.55, Progress);
+            // Decay selective HDR firelight steeply as cloud cools into sculpted sunlit grey/charcoal smoke!
+            const double HdrNow = Plume.HdrGain * FMath::Pow(FMath::Clamp(1.0 - Progress, 0.0, 1.0), 2.2);
             const FVector2D Meta(Frame, HdrNow);
 
             const FVector AxisX = UprightRight * Size;
@@ -889,8 +866,8 @@ void ARiverfrontGrenadeImpact::Tick(float DeltaSeconds)
         const float Alpha = Particle.Tint.A * FMath::Min(1.0, Item.Age / 0.045)
             * FMath::Pow(1.0 - Progress, Particle.bBallistic ? 1.15 : 1.45);
         // True HDR boost passed via UV1.y (M_RPGImpact multiplies Emissive by 1 + 10 * UV1.y, bypassing 8-bit vertex color clamping!)
-        // For AT4 white venturi backblast & muzzle puff, add a clean daylight lift (0.06 -> 1.6x) so sunlit white smoke pops cleanly!
-        const double SmokeLift = (bElevatedAirBurst && Particle.ShaderMode < 0.35f) ? 0.065 : 0.0;
+        // For AT4 white backblast/muzzle puff and arcing pale smoke ribbons, add a clean daylight lift so sunlit mist reads crisply!
+        const double SmokeLift = (Particle.ShaderMode < 0.35f) ? (bElevatedAirBurst ? 0.065 : (Particle.bBallistic ? 0.045 : 0.0)) : 0.0;
         const double HdrChannel = (Particle.ShaderMode >= 0.86f) ? 1.0 : ((Particle.ShaderMode >= 0.35f && Particle.ShaderMode < 0.72f) ? 0.55 : SmokeLift);
         const FLinearColor Col(Particle.Tint.R, Particle.Tint.G, Particle.Tint.B, Alpha);
         const FVector2D Meta(Particle.Seed, HdrChannel);
@@ -1142,7 +1119,7 @@ void ARiverfrontHandGrenade::Tick(float DeltaSeconds)
 namespace
 {
 uint32 NextDynamicSmokeCloudId = 1;
-constexpr int32 SmokePuffCount = 52;
+constexpr int32 SmokePuffCount = 92;
 constexpr int32 SmokeVentPuffCount = 6;
 constexpr double SmokeCm = 100.0;
 }
@@ -1294,19 +1271,19 @@ void ARiverfrontSmokeCloud::Initialize(ARiverfrontEnvironment* InEnvironment, co
         }
         else
         {
-            // 46 layered camera-facing billowing cloud puffs forming a thick cohesive ~8.8 m wide x 4.4 m deep x 3.1 m tall M18 smoke bank
+            // 86 layered camera-facing billowing cloud puffs forming a thick cohesive 4x wider (~32 m wide x 5.2 m deep x 3.4 m tall) M18 smoke bank
             const int32 CurtainIdx = i - SmokeVentPuffCount;
             const int32 CurtainTotal = SmokePuffCount - SmokeVentPuffCount;
             const double LaneT = (CurtainTotal > 1) ? (double(CurtainIdx) / double(CurtainTotal - 1) - 0.5) : 0.0;
             const double EdgeAbs = FMath::Abs(LaneT) * 2.0; // 0 at center, 1 at wings
-            const double WidthY = LaneT * 7.8 + Rng.FRandRange(-0.65f, 0.65f);
-            const double DepthX = Rng.FRandRange(-1.85f, 1.85f) * (1.0 - 0.25 * EdgeAbs);
+            const double WidthY = LaneT * 31.2 + Rng.FRandRange(-1.45f, 1.45f);
+            const double DepthX = Rng.FRandRange(-2.35f, 2.35f) * (1.0 - 0.22 * EdgeAbs);
             const bool bUpperCrown = (CurtainIdx % 3 == 0);
             const double HeightZ = bUpperCrown
-                ? Rng.FRandRange(1.55f, 2.65f) * (1.0 - 0.22 * EdgeAbs)
-                : Rng.FRandRange(0.65f, 1.55f) * (1.0 - 0.14 * EdgeAbs);
-            const double CoreBoost = 1.0 - 0.22 * EdgeAbs;
-            const double BaseR = Rng.FRandRange(2.35f, 3.75f) * CoreBoost;
+                ? Rng.FRandRange(1.75f, 2.95f) * (1.0 - 0.20 * EdgeAbs)
+                : Rng.FRandRange(0.75f, 1.75f) * (1.0 - 0.14 * EdgeAbs);
+            const double CoreBoost = 1.0 - 0.18 * EdgeAbs;
+            const double BaseR = Rng.FRandRange(2.85f, 4.45f) * CoreBoost;
 
             State.bVentPlume = false;
             State.LocalTarget = FVector(DepthX, WidthY, HeightZ);
@@ -1366,9 +1343,9 @@ void ARiverfrontSmokeCloud::Tick(float DeltaSeconds)
         if (Elapsed >= RiverfrontSmokeActiveStart && Elapsed < RiverfrontSmokeActiveEnd)
         {
             const double GrowthT = FMath::SmoothStep(RiverfrontSmokeActiveStart, 2.8, Elapsed);
-            const double LiveRadius = FMath::Lerp(2.4, double(RiverfrontSmokeCloudRadius) + 0.55, GrowthT);
-            const double LiveHalfW = FMath::Lerp(2.3, 4.55, GrowthT);
-            const double LiveHalfD = FMath::Lerp(1.6, 2.35, GrowthT);
+            const double LiveRadius = FMath::Lerp(4.0, double(RiverfrontSmokeCloudRadius) + 0.55, GrowthT);
+            const double LiveHalfW = FMath::Lerp(4.2, 16.5, GrowthT);
+            const double LiveHalfD = FMath::Lerp(1.8, 2.85, GrowthT);
             const FVector2D Origin2D(OriginWorld.X / SmokeCm, OriginWorld.Y / SmokeCm);
             Environment->SetDynamicSmokeCloud(CloudId, Origin2D + DriftOffset2D * 0.65, LiveRadius, CurtainRight, LiveHalfW, LiveHalfD);
             bRegisteredInEnv = true;

@@ -54,6 +54,10 @@ ARiverfrontEnvironment::ARiverfrontEnvironment()
     Water->SetupAttachment(Base);
     Water->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Water->SetCastShadow(false);
+    VillageRoad = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("VillageRoad"));
+    VillageRoad->SetupAttachment(Base);
+    VillageRoad->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    VillageRoad->SetCastShadow(false);
     Canopies = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Canopies"));
     Canopies->SetupAttachment(Base);
     Canopies->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -162,7 +166,7 @@ void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandbo
     // Deep dark crimson blood materials (soaked uniform stain + glossy wet ground blood pool & coagulated center)
     if (UMaterialInterface* BaseSurface = Surfaces.FindRef("Rust"))
     {
-        auto MakeBloodMat = [this, BaseSurface](FName Key, const FLinearColor& Tint, float Roughness)
+        auto MakeTintedMat = [this, BaseSurface](FName Key, const FLinearColor& Tint, float Roughness)
         {
             if (UMaterialInstanceDynamic* Mat = UMaterialInstanceDynamic::Create(BaseSurface, this))
             {
@@ -173,15 +177,24 @@ void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandbo
                 Surfaces.Add(Key, Mat);
             }
         };
-        MakeBloodMat("BloodStain", FLinearColor(0.145f, 0.008f, 0.009f, 1.0f), 0.62f);
-        MakeBloodMat("BloodPool", FLinearColor(0.088f, 0.004f, 0.006f, 1.0f), 0.14f);
-        MakeBloodMat("BloodPoolCore", FLinearColor(0.042f, 0.002f, 0.003f, 1.0f), 0.10f);
-        MakeBloodMat("BurlapDark", FLinearColor(0.32f, 0.27f, 0.18f, 1.0f), 0.92f);
-        MakeBloodMat("Charred", FLinearColor(0.06f, 0.055f, 0.052f, 1.0f), 0.88f);
-        MakeBloodMat("SmokeLight", FLinearColor(0.84f, 0.85f, 0.82f, 1.0f), 0.98f);
-        MakeBloodMat("SmokeMid", FLinearColor(0.70f, 0.72f, 0.70f, 1.0f), 0.98f);
-        MakeBloodMat("SmokeBase", FLinearColor(0.56f, 0.58f, 0.56f, 1.0f), 0.98f);
-        MakeBloodMat("SmokeYellow", FLinearColor(0.96f, 0.82f, 0.14f, 1.0f), 0.42f);
+        MakeTintedMat("BloodStain", FLinearColor(0.145f, 0.008f, 0.009f, 1.0f), 0.62f);
+        MakeTintedMat("BloodPool", FLinearColor(0.088f, 0.004f, 0.006f, 1.0f), 0.14f);
+        MakeTintedMat("BloodPoolCore", FLinearColor(0.042f, 0.002f, 0.003f, 1.0f), 0.10f);
+        MakeTintedMat("BurlapDark", FLinearColor(0.32f, 0.27f, 0.18f, 1.0f), 0.92f);
+        MakeTintedMat("Charred", FLinearColor(0.06f, 0.055f, 0.052f, 1.0f), 0.88f);
+        MakeTintedMat("SmokeLight", FLinearColor(0.84f, 0.85f, 0.82f, 1.0f), 0.98f);
+        MakeTintedMat("SmokeMid", FLinearColor(0.70f, 0.72f, 0.70f, 1.0f), 0.98f);
+        MakeTintedMat("SmokeBase", FLinearColor(0.56f, 0.58f, 0.56f, 1.0f), 0.98f);
+        MakeTintedMat("SmokeYellow", FLinearColor(0.96f, 0.82f, 0.14f, 1.0f), 0.42f);
+        // Afghan valley village mud-brick, cedar timber, limewash & bazaar awning palette
+        MakeTintedMat("Adobe", FLinearColor(0.58f, 0.45f, 0.30f, 1.0f), 0.94f);
+        MakeTintedMat("AdobeLight", FLinearColor(0.70f, 0.58f, 0.42f, 1.0f), 0.92f);
+        MakeTintedMat("AdobeDark", FLinearColor(0.43f, 0.32f, 0.20f, 1.0f), 0.95f);
+        MakeTintedMat("Timber", FLinearColor(0.25f, 0.16f, 0.09f, 1.0f), 0.88f);
+        MakeTintedMat("MosqueWhite", FLinearColor(0.84f, 0.80f, 0.72f, 1.0f), 0.85f);
+        MakeTintedMat("BazaarBlue", FLinearColor(0.15f, 0.27f, 0.42f, 1.0f), 0.90f);
+        MakeTintedMat("BazaarOchre", FLinearColor(0.68f, 0.42f, 0.14f, 1.0f), 0.90f);
+        MakeTintedMat("BazaarCrimson", FLinearColor(0.48f, 0.12f, 0.10f, 1.0f), 0.90f);
     }
 
     const FString USFolder = TEXT("/Game/Riverfront/Infantry/US/");
@@ -244,7 +257,8 @@ void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandbo
         TEXT("/Game/Riverfront/Materials/MI_InfantryOpfor.MI_InfantryOpfor")));
 
     for (const TCHAR* Name : {TEXT("SM_Wreck_Hilux"), TEXT("SM_Wreck_T72"), TEXT("SM_Wreck_BMP2"),
-        TEXT("SM_CamoNet"), TEXT("SM_DenseBrush"), TEXT("SM_Cornfield")})
+        TEXT("SM_CamoNet"), TEXT("SM_DenseBrush"), TEXT("SM_Cornfield"),
+        TEXT("SM_SandbagEmplacement"), TEXT("SM_SandbagDamaged"), TEXT("SM_SandbagDestroyed")})
     {
         const FString Path = FString::Printf(TEXT("/Game/Riverfront/CoverProps/%s.%s"), Name, Name);
         if (UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *Path))
@@ -254,6 +268,27 @@ void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandbo
         else
         {
             UE_LOG(LogTemp, Warning, TEXT("Missing cover prop mesh %s"), *Path);
+        }
+    }
+
+    for (const TCHAR* Name : {TEXT("SM_AfghanHouse"), TEXT("SM_AfghanWallSegment"), TEXT("SM_ConcreteCulvert"),
+        TEXT("SM_AfghanBoulder"), TEXT("SM_DryGrassClump"), TEXT("SM_PoplarTree")})
+    {
+        const FString Path = FString::Printf(TEXT("/Game/Riverfront/AfghanVillage/%s.%s"), Name, Name);
+        if (UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *Path))
+        {
+            CoverPropMeshes.Add(FName(Name), Mesh);
+        }
+    }
+    for (const TPair<const TCHAR*, const TCHAR*>& MatPair : {
+        TPair<const TCHAR*, const TCHAR*>(TEXT("AfghanMudPlaster"), TEXT("M_AfghanMudPlaster")),
+        TPair<const TCHAR*, const TCHAR*>(TEXT("AfghanRiverStone"), TEXT("M_AfghanRiverStone")),
+        TPair<const TCHAR*, const TCHAR*>(TEXT("AfghanTimber"), TEXT("M_AfghanTimber"))})
+    {
+        const FString Path = FString::Printf(TEXT("/Game/Riverfront/AfghanVillage/%s.%s"), MatPair.Value, MatPair.Value);
+        if (UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, *Path))
+        {
+            Surfaces.Add(FName(MatPair.Key), Mat);
         }
     }
 
@@ -285,6 +320,15 @@ void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandbo
         BuildSandboxGrid();
         BuildLighting();
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SANDBOX_READY size=%.0fm"), SandboxSize);
+    }
+    else if (IsAfghanVillage())
+    {
+        PlayableBounds = FBox2D(FVector2D(-140.0, -110.0), FVector2D(140.0, 110.0));
+        BuildAfghanVillageTerrain();
+        BuildAfghanVillage();
+        BuildAfghanVillageVegetation();
+        BuildAfghanVillageLighting();
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AFGHAN_VILLAGE_READY batches=%d"), Batches.Num());
     }
     else
     {
@@ -337,11 +381,110 @@ float ARiverfrontEnvironment::Height(float X, float Y)
     return FMath::Lerp(-2.2 - 0.04 * FMath::Min(20.0, FMath::Abs(BankDistance)), Grade + Outside * GroundNoise + Hill, Land);
 }
 
+static float VillageRoadCenterY(float X)
+{
+    return 3.2f * FMath::Sin(X / 34.0f) + 1.4f * FMath::Cos(X / 15.0f) - 0.5f;
+}
+
+float ARiverfrontEnvironment::VillageStreamCenterY(float X)
+{
+    return -26.0f + 7.5f * FMath::Sin(X / 48.0f) + 2.5f * FMath::Cos(X / 21.0f);
+}
+
+float ARiverfrontEnvironment::VillageHeight(float X, float Y)
+{
+    // Shallow rocky wadi/stream running E-W across the southern valley floor
+    const double StreamY = VillageStreamCenterY(X);
+    const double StreamDist = FMath::Abs(Y - StreamY) - 4.4;
+    const double FordWeight = 1.0 - Ease(4.0, 9.5, FMath::Abs(X + 48.0));
+    const double StreamDepth = FMath::Lerp(1.08, 1.62, FordWeight);
+    const double Land = Ease(-2.2, 3.2, StreamDist);
+
+    // Winding sunken dirt village road (with twin shallow wheel ruts)
+    const double RoadY = VillageRoadCenterY(X);
+    const double RoadEdgeNoise = FMath::PerlinNoise2D(FVector2D(X * 0.14, Y * 0.14)) * 0.55;
+    const double RoadDist = FMath::Abs(Y - RoadY) + RoadEdgeNoise;
+    const double RoadMask = (1.0 - Ease(126.0, 140.0, FMath::Abs(X))) * Ease(1.2, 3.2, FMath::Abs(Y - StreamY) - 4.5);
+    const double InRoad = 1.0 - Ease(2.6, 3.8, RoadDist);
+    const double WheelRuts = (1.0 - Ease(0.25, 0.75, FMath::Abs(FMath::Abs(Y - RoadY) - 1.15))) * 0.06;
+    const double RoadDip = RoadMask * (InRoad * 0.10 + WheelRuts);
+
+    // Deep, wide roadside drainage ditches (1.25m deep, ~2.7m flat bottom, ~5.1m top width) following the winding road!
+    const double NorthDitchGap = (X > -5.0 && X < 25.0) ? 0.0 : 1.0;
+    const double SouthDitchGap = (X > 11.0 && X < 25.0) ? 0.0 : 1.0;
+    const double NorthDitch = NorthDitchGap * (1.0 - Ease(1.35, 2.55, FMath::Abs(Y - (RoadY + 6.4))));
+    const double SouthDitch = SouthDitchGap * (1.0 - Ease(1.35, 2.55, FMath::Abs(Y - (RoadY - 6.4))));
+
+    // Deep irrigation / aggregation ditches feeding fields & orchards (1.10m deep, ~2.5m bottom)
+    const double WestIrrig = (X > -102.0 && X < -52.0) ? (1.0 - Ease(1.25, 2.35, FMath::Abs(Y + 14.5 + 1.2 * FMath::Sin(X * 0.09)))) : 0.0;
+    const double EastIrrig = (X > 32.0 && X < 96.0) ? (1.0 - Ease(1.25, 2.35, FMath::Abs(Y + 14.5 + 1.2 * FMath::Cos(X * 0.09)))) : 0.0;
+    const double SouthFeeder = (Y > -54.0 && Y < -30.0) ? (1.0 - Ease(1.25, 2.35, FMath::Abs(X - 40.0 - 1.5 * FMath::Sin(Y * 0.11)))) : 0.0;
+
+    // Natural erosion gulleys cutting down from the foothills (1.30m deep)
+    const double Gulley1 = (Y > 14.0 && Y < 108.0) ? (1.0 - Ease(1.5, 3.2, FMath::Abs(X + 92.0 - 5.0 * FMath::Sin(Y * 0.07)))) : 0.0;
+    const double Gulley2 = (Y > -105.0 && Y < -35.0) ? (1.0 - Ease(1.5, 3.3, FMath::Abs(X + 16.0 + 6.0 * FMath::Cos(Y * 0.06)))) : 0.0;
+    const double Gulley3 = (Y > 20.0 && Y < 108.0) ? (1.0 - Ease(1.5, 3.2, FMath::Abs(X - 86.0 + 4.5 * FMath::Sin(Y * 0.08)))) : 0.0;
+
+    const double DitchDip = RoadMask * FMath::Max(NorthDitch, SouthDitch) * 1.25
+        + FMath::Max(FMath::Max(WestIrrig, EastIrrig), SouthFeeder) * 1.10
+        + FMath::Max(FMath::Max(Gulley1, Gulley2), Gulley3) * 1.30;
+
+    // Subtle natural micro-undulation outside paved roads/pads
+    const double MicroRelief = FMath::PerlinNoise2D(FVector2D(X * 0.065, Y * 0.065)) * 0.07;
+
+    // Steep Hindu Kush valley walls rising outside the ~280x220m village floor
+    const double RimX = Ease(142.0, 260.0, FMath::Abs(X));
+    const double RimY = Ease(112.0, 225.0, FMath::Abs(Y));
+    const double ValleyRim = FMath::Max(RimX, RimY);
+    const double RidgeNoise = FMath::Max(0.0, FMath::PerlinNoise2D(FVector2D(X * 0.011 + 3.1, Y * 0.011 - 1.7)) + 0.55);
+    const double CragNoise = FMath::PerlinNoise2D(FVector2D(X * 0.032, Y * 0.032)) * 5.2;
+    const double NorthPeak = 52.0 * FMath::Exp(-FMath::Square((X - 35.0) / 145.0) - FMath::Square((Y - 275.0) / 105.0));
+    const double SouthPeak = 46.0 * FMath::Exp(-FMath::Square((X + 55.0) / 150.0) - FMath::Square((Y + 265.0) / 100.0));
+    const double EastPeak = 64.0 * FMath::Exp(-FMath::Square((X - 320.0) / 120.0) - FMath::Square((Y - 10.0) / 190.0));
+    const double WestPeak = 42.0 * FMath::Exp(-FMath::Square((X + 310.0) / 125.0) - FMath::Square((Y + 20.0) / 180.0));
+    const double Mountains = ValleyRim * (30.0 * RidgeNoise + CragNoise + NorthPeak + SouthPeak + EastPeak + WestPeak) * Ease(1.0, 18.0, StreamDist);
+
+    return FMath::Lerp(StreamDepth, Grade + MicroRelief - RoadDip - DitchDip + Mountains, Land);
+}
+
+float ARiverfrontEnvironment::VillageHeightWithPits(float X, float Y) const
+{
+    double Z = VillageHeight(X, Y);
+    for (const FVector2D& Pit : FoxholePits)
+    {
+        const double D = FVector2D::Distance(FVector2D(X, Y), Pit);
+        if (D < 3.6)
+        {
+            // Real excavated pit (-1.05m deep inside R <= 1.45m) + heaped soil berm (+0.38m around R ~= 2.15m)
+            const double PitCarve = (1.0 - Ease(1.15, 2.05, D)) * 1.05;
+            const double BermBump = FMath::Exp(-FMath::Square((D - 2.25) / 0.65)) * 0.38;
+            Z = Z - PitCarve + BermBump;
+        }
+    }
+    return static_cast<float>(Z);
+}
+
 float ARiverfrontEnvironment::SurfaceZ(FVector2D Position) const
 {
     if (IsSandbox())
     {
         return Grade;
+    }
+    if (IsAfghanVillage())
+    {
+        const double BridgeStreamY = VillageStreamCenterY(18.0f);
+        if (FMath::Abs(Position.X - 18.0) < 3.6 && FMath::Abs(Position.Y - BridgeStreamY) < 7.2)
+        {
+            return Grade + 0.45f;
+        }
+        for (const FBox2D& Area : PavedAreas)
+        {
+            if (Area.IsInside(Position))
+            {
+                return Grade + 0.04f;
+            }
+        }
+        return VillageHeightWithPits(Position.X, Position.Y);
     }
     if (FMath::Abs(Position.Y - BridgeY) < BridgeHalfWidth && Position.X > 29 && Position.X < 91)
     {
@@ -359,7 +502,7 @@ float ARiverfrontEnvironment::SurfaceZ(FVector2D Position) const
 
 bool ARiverfrontEnvironment::CanMoveTo(FVector2D Position, float Clearance) const
 {
-    if (IsSandbox())
+    if (IsSandbox() || IsAfghanVillage())
     {
         if (Position.X < PlayableBounds.Min.X + Clearance || Position.X > PlayableBounds.Max.X - Clearance ||
             Position.Y < PlayableBounds.Min.Y + Clearance || Position.Y > PlayableBounds.Max.Y - Clearance)
@@ -385,6 +528,13 @@ bool ARiverfrontEnvironment::CanMoveTo(FVector2D Position, float Clearance) cons
     {
         return false;
     }
+    if (IsAfghanVillage())
+    {
+        return SurfaceZ(Position) > 0.55f && FMath::Abs(Position.Y - VillageStreamCenterY(Position.X)) > 2.2
+            ? true
+            : (FMath::Abs(Position.X - 18.0) < 3.6 && FMath::Abs(Position.Y - VillageStreamCenterY(18.0f)) < 7.2)
+                || (FMath::Abs(Position.X + 48.0) < 6.0);
+    }
     return IsSandbox() || SurfaceZ(Position) > 1.15f;
 }
 
@@ -407,6 +557,7 @@ const TCHAR* ARiverfrontEnvironment::CoverTypeLabel(ERiverfrontCoverType Type)
     case ERiverfrontCoverType::HiluxWreck: return TEXT("HILUX WRECK");
     case ERiverfrontCoverType::T72Wreck: return TEXT("T-72 WRECK");
     case ERiverfrontCoverType::BMP2Wreck: return TEXT("BMP-2 WRECK");
+    case ERiverfrontCoverType::Foxhole: return TEXT("FOXHOLE");
     default: return TEXT("COVER");
     }
 }
@@ -439,6 +590,10 @@ bool ARiverfrontEnvironment::EvaluateCover(FVector2D DefenderPos, FVector2D Atta
     bool bFound = false;
     for (const FRiverfrontCoverEntry& Entry : CoverEntries)
     {
+        if (Entry.DamageStage >= 2)
+        {
+            continue;
+        }
         const bool bNear = Entry.Bounds.ExpandBy(3.8).IsInside(DefenderPos);
         const bool bAttackerOutside = !Entry.Bounds.ExpandBy(1.5).IsInside(AttackerPos);
         if (!bNear || !bAttackerOutside)
@@ -480,6 +635,30 @@ bool ARiverfrontEnvironment::EvaluateCover(FVector2D DefenderPos, FVector2D Atta
             }
         }
     }
+
+    // Hard building/compound wall cover when stacked along an exterior wall
+    for (const FBox2D& Building : Obstacles)
+    {
+        if (Building.ExpandBy(3.4).IsInside(DefenderPos) &&
+            !Building.ExpandBy(0.4).IsInside(AttackerPos) &&
+            RiverfrontSegmentHitsBox(AttackerPos, DefenderPos, Building.ExpandBy(0.05)))
+        {
+            OutType = ERiverfrontCoverType::JerseyWall;
+            OutSmallArmsMult = 0.25f;
+            OutBlastMult = 0.45f;
+            return true;
+        }
+    }
+
+    // Terrain depression defilade (deep roadside ditches, irrigation channels & erosion gulleys)
+    if (IsAfghanVillage() && FVector2D::DistSquared(DefenderPos, AttackerPos) > 64.0 &&
+        VillageHeight(DefenderPos.X, DefenderPos.Y) <= Grade - 0.40f)
+    {
+        OutType = ERiverfrontCoverType::RubblePile;
+        OutSmallArmsMult = 0.40f;
+        OutBlastMult = 0.60f;
+        return true;
+    }
     return false;
 }
 
@@ -489,6 +668,49 @@ bool ARiverfrontEnvironment::IsInDirectionalCover(FVector2D DefenderPos, FVector
     float UnusedSmall = 1.0f;
     float UnusedBlast = 1.0f;
     return EvaluateCover(DefenderPos, AttackerPos, UnusedType, UnusedSmall, UnusedBlast);
+}
+
+bool ARiverfrontEnvironment::IsBlastBlockedByHardCover(FVector2D VictimPos, FVector2D BlastPos, ERiverfrontCoverType& OutType) const
+{
+    OutType = ERiverfrontCoverType::JerseyWall;
+    auto CheckBarrier = [&](const FBox2D& Bounds, const FVector2D& Center, bool bOmni) -> bool
+    {
+        if (!Bounds.ExpandBy(3.8).IsInside(VictimPos) || Bounds.ExpandBy(0.28).IsInside(BlastPos))
+        {
+            return false;
+        }
+        const bool bOppositeSide = bOmni
+            || FVector2D::DotProduct(VictimPos - Center, BlastPos - Center) < 0.0;
+        return bOppositeSide && RiverfrontSegmentHitsBox(BlastPos, VictimPos, Bounds.ExpandBy(0.06));
+    };
+
+    if (!CoverEntries.IsEmpty())
+    {
+        for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+        {
+            // Only intact or partially intact standing hard cover (>= 0.85 m) blocks 40 mm shrapnel from the front
+            if (Entry.DamageStage >= 2 || Entry.HeightM < 0.85f)
+            {
+                continue;
+            }
+            if (CheckBarrier(Entry.Bounds, Entry.Center, Entry.bOmnidirectional))
+            {
+                OutType = Entry.Type;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    for (const FBox2D& Barrier : LowCover)
+    {
+        if (CheckBarrier(Barrier, Barrier.GetCenter(), false))
+        {
+            OutType = ERiverfrontCoverType::JerseyWall;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool ARiverfrontEnvironment::EvaluateConcealment(FVector2D Position, ERiverfrontConcealmentType& OutType,
@@ -682,6 +904,146 @@ bool ARiverfrontEnvironment::FindCoverWallNear(FVector2D AnchorPos, FVector2D Th
         }
     }
     return bFound;
+}
+
+bool ARiverfrontEnvironment::FindAlternateCoverWallNear(FVector2D AnchorPos, FVector2D ThreatDir, FVector2D ExcludeCenter,
+    double MaxRadius, FBox2D& OutBarrier, FVector2D& OutSafeCenter, FVector2D& OutSafeNormal,
+    FVector2D& OutAlongWall, double& OutWallLength) const
+{
+    const FVector2D Threat = ThreatDir.IsNearlyZero() ? FVector2D(1.0, 0.0) : ThreatDir.GetSafeNormal();
+    double BestDistSq = FMath::Square(MaxRadius);
+    const double ExcludeDistSq = FMath::Square(2.6);
+    bool bFound = false;
+
+    for (const FBox2D& Barrier : LowCover)
+    {
+        const FVector2D Center = Barrier.GetCenter();
+        const FVector2D Size = Barrier.GetSize();
+        const bool bLongY = Size.Y >= Size.X;
+        const double WallLen = bLongY ? Size.Y : Size.X;
+        const double HalfThick = (bLongY ? Size.X : Size.Y) * 0.5;
+        if (WallLen < 2.0)
+        {
+            continue;
+        }
+        const FVector2D AxisNormal = bLongY ? FVector2D(1.0, 0.0) : FVector2D(0.0, 1.0);
+        const double Align = FVector2D::DotProduct(AxisNormal, Threat);
+        if (FMath::Abs(Align) < 0.25)
+        {
+            continue;
+        }
+        const FVector2D SafeNormal = (Align > 0.0) ? -AxisNormal : AxisNormal;
+        const FVector2D Along = bLongY ? FVector2D(0.0, 1.0) : FVector2D(1.0, 0.0);
+        const FVector2D SafeCenter = Center + SafeNormal * (HalfThick + 0.64);
+        if (FVector2D::DistSquared(SafeCenter, ExcludeCenter) < ExcludeDistSq)
+        {
+            continue;
+        }
+        const double DistSq = FVector2D::DistSquared(AnchorPos, SafeCenter);
+        if (DistSq < BestDistSq && CanMoveTo(SafeCenter, 0.25f))
+        {
+            BestDistSq = DistSq;
+            OutBarrier = Barrier;
+            OutSafeCenter = SafeCenter;
+            OutSafeNormal = SafeNormal;
+            OutAlongWall = Along;
+            OutWallLength = WallLen;
+            bFound = true;
+        }
+    }
+    return bFound;
+}
+
+bool ARiverfrontEnvironment::FindBuildingWallNear(FVector2D TargetPos, FVector2D ApproachFrom, FBox2D& OutBuilding,
+    FVector2D& OutWallNormal, FVector2D& OutAlongWall, FVector2D& OutWallCenter, double& OutWallLength) const
+{
+    double BestDistSq = FMath::Square(4.5);
+    bool bFound = false;
+
+    for (const FBox2D& Building : Obstacles)
+    {
+        const FVector2D BSize = Building.GetSize();
+        if (BSize.X < 2.2 && BSize.Y < 2.2)
+        {
+            continue;
+        }
+        // Check all 4 exterior faces of the building/compound wall
+        struct FFace { FVector2D Center; FVector2D Normal; FVector2D Along; double Len; };
+        const FVector2D C = Building.GetCenter();
+        const double HX = BSize.X * 0.5;
+        const double HY = BSize.Y * 0.5;
+        const FFace Faces[4] = {
+            {{C.X - HX, C.Y}, {-1.0, 0.0}, {0.0, 1.0}, BSize.Y},
+            {{C.X + HX, C.Y}, { 1.0, 0.0}, {0.0, 1.0}, BSize.Y},
+            {{C.X, C.Y - HY}, {0.0, -1.0}, {1.0, 0.0}, BSize.X},
+            {{C.X, C.Y + HY}, {0.0,  1.0}, {1.0, 0.0}, BSize.X},
+        };
+        for (const FFace& Face : Faces)
+        {
+            if (Face.Len < 2.6)
+            {
+                continue;
+            }
+            const double AlongProj = FMath::Clamp(FVector2D::DotProduct(TargetPos - Face.Center, Face.Along),
+                -Face.Len * 0.5, Face.Len * 0.5);
+            const FVector2D ClosestOnFace = Face.Center + Face.Along * AlongProj;
+            const FVector2D StackSpot = ClosestOnFace + Face.Normal * 1.08;
+            const double DistSq = FVector2D::DistSquared(TargetPos, ClosestOnFace);
+            // Prefer the face on the side the player clicked / approached from
+            const double SideDot = FVector2D::DotProduct(TargetPos - Face.Center, Face.Normal);
+            const double ApproachDot = FVector2D::DotProduct(ApproachFrom - Face.Center, Face.Normal);
+            if (DistSq < BestDistSq && (SideDot > -0.6 || ApproachDot > 0.0) && CanMoveTo(StackSpot, 0.22f))
+            {
+                BestDistSq = DistSq;
+                OutBuilding = Building;
+                OutWallNormal = Face.Normal;
+                OutAlongWall = Face.Along;
+                OutWallCenter = Face.Center + Face.Normal * 1.08;
+                OutWallLength = Face.Len;
+                bFound = true;
+            }
+        }
+    }
+    return bFound;
+}
+
+bool ARiverfrontEnvironment::AddFoxhole(FVector2D Center, FVector2D FacingDir)
+{
+    if (!CanMoveTo(Center, 0.75f))
+    {
+        return false;
+    }
+    for (const FRiverfrontCoverEntry& Existing : CoverEntries)
+    {
+        if (FVector2D::DistSquared(Existing.Center, Center) < FMath::Square(2.4))
+        {
+            return false;
+        }
+    }
+    FRiverfrontCoverEntry Entry;
+    Entry.Center = Center;
+    const FVector2D Dir = FacingDir.IsNearlyZero() ? FVector2D(1.0, 0.0) : FacingDir.GetSafeNormal();
+    Entry.bNorthSouth = FMath::Abs(Dir.X) >= FMath::Abs(Dir.Y);
+    Entry.FacingSign = Entry.bNorthSouth ? (Dir.X >= 0.0 ? 1 : -1) : (Dir.Y >= 0.0 ? 1 : -1);
+    Entry.Type = ERiverfrontCoverType::Foxhole;
+    Entry.Size = FVector2D(3.8, 3.8);
+    Entry.SmallArmsMult = 0.30f;
+    Entry.BlastMult = 0.45f;
+    Entry.bOmnidirectional = true;
+    Entry.HeightM = 1.05f;
+    Entry.MaxHitPoints = 180;
+    Entry.HitPoints = Entry.MaxHitPoints;
+    Entry.Bounds = FBox2D(Center - Entry.Size * 0.5, Center + Entry.Size * 0.5);
+    CoverEntries.Add(Entry);
+    FoxholePits.Add(Center);
+    if (IsAfghanVillage())
+    {
+        BuildAfghanVillageTerrain();
+    }
+    EmitCoverEntryVisuals(Entry);
+    FlushSandboxPropBatches();
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FOXHOLE_DUG x=%.1f y=%.1f"), Center.X, Center.Y);
+    return true;
 }
 
 bool ARiverfrontEnvironment::FindCoverWallAheadOnLane(FVector2D TeamPos, FVector2D RouteOrigin, FVector2D Forward, FVector2D Right,
@@ -896,6 +1258,10 @@ FRiverfrontBulletHit ARiverfrontEnvironment::TraceBulletImpact(const FVector& Mu
     {
         for (const FRiverfrontCoverEntry& Entry : CoverEntries)
         {
+            if (Entry.DamageStage >= 2)
+            {
+                continue;
+            }
             ERiverfrontImpactSurface Surf = ERiverfrontImpactSurface::Concrete;
             bool bPockmark = true;
             switch (Entry.Type)
@@ -988,18 +1354,54 @@ FRiverfrontBulletHit ARiverfrontEnvironment::TraceBulletImpact(const FVector& Mu
     return Hit;
 }
 
+void ARiverfrontEnvironment::RebuildBulletPockmarks()
+{
+    BulletPockmarkCount = BulletPockmarks.Num();
+    if (BulletPockmarkOuterMesh)
+    {
+        BulletPockmarkOuterMesh->ClearInstances();
+        for (const FRiverfrontBulletPockmark& Mark : BulletPockmarks)
+        {
+            BulletPockmarkOuterMesh->AddInstance(Mark.OuterTransform);
+        }
+        BulletPockmarkOuterMesh->BuildTreeIfOutdated(false, true);
+    }
+    if (BulletPockmarkCoreMesh)
+    {
+        BulletPockmarkCoreMesh->ClearInstances();
+        for (const FRiverfrontBulletPockmark& Mark : BulletPockmarks)
+        {
+            BulletPockmarkCoreMesh->AddInstance(Mark.CoreTransform);
+        }
+        BulletPockmarkCoreMesh->BuildTreeIfOutdated(false, true);
+    }
+}
+
 void ARiverfrontEnvironment::AddBulletPockmark(const FVector& WorldPosCm, const FVector& Normal, ERiverfrontImpactSurface Surface)
 {
     if (!BulletPockmarkOuterMesh || !BulletPockmarkCoreMesh)
     {
         return;
     }
-    // Cap total persistent pockmarks to keep battles fast while retaining rich visual battle scarring
     constexpr int32 MaxPockmarks = 420;
-    if (BulletPockmarkCount >= MaxPockmarks)
+    constexpr double PockmarkLifetimeSec = 180.0;
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+
+    bool bNeedsRebuild = false;
+    const int32 RemovedExpired = BulletPockmarks.RemoveAll([Now, PockmarkLifetimeSec](const FRiverfrontBulletPockmark& Mark)
     {
-        return;
+        return (Now - Mark.CreatedAt) >= PockmarkLifetimeSec;
+    });
+    if (RemovedExpired > 0)
+    {
+        bNeedsRebuild = true;
     }
+    while (BulletPockmarks.Num() >= MaxPockmarks)
+    {
+        BulletPockmarks.RemoveAt(0);
+        bNeedsRebuild = true;
+    }
+
     const FVector N = Normal.IsNearlyZero() ? FVector::UpVector : Normal.GetSafeNormal();
     const FRotator Orient = FRotationMatrix::MakeFromZ(N).Rotator();
     const double OuterDiam = (Surface == ERiverfrontImpactSurface::Concrete)
@@ -1007,16 +1409,61 @@ void ARiverfrontEnvironment::AddBulletPockmark(const FVector& WorldPosCm, const 
         : ((Surface == ERiverfrontImpactSurface::Metal) ? FMath::FRandRange(0.055f, 0.085f) : FMath::FRandRange(0.075f, 0.115f));
     const double CoreDiam = OuterDiam * FMath::FRandRange(0.48f, 0.62f);
 
-    // Subtle spall ring + deep dark impact hole flush to the struck face (proud by ~0.7..1.0 cm to prevent Z-fighting)
-    BulletPockmarkOuterMesh->AddInstance(FTransform(Orient, WorldPosCm + N * 0.75, FVector(OuterDiam, OuterDiam * FMath::FRandRange(0.82f, 1.18f), 0.014)));
-    BulletPockmarkCoreMesh->AddInstance(FTransform(Orient, WorldPosCm + N * 1.15, FVector(CoreDiam, CoreDiam * FMath::FRandRange(0.84f, 1.16f), 0.016)));
-    BulletPockmarkOuterMesh->BuildTreeIfOutdated(false, true);
-    BulletPockmarkCoreMesh->BuildTreeIfOutdated(false, true);
-    ++BulletPockmarkCount;
+    FRiverfrontBulletPockmark NewMark;
+    NewMark.OuterTransform = FTransform(Orient, WorldPosCm + N * 0.75, FVector(OuterDiam, OuterDiam * FMath::FRandRange(0.82f, 1.18f), 0.014));
+    NewMark.CoreTransform = FTransform(Orient, WorldPosCm + N * 1.15, FVector(CoreDiam, CoreDiam * FMath::FRandRange(0.84f, 1.16f), 0.016));
+    NewMark.PosMetres = FVector2D(WorldPosCm.X / Metre, WorldPosCm.Y / Metre);
+    NewMark.CreatedAt = Now;
+    BulletPockmarks.Add(NewMark);
+
+    if (bNeedsRebuild)
+    {
+        RebuildBulletPockmarks();
+    }
+    else
+    {
+        BulletPockmarkOuterMesh->AddInstance(NewMark.OuterTransform);
+        BulletPockmarkCoreMesh->AddInstance(NewMark.CoreTransform);
+        BulletPockmarkOuterMesh->BuildTreeIfOutdated(false, true);
+        BulletPockmarkCoreMesh->BuildTreeIfOutdated(false, true);
+        BulletPockmarkCount = BulletPockmarks.Num();
+    }
+}
+
+void ARiverfrontEnvironment::ClearBulletPockmarksInBounds(const FBox2D& BoundsMetres)
+{
+    const FBox2D Expanded = BoundsMetres.ExpandBy(0.55);
+    const int32 Removed = BulletPockmarks.RemoveAll([&Expanded](const FRiverfrontBulletPockmark& Mark)
+    {
+        return Expanded.IsInside(Mark.PosMetres);
+    });
+    if (Removed > 0)
+    {
+        RebuildBulletPockmarks();
+    }
+}
+
+void ARiverfrontEnvironment::TickBulletPockmarks(double Now)
+{
+    if (BulletPockmarks.IsEmpty() || Now < NextPockmarkCleanupAt)
+    {
+        return;
+    }
+    NextPockmarkCleanupAt = Now + 2.5;
+    constexpr double PockmarkLifetimeSec = 180.0;
+    const int32 Removed = BulletPockmarks.RemoveAll([Now, PockmarkLifetimeSec](const FRiverfrontBulletPockmark& Mark)
+    {
+        return (Now - Mark.CreatedAt) >= PockmarkLifetimeSec;
+    });
+    if (Removed > 0)
+    {
+        RebuildBulletPockmarks();
+    }
 }
 
 void ARiverfrontEnvironment::ClearBulletPockmarks()
 {
+    BulletPockmarks.Reset();
     BulletPockmarkCount = 0;
     if (BulletPockmarkOuterMesh)
     {
@@ -1073,6 +1520,22 @@ void ARiverfrontEnvironment::ClearBlastCraters()
 FRiverfrontShelterSpot ARiverfrontEnvironment::FindInfantryShelter(FVector2D Position, FVector2D Facing) const
 {
     FRiverfrontShelterSpot Best{Position};
+    // Pull soldiers inside nearby dug Foxhole fighting pits
+    for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+    {
+        if (Entry.Type == ERiverfrontCoverType::Foxhole && Entry.DamageStage < 2 &&
+            FVector2D::DistSquared(Position, Entry.Center) <= FMath::Square(4.2))
+        {
+            const FVector2D ToCenter = Entry.Center - Position;
+            const FVector2D InsideSpot = (ToCenter.Size() > 0.95)
+                ? (Entry.Center - ToCenter.GetSafeNormal() * 0.72)
+                : Position;
+            if (CanMoveTo(InsideSpot, 0.18f))
+            {
+                return {FMath::Lerp(Position, InsideSpot, 0.88), ERiverfrontShelter::Cover};
+            }
+        }
+    }
     double BestDistance = FMath::Square(3.8);
     for (const FBox2D& Barrier : LowCover)
     {
@@ -1093,6 +1556,38 @@ FRiverfrontShelterSpot ARiverfrontEnvironment::FindInfantryShelter(FVector2D Pos
     if (Best.Kind == ERiverfrontShelter::Cover)
     {
         return Best;
+    }
+
+    // Pull infantry into deep roadside ditches, irrigation channels & erosion gulleys for defilade
+    if (IsAfghanVillage())
+    {
+        double BestDitchDistSq = FMath::Square(4.2);
+        FVector2D BestDitchSpot = Position;
+        bool bFoundDitch = false;
+        for (int32 DirIdx = 0; DirIdx < 8; ++DirIdx)
+        {
+            const double Ang = (UE_TWO_PI / 8.0) * DirIdx;
+            const FVector2D Dir(FMath::Cos(Ang), FMath::Sin(Ang));
+            for (double StepDist : {1.2, 2.4, 3.6})
+            {
+                const FVector2D Probe = Position + Dir * StepDist;
+                if (VillageHeight(Probe.X, Probe.Y) <= Grade - 0.42f && CanMoveTo(Probe, 0.19f))
+                {
+                    const double D2 = FVector2D::DistSquared(Position, Probe);
+                    if (D2 < BestDitchDistSq)
+                    {
+                        BestDitchDistSq = D2;
+                        BestDitchSpot = Probe;
+                        bFoundDitch = true;
+                    }
+                    break;
+                }
+            }
+        }
+        if (bFoundDitch)
+        {
+            return {BestDitchSpot, ERiverfrontShelter::Cover};
+        }
     }
 
     BestDistance = FMath::Square(3.4);
@@ -1246,6 +1741,18 @@ void ARiverfrontEnvironment::BuildSandboxTerrain()
     Ground->SetMaterial(0, GetSurface("Grass"));
 }
 
+void ARiverfrontEnvironment::SetSandboxGridVisible(bool bVisible)
+{
+    if (SandboxGridMesh)
+    {
+        SandboxGridMesh->SetVisibility(bVisible);
+    }
+    if (SandboxBorderMesh)
+    {
+        SandboxBorderMesh->SetVisibility(bVisible);
+    }
+}
+
 void ARiverfrontEnvironment::BuildSandboxGrid()
 {
     SandboxGridMesh->ClearInstances();
@@ -1306,6 +1813,26 @@ void ARiverfrontEnvironment::SandboxPropPiece(ERiverShape Shape, FName Surface, 
     Batch->AddInstance(FTransform(Rotation, Position * Metre, Size));
 }
 
+void ARiverfrontEnvironment::SandboxCoverPiece(ERiverShape Shape, FName Surface, FVector Position, FVector Size, FRotator Rotation)
+{
+    const FName BatchName(*FString::Printf(TEXT("SBC_%d_%s"), static_cast<int32>(Shape), *Surface.ToString()));
+    UHierarchicalInstancedStaticMeshComponent* Batch = SandboxCoverBatches.FindRef(BatchName);
+    if (!Batch)
+    {
+        Batch = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, BatchName);
+        Batch->SetStaticMesh(GetShape(Shape));
+        Batch->SetMaterial(0, GetSurface(Surface));
+        Batch->SetMobility(EComponentMobility::Static);
+        Batch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Batch->SetupAttachment(GetRootComponent());
+        Batch->bAutoRebuildTreeOnInstanceChanges = false;
+        AddInstanceComponent(Batch);
+        Batch->RegisterComponent();
+        SandboxCoverBatches.Add(BatchName, Batch);
+    }
+    Batch->AddInstance(FTransform(Rotation, Position * Metre, Size));
+}
+
 void ARiverfrontEnvironment::SandboxCustomMesh(FName MeshKey, FVector Position, FRotator Rotation, FVector Scale)
 {
     UStaticMesh* Mesh = CoverPropMeshes.FindRef(MeshKey);
@@ -1341,6 +1868,13 @@ void ARiverfrontEnvironment::FlushSandboxPropBatches()
             Pair.Value->BuildTreeIfOutdated(false, true);
         }
     }
+    for (auto& Pair : SandboxCoverBatches)
+    {
+        if (Pair.Value)
+        {
+            Pair.Value->BuildTreeIfOutdated(false, true);
+        }
+    }
     for (auto& Pair : SandboxCustomMeshBatches)
     {
         if (Pair.Value)
@@ -1355,7 +1889,7 @@ bool ARiverfrontEnvironment::AddSandboxCoverWall(FVector2D Center, bool bNorthSo
     return AddSandboxCover(Center, bNorthSouth, ERiverfrontCoverType::JerseyWall);
 }
 
-bool ARiverfrontEnvironment::AddSandboxCover(FVector2D Center, bool bNorthSouth, ERiverfrontCoverType Type)
+bool ARiverfrontEnvironment::AddSandboxCover(FVector2D Center, bool bNorthSouth, ERiverfrontCoverType Type, int32 FacingSign)
 {
     if (!IsSandbox())
     {
@@ -1407,13 +1941,72 @@ bool ARiverfrontEnvironment::AddSandboxCover(FVector2D Center, bool bNorthSouth,
     Entry.Center = Center;
     Entry.Size = Size;
     Entry.bNorthSouth = bNorthSouth;
+    Entry.FacingSign = (FacingSign < 0) ? -1 : 1;
     Entry.Type = Type;
     Entry.SmallArmsMult = SmallArmsMult;
     Entry.BlastMult = BlastMult;
     Entry.bOmnidirectional = bOmni;
     Entry.HeightM = HeightM;
+    if (Type == ERiverfrontCoverType::SandbagEmplacement)
+    {
+        Entry.MaxHitPoints = 3; // 1st RPG (-2) -> significantly damaged/breached (1/3); 2nd RPG -> destroyed!
+    }
+    else if (Type == ERiverfrontCoverType::JerseyWall)
+    {
+        Entry.MaxHitPoints = 5; // 1st RPG (-2) -> moderately damaged (3/5); 3 RPGs -> destroyed
+    }
+    else if (Type == ERiverfrontCoverType::HescoBastion)
+    {
+        Entry.MaxHitPoints = 6; // Heavy earth-filled Hesco requires 3 RPG hits to destroy
+    }
+    Entry.HitPoints = Entry.MaxHitPoints;
     CoverEntries.Add(Entry);
 
+    if (Type == ERiverfrontCoverType::HiluxWreck || Type == ERiverfrontCoverType::T72Wreck || Type == ERiverfrontCoverType::BMP2Wreck)
+    {
+        const double BaseYaw = bNorthSouth ? 0.0 : 90.0;
+        const FQuat BaseQ(FRotator(0.0, BaseYaw, 0.0));
+        auto PlaceWreck = [&](ERiverShape Shape, FName Surface, FVector LocalPos, FVector LocalSize, FRotator LocalRot = FRotator::ZeroRotator)
+        {
+            const FVector RotOff = BaseQ.RotateVector(LocalPos);
+            const FVector WorldPos(Center.X + RotOff.X, Center.Y + RotOff.Y, Grade + LocalPos.Z);
+            const FRotator WorldRot = (BaseQ * LocalRot.Quaternion()).Rotator();
+            SandboxPropPiece(Shape, Surface, WorldPos, LocalSize, WorldRot);
+        };
+        if (Type == ERiverfrontCoverType::HiluxWreck)
+        {
+            PlaceWreck(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {2.35, 5.45, 0.018});
+            SandboxCustomMesh("SM_Wreck_Hilux", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+        }
+        else if (Type == ERiverfrontCoverType::T72Wreck)
+        {
+            PlaceWreck(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {4.10, 7.45, 0.018});
+            SandboxCustomMesh("SM_Wreck_T72", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+        }
+        else
+        {
+            PlaceWreck(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {3.55, 7.15, 0.018});
+            SandboxCustomMesh("SM_Wreck_BMP2", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+        }
+    }
+    else
+    {
+        EmitCoverEntryVisuals(Entry);
+    }
+
+    FlushSandboxPropBatches();
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SANDBOX_COVER type=%s x=%.1f y=%.1f orient=%s count=%d"),
+        CoverTypeLabel(Type), Center.X, Center.Y, bNorthSouth ? TEXT("NS") : TEXT("EW"), CoverEntries.Num());
+    return true;
+}
+
+void ARiverfrontEnvironment::EmitCoverEntryVisuals(const FRiverfrontCoverEntry& Entry)
+{
+    const FVector2D Center = Entry.Center;
+    const bool bNorthSouth = Entry.bNorthSouth;
+    const ERiverfrontCoverType Type = Entry.Type;
+    const double Len = bNorthSouth ? Entry.Size.Y : Entry.Size.X;
+    const double Thick = bNorthSouth ? Entry.Size.X : Entry.Size.Y;
     const double BaseYaw = bNorthSouth ? 0.0 : 90.0;
     const FQuat BaseQ(FRotator(0.0, BaseYaw, 0.0));
     FRandomStream Rng(FMath::RoundToInt(Center.X * 19.0 + Center.Y * 37.0) + static_cast<int32>(Type) * 131);
@@ -1422,99 +2015,166 @@ bool ARiverfrontEnvironment::AddSandboxCover(FVector2D Center, bool bNorthSouth,
         const FVector RotOff = BaseQ.RotateVector(LocalPos);
         const FVector WorldPos(Center.X + RotOff.X, Center.Y + RotOff.Y, Grade + LocalPos.Z);
         const FRotator WorldRot = (BaseQ * LocalRot.Quaternion()).Rotator();
-        SandboxPropPiece(Shape, Surface, WorldPos, LocalSize, WorldRot);
+        SandboxCoverPiece(Shape, Surface, WorldPos, LocalSize, WorldRot);
     };
 
     if (Type == ERiverfrontCoverType::JerseyWall)
     {
-        // 1. Concrete Jersey Barrier: wide footing + tapered ballistic wall + stone cap + expansion seams & lift lugs
-        Place(ERiverShape::Box, "Concrete", {0.0, 0.0, 0.17}, {Thick * 1.18, Len, 0.34});
-        Place(ERiverShape::Box, "Concrete", {0.0, 0.0, 0.70}, {Thick * 0.72, Len * 0.98, 0.84});
-        Place(ERiverShape::Box, "Stone", {0.0, 0.0, 1.14}, {Thick * 0.80, Len * 0.99, 0.12});
-        for (int32 Joint = -1; Joint <= 1; ++Joint)
+        if (Entry.DamageStage == 0)
         {
-            const double Y = Joint * 2.05;
-            Place(ERiverShape::Box, "Dark", {0.0, Y, 0.62}, {Thick * 0.78, 0.04, 1.06});
+            Place(ERiverShape::Box, "Concrete", {0.0, 0.0, 0.17}, {Thick * 1.18, Len, 0.34});
+            Place(ERiverShape::Box, "Concrete", {0.0, 0.0, 0.70}, {Thick * 0.72, Len * 0.98, 0.84});
+            Place(ERiverShape::Box, "Stone", {0.0, 0.0, 1.14}, {Thick * 0.80, Len * 0.99, 0.12});
+            for (int32 Joint = -1; Joint <= 1; ++Joint)
+            {
+                Place(ERiverShape::Box, "Dark", {0.0, Joint * 2.05, 0.62}, {Thick * 0.78, 0.04, 1.06});
+            }
+            for (double Y : {-2.4, -0.8, 0.8, 2.4})
+            {
+                Place(ERiverShape::Box, "Steel", {0.0, Y, 1.22}, {0.10, 0.16, 0.06});
+            }
         }
-        for (double Y : {-2.4, -0.8, 0.8, 2.4})
+        else if (Entry.DamageStage == 1)
         {
-            Place(ERiverShape::Box, "Steel", {0.0, Y, 1.22}, {0.10, 0.16, 0.06});
+            // Partially breached concrete barrier: fractured center notch, spalled concrete chunks & exposed steel rebar
+            Place(ERiverShape::Box, "Concrete", {0.0, 0.0, 0.17}, {Thick * 1.22, Len, 0.34});
+            Place(ERiverShape::Box, "Concrete", {0.0, -1.95, 0.64}, {Thick * 0.72, 2.25, 0.72}, FRotator(0.0, 0.0, -4.0));
+            Place(ERiverShape::Box, "Concrete", {0.0, 1.95, 0.64}, {Thick * 0.72, 2.25, 0.72}, FRotator(0.0, 0.0, 4.0));
+            Place(ERiverShape::Box, "Stone", {0.0, 0.0, 0.44}, {Thick * 0.76, 1.85, 0.36});
+            Place(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.014}, {2.4, 2.6, 0.018});
+            for (int32 r = 0; r < 5; ++r)
+            {
+                Place(ERiverShape::Cylinder, "Steel", {Rng.FRandRange(-0.18f, 0.18f), Rng.FRandRange(-1.1f, 1.1f), 0.72},
+                    {0.028, 0.028, 0.65}, FRotator(Rng.FRandRange(20.0f, 55.0f), Rng.FRandRange(-45.0f, 45.0f), 0.0));
+            }
+        }
+        else
+        {
+            // Destroyed concrete barrier: low shattered rubble chunks & scorched dust footprint
+            Place(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.014}, {2.6, Len * 1.04, 0.018});
+            for (int32 c = 0; c < 9; ++c)
+            {
+                const double Y = (double(c) / 8.0 - 0.5) * (Len - 0.7);
+                Place(ERiverShape::Box, (c % 2 == 0) ? FName("Concrete") : FName("Stone"),
+                    {Rng.FRandRange(-0.35f, 0.35f), Y, 0.14},
+                    {0.58 + Rng.FRandRange(0.0f, 0.3f), 0.66 + Rng.FRandRange(0.0f, 0.3f), 0.28},
+                    FRotator(Rng.FRandRange(-18.0f, 18.0f), Rng.FRandRange(-35.0f, 35.0f), Rng.FRandRange(-15.0f, 15.0f)));
+            }
         }
     }
     else if (Type == ERiverfrontCoverType::SandbagEmplacement)
     {
-        // 2. Sandbag Fighting Position: 4 running-bond courses of stacked burlap sandbags + angled flank wings + timber header
-        for (int32 Layer = 0; Layer < 4; ++Layer)
+        const FName MeshKey = (Entry.DamageStage == 0) ? FName("SM_SandbagEmplacement")
+            : ((Entry.DamageStage == 1) ? FName("SM_SandbagDamaged") : FName("SM_SandbagDestroyed"));
+        if (CoverPropMeshes.Contains(MeshKey))
         {
-            const double Z = 0.14 + Layer * 0.255;
-            const int32 Bags = (Layer % 2 == 0) ? 7 : 6;
-            const double Span = 4.2 - (Layer % 2) * 0.32;
-            for (int32 i = 0; i < Bags; ++i)
+            const double FacingYaw = BaseYaw + (Entry.FacingSign < 0 ? 180.0 : 0.0);
+            SandboxCustomMesh(MeshKey, FVector(Center.X, Center.Y, Grade), FRotator(0.0, FacingYaw, 0.0));
+            return;
+        }
+        if (Entry.DamageStage == 0)
+        {
+            for (int32 Layer = 0; Layer < 4; ++Layer)
             {
-                const double T = (Bags == 1) ? 0.0 : (double(i) / double(Bags - 1) - 0.5);
-                const double Y = T * Span;
-                const double X = 0.22 + Rng.FRandRange(-0.04f, 0.04f);
-                const FName BagMat = ((i + Layer) % 3 == 0) ? FName("BurlapDark") : FName("Sand");
-                Place(ERiverShape::Sphere, BagMat, {X, Y, Z},
-                    {0.58 + Rng.FRandRange(-0.04f, 0.05f), 0.74 + Rng.FRandRange(-0.04f, 0.04f), 0.29},
-                    FRotator(Rng.FRandRange(-3.0f, 3.0f), Rng.FRandRange(-6.0f, 6.0f), Rng.FRandRange(-3.0f, 3.0f)));
-            }
-            // Angled protective flank wings wrapping back on both ends of the firing bay
-            for (double Side : {-1.0, 1.0})
-            {
-                for (int32 w = 0; w < 2; ++w)
+                const double Z = 0.14 + Layer * 0.255;
+                const int32 Bags = (Layer % 2 == 0) ? 7 : 6;
+                const double Span = 4.2 - (Layer % 2) * 0.32;
+                for (int32 i = 0; i < Bags; ++i)
                 {
-                    const double WX = 0.05 - w * 0.48;
-                    const double WY = Side * (2.30 + w * 0.12);
-                    const FName BagMat = ((w + Layer) % 2 == 0) ? FName("Sand") : FName("BurlapDark");
-                    Place(ERiverShape::Sphere, BagMat, {WX, WY, Z}, {0.72, 0.56, 0.29},
-                        FRotator(0.0, Side * 22.0 + Rng.FRandRange(-5.0f, 5.0f), 0.0));
+                    const double T = (Bags == 1) ? 0.0 : (double(i) / double(Bags - 1) - 0.5);
+                    const double Y = T * Span;
+                    const double X = 0.22 + Rng.FRandRange(-0.04f, 0.04f);
+                    const FName BagMat = ((i + Layer) % 3 == 0) ? FName("BurlapDark") : FName("Sand");
+                    Place(ERiverShape::Sphere, BagMat, {X, Y, Z},
+                        {0.58 + Rng.FRandRange(-0.04f, 0.05f), 0.74 + Rng.FRandRange(-0.04f, 0.04f), 0.29},
+                        FRotator(Rng.FRandRange(-3.0f, 3.0f), Rng.FRandRange(-6.0f, 6.0f), Rng.FRandRange(-3.0f, 3.0f)));
+                }
+                for (double Side : {-1.0, 1.0})
+                {
+                    for (int32 w = 0; w < 2; ++w)
+                    {
+                        const double WX = 0.05 - w * 0.48;
+                        const double WY = Side * (2.30 + w * 0.12);
+                        const FName BagMat = ((w + Layer) % 2 == 0) ? FName("Sand") : FName("BurlapDark");
+                        Place(ERiverShape::Sphere, BagMat, {WX, WY, Z}, {0.72, 0.56, 0.29},
+                            FRotator(0.0, Side * 22.0 + Rng.FRandRange(-5.0f, 5.0f), 0.0));
+                    }
                 }
             }
+            Place(ERiverShape::Box, "Bark", {0.22, 0.0, 1.08}, {0.22, 4.15, 0.14});
+            for (double Y : {-2.05, 0.0, 2.05})
+            {
+                Place(ERiverShape::Cylinder, "Bark", {-0.10, Y, 0.56}, {0.14, 0.14, 1.12});
+            }
         }
-        // Weathered timber brace posts & top firing-rest beam
-        Place(ERiverShape::Box, "Bark", {0.22, 0.0, 1.08}, {0.22, 4.15, 0.14});
-        for (double Y : {-2.05, 0.0, 2.05})
+        else if (Entry.DamageStage == 1)
         {
-            Place(ERiverShape::Cylinder, "Bark", {-0.10, Y, 0.56}, {0.14, 0.14, 1.12});
+            // Partially destructed sandbags: lower 2 courses remain, top bags & timber blown open in the center
+            Place(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.014}, {2.4, 3.6, 0.018});
+            for (int32 Layer = 0; Layer < 2; ++Layer)
+            {
+                const double Z = 0.14 + Layer * 0.255;
+                const int32 Bags = (Layer == 0) ? 7 : 5;
+                const double Span = 4.2 - Layer * 0.35;
+                for (int32 i = 0; i < Bags; ++i)
+                {
+                    if (Layer == 1 && i == 2) continue; // breached gap in top remaining course
+                    const double T = double(i) / double(Bags - 1) - 0.5;
+                    Place(ERiverShape::Sphere, ((i + Layer) % 2 == 0) ? FName("Sand") : FName("BurlapDark"),
+                        {0.22 + Rng.FRandRange(-0.14f, 0.14f), T * Span, Z},
+                        {0.62, 0.72, 0.28}, FRotator(Rng.FRandRange(-10.0f, 10.0f), Rng.FRandRange(-18.0f, 18.0f), 0.0));
+                }
+            }
+            Place(ERiverShape::Box, "Bark", {0.10, -1.25, 0.42}, {0.18, 1.95, 0.12}, FRotator(8.0, 22.0, -14.0));
+        }
+        else
+        {
+            // Destroyed sandbag bunker: collapsed low scatter of torn bags & splintered wood
+            Place(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.014}, {2.8, Len * 1.02, 0.018});
+            for (int32 i = 0; i < 8; ++i)
+            {
+                Place(ERiverShape::Sphere, (i % 2 == 0) ? FName("Sand") : FName("BurlapDark"),
+                    {Rng.FRandRange(-0.75f, 0.75f), Rng.FRandRange(-2.2f, 2.2f), 0.12},
+                    {0.62, 0.68, 0.22}, FRotator(Rng.FRandRange(-12.0f, 12.0f), Rng.FRandRange(-40.0f, 40.0f), 0.0));
+            }
+            Place(ERiverShape::Box, "Bark", {0.2, -0.6, 0.14}, {0.16, 1.5, 0.10}, FRotator(4.0, 38.0, 6.0));
         }
     }
     else if (Type == ERiverfrontCoverType::HescoBastion)
     {
-        // 3. Hesco Bastion Wall: 5 linked welded-wire mesh cages packed with tan earth fill & crowned gravel tops
         constexpr int32 Cells = 5;
         const double CellW = Len / double(Cells);
-        for (int32 c = 0; c < Cells; ++c)
+        if (Entry.DamageStage < 2)
         {
-            const double Y = (c - (Cells - 1) * 0.5) * CellW;
-            // Packed sand/earth interior cell + slightly mounded gravel crown
-            Place(ERiverShape::Box, (c % 2 == 0) ? FName("Sand") : FName("BurlapDark"),
-                {0.0, Y, 0.68}, {Thick * 0.88, CellW * 0.92, 1.36});
-            Place(ERiverShape::Sphere, "Gravel", {0.0, Y, 1.38}, {Thick * 0.84, CellW * 0.86, 0.26});
-            // Exterior steel wire-cage vertical corner posts & 3 horizontal mesh rails
-            for (double SX : {-0.48, 0.48})
+            const double HScale = (Entry.DamageStage == 1) ? 0.62 : 1.0;
+            for (int32 c = 0; c < Cells; ++c)
             {
-                for (double SY : {-0.48, 0.48})
+                if (Entry.DamageStage == 1 && c == 2) continue; // Center Hesco cell breached!
+                const double Y = (c - (Cells - 1) * 0.5) * CellW;
+                Place(ERiverShape::Box, (c % 2 == 0) ? FName("Sand") : FName("BurlapDark"),
+                    {0.0, Y, 0.68 * HScale}, {Thick * 0.88, CellW * 0.92, 1.36 * HScale});
+                Place(ERiverShape::Sphere, "Gravel", {0.0, Y, 1.38 * HScale}, {Thick * 0.84, CellW * 0.86, 0.26 * HScale});
+                for (double SX : {-0.48, 0.48})
                 {
-                    Place(ERiverShape::Box, "Steel", {SX * Thick, Y + SY * CellW, 0.72}, {0.055, 0.055, 1.44});
+                    for (double SY : {-0.48, 0.48})
+                    {
+                        Place(ERiverShape::Box, "Steel", {SX * Thick, Y + SY * CellW, 0.72 * HScale}, {0.055, 0.055, 1.44 * HScale});
+                    }
                 }
             }
-            for (double RZ : {0.24, 0.72, 1.20})
+        }
+        else
+        {
+            Place(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.014}, {2.8, Len * 1.02, 0.018});
+            for (int32 c = 0; c < Cells; ++c)
             {
-                Place(ERiverShape::Box, "Steel", {0.49 * Thick, Y, RZ}, {0.035, CellW * 0.98, 0.045});
-                Place(ERiverShape::Box, "Steel", {-0.49 * Thick, Y, RZ}, {0.035, CellW * 0.98, 0.045});
-            }
-            // Dark geotextile seam between adjacent cells
-            if (c < Cells - 1)
-            {
-                Place(ERiverShape::Box, "Dark", {0.0, Y + CellW * 0.5, 0.68}, {Thick * 0.94, 0.05, 1.38});
+                const double Y = (c - (Cells - 1) * 0.5) * CellW;
+                Place(ERiverShape::Sphere, "Gravel", {Rng.FRandRange(-0.25f, 0.25f), Y, 0.16}, {Thick * 1.1, CellW * 0.95, 0.28});
             }
         }
     }
     else if (Type == ERiverfrontCoverType::RubblePile)
     {
-        // 4. Rubble / Debris Pile: omnidirectional mound of fractured concrete slabs, shattered bricks, & bent rebar
-        // Base gravel/concrete rubble mound
         for (int32 i = 0; i < 12; ++i)
         {
             const double T = double(i) / 11.0 - 0.5;
@@ -1526,10 +2186,8 @@ bool ARiverfrontEnvironment::AddSandboxCover(FVector2D Center, bool bNorthSouth,
                 {0.62 + Rng.FRandRange(0.0f, 0.42f), 0.68 + Rng.FRandRange(0.0f, 0.44f), H},
                 FRotator(Rng.FRandRange(-18.0f, 18.0f), Rng.FRandRange(-35.0f, 35.0f), Rng.FRandRange(-16.0f, 16.0f)));
         }
-        // Large tilted broken concrete wall slabs resting on top of the debris heap
         Place(ERiverShape::Box, "Concrete", {0.10, -1.15, 0.68}, {0.26, 1.75, 0.92}, FRotator(22.0, -14.0, 28.0));
         Place(ERiverShape::Box, "Stone", {-0.08, 0.95, 0.64}, {0.24, 1.55, 0.88}, FRotator(-18.0, 18.0, -24.0));
-        // Scattered red brick chunks & protruding twisted steel rebar rods
         for (int32 b = 0; b < 8; ++b)
         {
             Place(ERiverShape::Box, (b % 2 == 0) ? FName("Brick") : FName("Rust"),
@@ -1544,29 +2202,139 @@ bool ARiverfrontEnvironment::AddSandboxCover(FVector2D Center, bool bNorthSouth,
                 FRotator(Rng.FRandRange(28.0f, 68.0f), Rng.FRandRange(-55.0f, 55.0f), Rng.FRandRange(-25.0f, 25.0f)));
         }
     }
-    else if (Type == ERiverfrontCoverType::HiluxWreck)
+    else if (Type == ERiverfrontCoverType::Foxhole)
     {
-        // 5. Burned-Out Toyota Hilux Technical Wreck: detailed custom Blender mesh + scorched ground apron
-        Place(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {2.35, 5.45, 0.018});
-        SandboxCustomMesh("SM_Wreck_Hilux", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+        const double PitCenterZ = SurfaceZ(Center) - Grade;
+        const double RimZ = PitCenterZ + 1.05;
+        // Dark-earth pit floor, low interior timber revetment planks, and rounded burlap sandbag firing lip on the front rim
+        Place(ERiverShape::Cylinder, "Charred", {0.0, 0.0, PitCenterZ + 0.03}, {2.4, 2.4, 0.04});
+        if (Entry.DamageStage < 2)
+        {
+            // Four low timber revetment logs framing the inside of the dug-out pit
+            for (int32 Side = 0; Side < 4; ++Side)
+            {
+                const double AngDeg = Side * 90.0;
+                const double AngRad = FMath::DegreesToRadians(AngDeg);
+                Place(ERiverShape::Cylinder, "Timber",
+                    {FMath::Cos(AngRad) * 1.15, FMath::Sin(AngRad) * 1.15, PitCenterZ + 0.42},
+                    {0.14, 0.14, 1.95}, FRotator(90.0, AngDeg + 90.0, 0.0));
+            }
+            // Low rounded burlap sandbags stacked along the threat-facing rim of the excavated hole
+            for (int32 Layer = 0; Layer < 2; ++Layer)
+            {
+                const int32 Count = (Layer == 0) ? 5 : 3;
+                for (int32 i = 0; i < Count; ++i)
+                {
+                    const double Ang = (i - (Count - 1) * 0.5) * 0.34;
+                    const FName BagMat = ((i + Layer) % 2 == 0) ? FName("BurlapDark") : FName("Sand");
+                    Place(ERiverShape::Sphere, BagMat,
+                        {FMath::Cos(Ang) * 1.85, FMath::Sin(Ang) * 1.85, RimZ + 0.14 + Layer * 0.22},
+                        {0.52, 0.72, 0.26}, FRotator(0.0, FMath::RadiansToDegrees(Ang), 0.0));
+                }
+            }
+        }
     }
-    else if (Type == ERiverfrontCoverType::T72Wreck)
-    {
-        // 6. Knocked-Out Soviet T-72 Main Battle Tank Wreck: heavy armor cover + charred blast ring
-        Place(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {4.10, 7.45, 0.018});
-        SandboxCustomMesh("SM_Wreck_T72", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
-    }
-    else if (Type == ERiverfrontCoverType::BMP2Wreck)
-    {
-        // 7. Destroyed Soviet BMP-2 IFV Wreck: medium armored IFV hull with blown-open rear troop doors
-        Place(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {3.55, 7.15, 0.018});
-        SandboxCustomMesh("SM_Wreck_BMP2", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
-    }
+}
 
+void ARiverfrontEnvironment::RebuildDestructibleCover()
+{
+    LowCover.Reset();
+    for (auto& Pair : SandboxCoverBatches)
+    {
+        if (Pair.Value)
+        {
+            Pair.Value->ClearInstances();
+        }
+    }
+    for (const FName SandbagKey : {FName("SM_SandbagEmplacement"), FName("SM_SandbagDamaged"), FName("SM_SandbagDestroyed")})
+    {
+        if (UHierarchicalInstancedStaticMeshComponent* Batch = SandboxCustomMeshBatches.FindRef(SandbagKey))
+        {
+            Batch->ClearInstances();
+        }
+    }
+    for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+    {
+        if (Entry.DamageStage < 2)
+        {
+            LowCover.Add(Entry.Bounds);
+        }
+        if (Entry.Type != ERiverfrontCoverType::HiluxWreck
+            && Entry.Type != ERiverfrontCoverType::T72Wreck
+            && Entry.Type != ERiverfrontCoverType::BMP2Wreck)
+        {
+            EmitCoverEntryVisuals(Entry);
+        }
+    }
+    for (const auto& Pair : Batches)
+    {
+        if (Pair.Value)
+        {
+            Pair.Value->BuildTreeIfOutdated(false, true);
+        }
+    }
     FlushSandboxPropBatches();
-    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SANDBOX_COVER type=%s x=%.1f y=%.1f orient=%s count=%d"),
-        CoverTypeLabel(Type), Center.X, Center.Y, bNorthSouth ? TEXT("NS") : TEXT("EW"), CoverEntries.Num());
-    return true;
+}
+
+bool ARiverfrontEnvironment::ApplyCoverExplosionDamage(FVector2D ImpactMetres, float RadiusMetres, int32 StructuralDamage, FVector2D* OutHitCenter)
+{
+    if (StructuralDamage <= 0 || CoverEntries.IsEmpty())
+    {
+        return false;
+    }
+    bool bChangedStage = false;
+    for (FRiverfrontCoverEntry& Entry : CoverEntries)
+    {
+        if (Entry.MaxHitPoints <= 0 || Entry.DamageStage >= 2)
+        {
+            continue;
+        }
+        if (!Entry.Bounds.ExpandBy(RadiusMetres).IsInside(ImpactMetres))
+        {
+            continue;
+        }
+        Entry.HitPoints = FMath::Max(0, Entry.HitPoints - StructuralDamage);
+        const int32 PrevStage = Entry.DamageStage;
+        if (Entry.HitPoints <= 0)
+        {
+            Entry.DamageStage = 2;
+            Entry.SmallArmsMult = 1.0f;
+            Entry.BlastMult = 1.0f;
+            Entry.HeightM = 0.28f;
+        }
+        else if (Entry.HitPoints <= (Entry.MaxHitPoints * 2) / 3)
+        {
+            Entry.DamageStage = 1;
+            if (Entry.Type == ERiverfrontCoverType::SandbagEmplacement)
+            {
+                Entry.SmallArmsMult = 0.74f;
+                Entry.BlastMult = 1.0f;
+                Entry.HeightM = 0.58f;
+            }
+            else
+            {
+                Entry.SmallArmsMult = 0.65f;
+                Entry.HeightM = 0.90f;
+            }
+        }
+        if (Entry.DamageStage != PrevStage)
+        {
+            bChangedStage = true;
+            // Clear bullet marks on partially or fully destroyed cover so marks never hover in mid-air
+            ClearBulletPockmarksInBounds(Entry.Bounds);
+            if (OutHitCenter)
+            {
+                *OutHitCenter = Entry.Center;
+            }
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_COVER_DAMAGED type=%s stage=%d hp=%d/%d x=%.1f y=%.1f"),
+                CoverTypeLabel(Entry.Type), Entry.DamageStage, Entry.HitPoints, Entry.MaxHitPoints, Entry.Center.X, Entry.Center.Y);
+        }
+    }
+    if (bChangedStage)
+    {
+        RebuildDestructibleCover();
+    }
+    return bChangedStage;
 }
 
 bool ARiverfrontEnvironment::AddSandboxConcealment(FVector2D Center, bool bNorthSouth, ERiverfrontConcealmentType Type)
@@ -1758,6 +2526,14 @@ void ARiverfrontEnvironment::ClearSandboxWalls()
         DetailedTrees->BuildTreeIfOutdated(false, true);
     }
     for (auto& Pair : SandboxPropBatches)
+    {
+        if (Pair.Value)
+        {
+            Pair.Value->ClearInstances();
+            Pair.Value->BuildTreeIfOutdated(false, true);
+        }
+    }
+    for (auto& Pair : SandboxCoverBatches)
     {
         if (Pair.Value)
         {
@@ -2345,4 +3121,769 @@ void ARiverfrontEnvironment::BuildLighting()
     GradeVolume->Settings.ColorSaturation = FVector4(0.87f, 0.91f, 0.88f, 1.0f);
     GradeVolume->Settings.bOverride_VignetteIntensity = true;
     GradeVolume->Settings.VignetteIntensity = 0.18f;
+}
+
+void ARiverfrontEnvironment::BuildAfghanVillageTerrain()
+{
+    TArray<FVector> Vertices, Normals;
+    TArray<FVector2D> UVs;
+    TArray<FLinearColor> Colors;
+    TArray<int32> Indices;
+
+    constexpr int32 CountX = 440;
+    constexpr int32 CountY = 360;
+    constexpr double Step = 1.5;
+    for (int32 Row = 0; Row < CountY; ++Row)
+    {
+        const double Y = -270.0 + Row * Step;
+        for (int32 Column = 0; Column < CountX; ++Column)
+        {
+            const double X = -330.0 + Column * Step;
+            const float Z = VillageHeightWithPits(X, Y);
+            Vertices.Emplace(X * Metre, Y * Metre, Z * Metre);
+            const double DX = (VillageHeightWithPits(X + 0.45, Y) - VillageHeightWithPits(X - 0.45, Y)) / 0.9;
+            const double DY = (VillageHeightWithPits(X, Y + 0.45) - VillageHeightWithPits(X, Y - 0.45)) / 0.9;
+            Normals.Add(FVector(-DX, -DY, 1.0).GetSafeNormal());
+            UVs.Emplace(X / 2.0, Y / 2.0);
+
+            const double Noise = FMath::PerlinNoise2D(FVector2D(X * 0.055, Y * 0.055));
+            const double Fine = FMath::PerlinNoise2D(FVector2D(X * 0.22, Y * 0.22));
+            const double Patch = FMath::PerlinNoise2D(FVector2D(X * 0.016 + 2.3, Y * 0.016 - 1.1));
+            const double StreamDist = FMath::Abs(Y - VillageStreamCenterY(X));
+            const double Irrigated = (1.0 - Ease(4.0, 26.0, StreamDist)) * (1.0 - Ease(120.0, 145.0, FMath::Abs(X)));
+            const double RoadY = VillageRoadCenterY(X);
+            const double RoadEdge = FMath::PerlinNoise2D(FVector2D(X * 0.14, Y * 0.14)) * 0.55;
+            const double InRoad = (1.0 - Ease(2.5, 4.1, FMath::Abs(Y - RoadY) + RoadEdge)) * (1.0 - Ease(126.0, 140.0, FMath::Abs(X)));
+            const double InBridgeSpur = (FMath::Abs(X - 18.0) < 3.4 && Y < RoadY && Y > -56.0) ? 0.85 : 0.0;
+            const double DirtRoad = FMath::Max(InRoad, InBridgeSpur);
+            const double DitchDark = Ease(0.14, 0.58, Grade - Z) * (1.0 - Ease(130.0, 145.0, FMath::Abs(X)));
+            const double RockSlope = Ease(3.5, 20.0, Z - Grade);
+
+            const FLinearColor DryDesert(0.75f + Noise * 0.10f + Fine * 0.05f, 0.63f + Patch * 0.08f + Fine * 0.04f, 0.44f + Noise * 0.06f);
+            const FLinearColor ValleyOasis(0.42f + Noise * 0.11f, 0.54f + Patch * 0.10f, 0.27f + Fine * 0.04f);
+            const FLinearColor DirtTrack(0.56f + Fine * 0.08f, 0.46f + Noise * 0.07f, 0.31f + Fine * 0.05f);
+            const FLinearColor DampDitch(0.28f + Fine * 0.05f, 0.23f + Noise * 0.04f, 0.16f);
+            const FLinearColor MountainRock(0.45f + Noise * 0.09f + Fine * 0.05f, 0.41f + Noise * 0.08f, 0.36f + Patch * 0.06f);
+            FLinearColor VertexCol = FMath::Lerp(DryDesert, ValleyOasis, Irrigated * 0.74);
+            VertexCol = FMath::Lerp(VertexCol, DirtTrack, DirtRoad * 0.88);
+            VertexCol = FMath::Lerp(VertexCol, DampDitch, DitchDark * 0.86);
+            VertexCol = FMath::Lerp(VertexCol, MountainRock, RockSlope * 0.88);
+            Colors.Add(VertexCol);
+
+            if (Column + 1 < CountX && Row + 1 < CountY)
+            {
+                const int32 I = Row * CountX + Column;
+                Indices.Append({I, I + CountX, I + 1, I + 1, I + CountX, I + CountX + 1});
+            }
+        }
+    }
+    const TArray<FProcMeshTangent> Tangents;
+    Ground->CreateMeshSection_LinearColor(0, Vertices, Indices, Normals, UVs, Colors, Tangents, false);
+    Ground->SetMaterial(0, GetSurface("Grass"));
+
+    // Winding shallow mountain stream / wadi
+    Vertices.Reset();
+    Normals.Reset();
+    UVs.Reset();
+    Colors.Reset();
+    Indices.Reset();
+    constexpr int32 StreamRows = 11;
+    for (int32 Column = 0; Column < CountX; ++Column)
+    {
+        const double X = -330.0 + Column * Step;
+        const double CenterY = VillageStreamCenterY(X);
+        for (int32 Row = 0; Row < StreamRows; ++Row)
+        {
+            const double V = Row / double(StreamRows - 1);
+            const double Y = CenterY + (V * 2.0 - 1.0) * 6.5;
+            Vertices.Emplace(X * Metre, Y * Metre, 142.0);
+            Normals.Add(FVector::UpVector);
+            UVs.Emplace(X * 0.18, Y * 0.18);
+            const double Mid = 1.0 - FMath::Abs(V * 2.0 - 1.0);
+            Colors.Add(FMath::Lerp(FLinearColor(0.32f, 0.38f, 0.31f), FLinearColor(0.15f, 0.25f, 0.22f), Mid));
+            if (Column + 1 < CountX && Row + 1 < StreamRows)
+            {
+                const int32 I = Column * StreamRows + Row;
+                Indices.Append({I, I + 1, I + StreamRows, I + StreamRows, I + 1, I + StreamRows + 1});
+            }
+        }
+    }
+    Water->CreateMeshSection_LinearColor(0, Vertices, Indices, Normals, UVs, Colors, Tangents, false);
+    Water->SetMaterial(0, GetSurface("Water"));
+
+    // Shallow glistening drainage water in the bottom of both roadside drainage ditches!
+    for (int32 SideIdx = 0; SideIdx < 2; ++SideIdx)
+    {
+        const double SideSign = (SideIdx == 0) ? 1.0 : -1.0;
+        Vertices.Reset();
+        Normals.Reset();
+        UVs.Reset();
+        Colors.Reset();
+        Indices.Reset();
+        constexpr int32 DitchCols = 166;
+        constexpr int32 DitchRows = 5;
+        for (int32 Col = 0; Col < DitchCols; ++Col)
+        {
+            const double X = -124.0 + Col * 1.5;
+            const double CenterY = VillageRoadCenterY(X) + SideSign * 6.4;
+            for (int32 Row = 0; Row < DitchRows; ++Row)
+            {
+                const double V = Row / double(DitchRows - 1);
+                const double Y = CenterY + (V * 2.0 - 1.0) * 1.25;
+                Vertices.Emplace(X * Metre, Y * Metre, 128.0);
+                Normals.Add(FVector::UpVector);
+                UVs.Emplace(X * 0.25, Y * 0.25);
+                const double Mid = 1.0 - FMath::Abs(V * 2.0 - 1.0);
+                Colors.Add(FMath::Lerp(FLinearColor(0.24f, 0.29f, 0.25f), FLinearColor(0.14f, 0.24f, 0.26f), Mid));
+                if (Col + 1 < DitchCols && Row + 1 < DitchRows)
+                {
+                    const int32 I = Col * DitchRows + Row;
+                    Indices.Append({I, I + DitchRows, I + 1, I + DitchRows, I + DitchRows + 1, I + 1});
+                }
+            }
+        }
+        Water->CreateMeshSection_LinearColor(SideIdx + 1, Vertices, Indices, Normals, UVs, Colors, Tangents, false);
+        Water->SetMaterial(SideIdx + 1, GetSurface("Water"));
+    }
+
+    // Flush-conforming winding stone/gravel road ribbon (inherits M_Gravel texture + uneven organic edges)
+    if (VillageRoad && FoxholePits.IsEmpty())
+    {
+        Vertices.Reset();
+        Normals.Reset();
+        UVs.Reset();
+        Colors.Reset();
+        Indices.Reset();
+        constexpr int32 RoadCols = 186;
+        constexpr int32 RoadRows = 9;
+        for (int32 Col = 0; Col < RoadCols; ++Col)
+        {
+            const double X = -138.0 + Col * 1.5;
+            const double CenterY = VillageRoadCenterY(X);
+            const double EdgeWobble = FMath::PerlinNoise2D(FVector2D(X * 0.14, 1.7)) * 0.55;
+            const double HalfW = 3.55 + EdgeWobble;
+            for (int32 Row = 0; Row < RoadRows; ++Row)
+            {
+                const double V = Row / double(RoadRows - 1);
+                const double Y = CenterY + (V * 2.0 - 1.0) * HalfW;
+                const double Z = VillageHeight(X, Y) + 0.065;
+                Vertices.Emplace(X * Metre, Y * Metre, Z * Metre);
+                Normals.Add(FVector::UpVector);
+                UVs.Emplace(X * 0.32, Y * 0.32);
+                const double Rut = 1.0 - FMath::Abs(V * 2.0 - 1.0);
+                Colors.Add(FLinearColor(0.84f - Rut * 0.12f, 0.78f - Rut * 0.10f, 0.66f - Rut * 0.08f));
+                if (Col + 1 < RoadCols && Row + 1 < RoadRows)
+                {
+                    const int32 I = Col * RoadRows + Row;
+                    Indices.Append({I, I + 1, I + RoadRows, I + RoadRows, I + 1, I + RoadRows + 1});
+                }
+            }
+        }
+        VillageRoad->CreateMeshSection_LinearColor(0, Vertices, Indices, Normals, UVs, Colors, Tangents, false);
+        VillageRoad->SetMaterial(0, GetSurface("Gravel"));
+    }
+}
+
+void ARiverfrontEnvironment::AddVillageHouse(FVector2D Center, FVector2D Size, double HeightM, FName WallSurface, bool bSecondStory, FRandomStream& Rng)
+{
+    const FBox2D Bounds(Center - Size * 0.5, Center + Size * 0.5);
+    Obstacles.Add(Bounds);
+
+    if (CoverPropMeshes.Contains(TEXT("SM_AfghanHouse")))
+    {
+        const FVector Scale(Size.X / 8.0, Size.Y / 6.0, HeightM / 3.4);
+        const double Yaw = (Rng.FRand() > 0.5f) ? 0.0 : 180.0;
+        SandboxCustomMesh(TEXT("SM_AfghanHouse"), {Center.X, Center.Y, Grade}, FRotator(0.0, Yaw, 0.0), Scale);
+        if (bSecondStory)
+        {
+            const FVector UpperScale(Scale.X * 0.56, Scale.Y * 0.60, 0.72);
+            SandboxCustomMesh(TEXT("SM_AfghanHouse"),
+                {Center.X - Size.X * 0.14, Center.Y + Size.Y * 0.08, Grade + HeightM * 0.92},
+                FRotator(0.0, Yaw + 90.0, 0.0), UpperScale);
+        }
+        return;
+    }
+
+    // Fallback primitive house
+    Box(WallSurface, {Center.X, Center.Y, Grade + HeightM * 0.5}, {Size.X, Size.Y, HeightM});
+    // Stone foundation plinth (extends 0.65m into ground so houses on ditch/slope edges never overhang)
+    Box("Stone", {Center.X, Center.Y, Grade - 0.12}, {Size.X + 0.24, Size.Y + 0.24, 0.96});
+    // Flat roof parapet rim
+    const double ParapetZ = Grade + HeightM + 0.22;
+    Box("AdobeLight", {Center.X, Center.Y - Size.Y * 0.5 + 0.18, ParapetZ}, {Size.X, 0.34, 0.44});
+    Box("AdobeLight", {Center.X, Center.Y + Size.Y * 0.5 - 0.18, ParapetZ}, {Size.X, 0.34, 0.44});
+    Box("AdobeLight", {Center.X - Size.X * 0.5 + 0.18, Center.Y, ParapetZ}, {0.34, Size.Y - 0.6, 0.44});
+    Box("AdobeLight", {Center.X + Size.X * 0.5 - 0.18, Center.Y, ParapetZ}, {0.34, Size.Y - 0.6, 0.44});
+    Box("AdobeDark", {Center.X, Center.Y, Grade + HeightM - 0.04}, {Size.X - 0.5, Size.Y - 0.5, 0.10});
+
+    // Projecting cedar roof vigas (beams) along E-W walls
+    for (double X = Center.X - Size.X * 0.40; X <= Center.X + Size.X * 0.40; X += 1.35)
+    {
+        Piece(ERiverShape::Cylinder, "Timber", {X, Center.Y, Grade + HeightM - 0.28},
+            {0.14, 0.14, Size.Y + 0.72}, FRotator(90.0, 90.0, 0.0));
+    }
+
+    // Wooden door & dark recessed windows
+    const double DoorX = Center.X + Rng.FRandRange(-Size.X * 0.20, Size.X * 0.20);
+    Box("Timber", {DoorX, Center.Y - Size.Y * 0.5 - 0.03, Grade + 1.05}, {1.05, 0.10, 2.05});
+    for (const double Side : {-1.0, 1.0})
+    {
+        Box("Dark", {Center.X + Side * Size.X * 0.26, Center.Y + Size.Y * 0.5 + 0.02, Grade + HeightM * 0.55}, {0.95, 0.08, 0.90});
+        Box("Timber", {Center.X + Side * Size.X * 0.26, Center.Y + Size.Y * 0.5 + 0.03, Grade + HeightM * 0.55 + 0.52}, {1.12, 0.12, 0.10});
+    }
+
+    if (bSecondStory)
+    {
+        const FVector2D UpperSize(Size.X * 0.56, Size.Y * 0.62);
+        const FVector2D UpperCenter(Center.X - Size.X * 0.14, Center.Y + Size.Y * 0.10);
+        const double UpperBase = Grade + HeightM;
+        const double UpperH = 2.65;
+        Box("AdobeLight", {UpperCenter.X, UpperCenter.Y, UpperBase + UpperH * 0.5}, {UpperSize.X, UpperSize.Y, UpperH});
+        Box("Adobe", {UpperCenter.X, UpperCenter.Y - UpperSize.Y * 0.5 + 0.15, UpperBase + UpperH + 0.18}, {UpperSize.X, 0.28, 0.36});
+        Box("Adobe", {UpperCenter.X, UpperCenter.Y + UpperSize.Y * 0.5 - 0.15, UpperBase + UpperH + 0.18}, {UpperSize.X, 0.28, 0.36});
+        Box("Dark", {UpperCenter.X, UpperCenter.Y - UpperSize.Y * 0.5 - 0.02, UpperBase + 1.25}, {0.9, 0.08, 1.0});
+    }
+}
+
+void ARiverfrontEnvironment::AddVillageCompound(FVector2D Center, FVector2D Size, FName WallSurface, int32 GateSide, bool bWatchtower, FRandomStream& Rng)
+{
+    // Packed-earth courtyard floor
+    Lot(Center, Size - FVector2D(0.8, 0.8), "Sand");
+
+    const double WallH = 2.35;
+    const double Thick = 0.58;
+    const double GateHalf = 2.25;
+    auto AddWallSeg = [&](FVector2D SegCenter, FVector2D SegSize)
+    {
+        if (SegSize.X < 0.3 || SegSize.Y < 0.3)
+        {
+            return;
+        }
+        Obstacles.Emplace(SegCenter - SegSize * 0.5, SegCenter + SegSize * 0.5);
+        if (CoverPropMeshes.Contains(TEXT("SM_AfghanWallSegment")))
+        {
+            const bool bLongX = SegSize.X >= SegSize.Y;
+            const double Len = bLongX ? SegSize.X : SegSize.Y;
+            const double Yaw = bLongX ? 0.0 : 90.0;
+            const int32 Tiles = FMath::Max(1, FMath::RoundToInt(Len / 6.0));
+            const double TileLen = Len / double(Tiles);
+            const FVector2D Dir = bLongX ? FVector2D(1.0, 0.0) : FVector2D(0.0, 1.0);
+            for (int32 t = 0; t < Tiles; ++t)
+            {
+                const double Off = ((t + 0.5) / double(Tiles) - 0.5) * Len;
+                const FVector2D P = SegCenter + Dir * Off;
+                SandboxCustomMesh(TEXT("SM_AfghanWallSegment"), {P.X, P.Y, Grade},
+                    FRotator(0.0, Yaw, 0.0), FVector(TileLen / 6.0, 1.0, 1.0));
+            }
+            return;
+        }
+        Box(WallSurface, {SegCenter.X, SegCenter.Y, Grade + WallH * 0.5}, {SegSize.X, SegSize.Y, WallH});
+        Box("AdobeLight", {SegCenter.X, SegCenter.Y, Grade + WallH + 0.08}, {SegSize.X + 0.10, SegSize.Y + 0.10, 0.16});
+    };
+
+    const double HalfX = Size.X * 0.5;
+    const double HalfY = Size.Y * 0.5;
+    // West wall (GateSide == 0) & East wall (GateSide == 1)
+    for (int32 SideIdx = 0; SideIdx < 2; ++SideIdx)
+    {
+        const double X = Center.X + (SideIdx == 0 ? -HalfX : HalfX);
+        if (GateSide == SideIdx)
+        {
+            const double SegLen = HalfY - GateHalf;
+            AddWallSeg({X, Center.Y - HalfY + SegLen * 0.5}, {Thick, SegLen});
+            AddWallSeg({X, Center.Y + HalfY - SegLen * 0.5}, {Thick, SegLen});
+        }
+        else
+        {
+            AddWallSeg({X, Center.Y}, {Thick, Size.Y});
+        }
+    }
+    // South wall (GateSide == 2) & North wall (GateSide == 3)
+    for (int32 SideIdx = 0; SideIdx < 2; ++SideIdx)
+    {
+        const double Y = Center.Y + (SideIdx == 0 ? -HalfY : HalfY);
+        if (GateSide == SideIdx + 2)
+        {
+            const double SegLen = HalfX - GateHalf;
+            AddWallSeg({Center.X - HalfX + SegLen * 0.5, Y}, {SegLen, Thick});
+            AddWallSeg({Center.X + HalfX - SegLen * 0.5, Y}, {SegLen, Thick});
+        }
+        else
+        {
+            AddWallSeg({Center.X, Y}, {Size.X, Thick});
+        }
+    }
+
+    // Corner mud-brick buttress pillars
+    for (const double SX : {-1.0, 1.0})
+    {
+        for (const double SY : {-1.0, 1.0})
+        {
+            const bool bTowerCorner = bWatchtower && SX < 0.0 && SY > 0.0;
+            const double TH = bTowerCorner ? 5.2 : 3.05;
+            const double TR = bTowerCorner ? 1.55 : 0.72;
+            const FVector2D CornerPos(Center.X + SX * HalfX, Center.Y + SY * HalfY);
+            Piece(ERiverShape::Cylinder, WallSurface, {CornerPos.X, CornerPos.Y, Grade + TH * 0.5}, {TR * 2.0, TR * 2.0, TH});
+            Piece(ERiverShape::Cylinder, "AdobeLight", {CornerPos.X, CornerPos.Y, Grade + TH + 0.12}, {TR * 2.15, TR * 2.15, 0.24});
+            if (bTowerCorner)
+            {
+                Obstacles.Emplace(CornerPos - FVector2D(TR, TR), CornerPos + FVector2D(TR, TR));
+                Box("Timber", {CornerPos.X, CornerPos.Y, Grade + TH - 0.65}, {TR * 2.25, TR * 2.25, 0.14});
+            }
+        }
+    }
+
+    // Interior adobe house(s) tucked away from the gate
+    const FVector2D HouseOffset(GateSide == 0 ? Size.X * 0.18 : (GateSide == 1 ? -Size.X * 0.18 : 0.0),
+        GateSide == 2 ? Size.Y * 0.16 : (GateSide == 3 ? -Size.Y * 0.16 : 0.0));
+    AddVillageHouse(Center + HouseOffset, {FMath::Min(8.5, Size.X * 0.42), FMath::Min(6.5, Size.Y * 0.36)},
+        3.15, WallSurface == "Adobe" ? FName("AdobeLight") : FName("Adobe"), bWatchtower, Rng);
+}
+
+void ARiverfrontEnvironment::AddVillageMosque(FVector2D Center)
+{
+    Lot(Center, {20.0, 18.0}, "Gravel");
+    const FBox2D HallBounds(Center + FVector2D(-5.5, -2.5), Center + FVector2D(5.5, 6.5));
+    Obstacles.Add(HallBounds);
+
+    // Whitewashed prayer hall
+    const FVector2D HallCenter(Center.X, Center.Y + 2.0);
+    Box("MosqueWhite", {HallCenter.X, HallCenter.Y, Grade + 2.2}, {11.0, 9.0, 4.4});
+    Box("AdobeLight", {HallCenter.X, HallCenter.Y, Grade + 4.55}, {11.4, 9.4, 0.30});
+    // Central dome
+    Piece(ERiverShape::Cylinder, "MosqueWhite", {HallCenter.X, HallCenter.Y, Grade + 5.15}, {4.8, 4.8, 1.1});
+    Piece(ERiverShape::Sphere, "MosqueWhite", {HallCenter.X, HallCenter.Y, Grade + 5.75}, {4.5, 4.5, 3.6});
+    Piece(ERiverShape::Cylinder, "BazaarOchre", {HallCenter.X, HallCenter.Y, Grade + 7.85}, {0.22, 0.22, 0.85});
+
+    // Slender minaret tower on the SW corner
+    const FVector2D MinaretPos(Center.X - 6.8, Center.Y - 4.2);
+    Obstacles.Emplace(MinaretPos - FVector2D(1.5, 1.5), MinaretPos + FVector2D(1.5, 1.5));
+    Box("AdobeLight", {MinaretPos.X, MinaretPos.Y, Grade + 1.6}, {2.8, 2.8, 3.2});
+    Piece(ERiverShape::Cylinder, "MosqueWhite", {MinaretPos.X, MinaretPos.Y, Grade + 7.2}, {2.1, 2.1, 8.8});
+    Piece(ERiverShape::Cylinder, "Timber", {MinaretPos.X, MinaretPos.Y, Grade + 10.6}, {2.65, 2.65, 0.35});
+    Piece(ERiverShape::Sphere, "BazaarOchre", {MinaretPos.X, MinaretPos.Y, Grade + 12.1}, {1.85, 1.85, 2.1});
+
+    // Low courtyard perimeter wall with wide south entrance
+    AddVillageLowWall({Center.X - 6.0, Center.Y - 7.8}, 6.0, false, "MosqueWhite");
+    AddVillageLowWall({Center.X + 6.0, Center.Y - 7.8}, 6.0, false, "MosqueWhite");
+}
+
+void ARiverfrontEnvironment::AddVillageBazaarStall(FVector2D Center, bool bNorthSouth, FName AwningSurface)
+{
+    const FVector2D Size = bNorthSouth ? FVector2D(2.8, 5.2) : FVector2D(5.2, 2.8);
+    Obstacles.Emplace(Center - Size * 0.45, Center + Size * 0.45);
+    for (const double SX : {-1.0, 1.0})
+    {
+        for (const double SY : {-1.0, 1.0})
+        {
+            Piece(ERiverShape::Cylinder, "Timber",
+                {Center.X + SX * (Size.X * 0.44), Center.Y + SY * (Size.Y * 0.44), Grade + 1.25},
+                {0.14, 0.14, 2.5});
+        }
+    }
+    const FRotator Tilt = bNorthSouth ? FRotator(0.0, 0.0, 8.0) : FRotator(8.0, 0.0, 0.0);
+    Box(AwningSurface, {Center.X, Center.Y, Grade + 2.48}, {Size.X + 0.5, Size.Y + 0.5, 0.12}, Tilt);
+    Box("Timber", {Center.X - Size.X * 0.18, Center.Y, Grade + 0.45}, {0.95, 1.25, 0.90});
+    Box("Adobe", {Center.X + Size.X * 0.20, Center.Y + 0.3, Grade + 0.38}, {0.85, 0.85, 0.76});
+}
+
+void ARiverfrontEnvironment::AddVillageLowWall(FVector2D Center, double LengthM, bool bNorthSouth, FName Surface)
+{
+    const FVector2D Size = bNorthSouth ? FVector2D(0.54, LengthM) : FVector2D(LengthM, 0.54);
+    const FBox2D Bounds(Center - Size * 0.5, Center + Size * 0.5);
+    LowCover.Add(Bounds);
+    Box(Surface, {Center.X, Center.Y, Grade + 0.56}, {Size.X, Size.Y, 1.12});
+    Box("AdobeLight", {Center.X, Center.Y, Grade + 1.15}, {Size.X + 0.08, Size.Y + 0.08, 0.10});
+}
+
+void ARiverfrontEnvironment::AddVillageCover(FVector2D Center, bool bNorthSouth, ERiverfrontCoverType Type, int32 FacingSign)
+{
+    FRiverfrontCoverEntry Entry;
+    Entry.Center = Center;
+    Entry.bNorthSouth = bNorthSouth;
+    Entry.FacingSign = (FacingSign >= 0) ? 1 : -1;
+    Entry.Type = Type;
+    if (Type == ERiverfrontCoverType::SandbagEmplacement)
+    {
+        Entry.Size = bNorthSouth ? FVector2D(1.05, 5.4) : FVector2D(5.4, 1.05);
+        Entry.SmallArmsMult = 0.42f;
+        Entry.BlastMult = 0.85f;
+        Entry.HeightM = 1.15f;
+        Entry.MaxHitPoints = 3;
+    }
+    else if (Type == ERiverfrontCoverType::HescoBastion)
+    {
+        Entry.Size = bNorthSouth ? FVector2D(1.35, 6.2) : FVector2D(6.2, 1.35);
+        Entry.SmallArmsMult = 0.28f;
+        Entry.BlastMult = 0.50f;
+        Entry.HeightM = 1.55f;
+        Entry.MaxHitPoints = 6;
+    }
+    else if (Type == ERiverfrontCoverType::RubblePile)
+    {
+        Entry.Size = bNorthSouth ? FVector2D(1.55, 5.4) : FVector2D(5.4, 1.55);
+        Entry.SmallArmsMult = 0.44f;
+        Entry.BlastMult = 0.65f;
+        Entry.bOmnidirectional = true;
+        Entry.HeightM = 1.10f;
+    }
+    else if (Type == ERiverfrontCoverType::HiluxWreck)
+    {
+        Entry.Size = bNorthSouth ? FVector2D(2.15, 4.9) : FVector2D(4.9, 2.15);
+        Entry.SmallArmsMult = 0.34f;
+        Entry.BlastMult = 0.60f;
+        Entry.bOmnidirectional = true;
+        Entry.HeightM = 1.48f;
+    }
+    else
+    {
+        Entry.Size = bNorthSouth ? FVector2D(0.84, 6.0) : FVector2D(6.0, 0.84);
+        Entry.SmallArmsMult = 0.32f;
+        Entry.BlastMult = 0.55f;
+        Entry.HeightM = 1.20f;
+        Entry.MaxHitPoints = 5;
+    }
+    Entry.HitPoints = Entry.MaxHitPoints;
+    Entry.Bounds = FBox2D(Center - Entry.Size * 0.5, Center + Entry.Size * 0.5);
+    LowCover.Add(Entry.Bounds);
+    CoverEntries.Add(Entry);
+    EmitCoverEntryVisuals(Entry);
+}
+
+void ARiverfrontEnvironment::AddVillageConcealment(FVector2D Center, bool bNorthSouth, ERiverfrontConcealmentType Type)
+{
+    FRiverfrontConcealmentEntry Entry;
+    Entry.Center = Center;
+    Entry.Type = Type;
+    if (Type == ERiverfrontConcealmentType::Cornfield)
+    {
+        Entry.Radius = 4.6;
+        Entry.DetectionMult = 0.42f;
+        Entry.SmallArmsAimMult = 0.72f;
+        Entry.bBlocksLOSThrough = true;
+        Entry.bSlowsMovement = true;
+        Entry.Bounds = FBox2D(Center - FVector2D(4.6, 4.6), Center + FVector2D(4.6, 4.6));
+        SandboxCustomMesh(TEXT("Cornfield"), {Center.X, Center.Y, Grade}, FRotator(0.0, bNorthSouth ? 0.0 : 90.0, 0.0), FVector(1.0));
+    }
+    else if (Type == ERiverfrontConcealmentType::DenseBrush)
+    {
+        Entry.Radius = 3.6;
+        Entry.DetectionMult = 0.50f;
+        Entry.SmallArmsAimMult = 0.78f;
+        Entry.bSlowsMovement = true;
+        Entry.Bounds = FBox2D(Center - FVector2D(3.6, 3.6), Center + FVector2D(3.6, 3.6));
+        SandboxCustomMesh(TEXT("DenseBrush"), {Center.X, Center.Y, Grade}, FRotator(0.0, bNorthSouth ? 0.0 : 90.0, 0.0), FVector(1.0));
+    }
+    else
+    {
+        Entry.Radius = 3.2;
+        Entry.DetectionMult = 0.55f;
+        Entry.SmallArmsAimMult = 0.80f;
+        Entry.Bounds = FBox2D(Center - FVector2D(3.2, 3.2), Center + FVector2D(3.2, 3.2));
+        FRandomStream Rng(FMath::RoundToInt(Center.X * 13.0 + Center.Y * 29.0));
+        const bool bHasGrass = CoverPropMeshes.Contains(TEXT("SM_DryGrassClump"));
+        for (int32 i = 0; i < 12; ++i)
+        {
+            const double Angle = Rng.FRandRange(0.0f, 360.0f);
+            const double Dist = Rng.FRandRange(0.2f, 2.8f);
+            const FVector2D P = Center + FVector2D(FMath::Cos(FMath::DegreesToRadians(Angle)), FMath::Sin(FMath::DegreesToRadians(Angle))) * Dist;
+            const double PZ = VillageHeight(P.X, P.Y);
+            if (bHasGrass)
+            {
+                const double Sc = Rng.FRandRange(0.75f, 1.35f);
+                SandboxCustomMesh(TEXT("SM_DryGrassClump"), {P.X, P.Y, PZ}, FRotator(0.0, Angle, 0.0), FVector(Sc));
+            }
+            else
+            {
+                SandboxPropPiece(ERiverShape::Cone, "Leaf", {P.X, P.Y, PZ + 0.45}, {0.34, 0.34, 0.90}, FRotator(0.0, Angle, 0.0));
+            }
+        }
+    }
+    ConcealmentEntries.Add(Entry);
+}
+
+void ARiverfrontEnvironment::BuildAfghanVillage()
+{
+    FRandomStream Rng(20261204);
+
+    // 1. Main winding dirt road is sculpted & painted directly into the terrain + VillageRoad stone mesh!
+    // Place concrete drainage culvert pipes with dry-stone headwalls where roadside drains cross under the road
+    if (CoverPropMeshes.Contains(TEXT("SM_ConcreteCulvert")))
+    {
+        for (const double CX : {-76.0, -22.0, 36.0, 78.0})
+        {
+            const double CY = VillageRoadCenterY(CX);
+            const double SlopeY = (VillageRoadCenterY(CX + 1.0f) - VillageRoadCenterY(CX - 1.0f)) * 0.5;
+            const double RoadYaw = FMath::RadiansToDegrees(FMath::Atan2(SlopeY, 1.0));
+            SandboxCustomMesh(TEXT("SM_ConcreteCulvert"), {CX, CY, Grade - 1.15}, FRotator(0.0, RoadYaw, 0.0), FVector(1.0));
+        }
+    }
+    Box("Sand", {6.0, 10.5, Grade - 0.06}, {14.0, 16.0, 0.10});
+    Box("Sand", {44.0, -56.0, Grade - 0.06}, {50.0, 6.8, 0.10});
+
+    // 2. Stone & timber bridge crossing the wadi at X = 18
+    const double BridgeStreamY = VillageStreamCenterY(18.0f);
+    const double DeckZ = Grade + 0.45;
+    Box("Stone", {18.0, BridgeStreamY, DeckZ - 0.34}, {7.4, 14.4, 0.68});
+    Box("Timber", {18.0, BridgeStreamY, DeckZ - 0.02}, {6.4, 14.0, 0.14});
+    for (const double Side : {-1.0, 1.0})
+    {
+        Box("Stone", {18.0 + Side * 3.45, BridgeStreamY, DeckZ + 0.38}, {0.55, 14.2, 0.76});
+        for (const double PierY : {BridgeStreamY - 4.2, BridgeStreamY + 4.2})
+        {
+            Box("Stone", {18.0 + Side * 2.6, PierY, 1.35}, {1.6, 1.8, 2.1});
+        }
+    }
+
+    // 3. Gravel ford markers & riverbank boulders at X = -48
+    const double FordY = VillageStreamCenterY(-48.0f);
+    for (const double Side : {-1.0, 1.0})
+    {
+        Box("Stone", {-48.0 + Side * 5.2, FordY - 4.8, 1.65}, {1.2, 1.1, 0.75}, FRotator(0.0, 18.0 * Side, 0.0));
+        Box("Stone", {-48.0 + Side * 5.2, FordY + 4.8, 1.65}, {1.2, 1.1, 0.75}, FRotator(0.0, -14.0 * Side, 0.0));
+    }
+
+    // 4. Six authentic mud-brick Qala compounds across the valley
+    AddVillageCompound({-68.0, 22.0}, {22.0, 18.0}, "Adobe", 1, false, Rng);
+    AddVillageCompound({-74.0, -48.0}, {20.0, 16.0}, "AdobeLight", 3, false, Rng);
+    AddVillageCompound({-24.0, 34.0}, {24.0, 20.0}, "Adobe", 2, true, Rng);
+    AddVillageCompound({66.0, 22.0}, {26.0, 22.0}, "Adobe", 0, true, Rng);
+    AddVillageCompound({96.0, -14.0}, {20.0, 18.0}, "AdobeLight", 0, false, Rng);
+    AddVillageCompound({58.0, -60.0}, {22.0, 18.0}, "AdobeDark", 3, false, Rng);
+
+    // Standalone roadside mud-brick outbuildings
+    AddVillageHouse({-36.0, -11.0}, {7.5, 5.5}, 2.95, "AdobeLight", false, Rng);
+    AddVillageHouse({34.0, 13.5}, {8.0, 6.0}, 3.10, "Adobe", false, Rng);
+
+    // 5. Central Village Mosque & Minaret landmark
+    AddVillageMosque({6.0, 24.0});
+
+    // 6. Bazaar Market Stalls along the central road
+    AddVillageBazaarStall({-14.0, 7.2}, false, "BazaarBlue");
+    AddVillageBazaarStall({-5.5, 7.2}, false, "BazaarOchre");
+    AddVillageBazaarStall({14.0, 7.2}, false, "BazaarCrimson");
+    AddVillageBazaarStall({-10.0, -7.2}, false, "BazaarOchre");
+    AddVillageBazaarStall({2.0, -7.2}, false, "BazaarBlue");
+    AddVillageBazaarStall({28.0, 6.8}, false, "BazaarCrimson");
+
+    // 7. Low mud-brick garden walls & tactical cover positions
+    AddVillageLowWall({-52.0, 9.0}, 10.0, false, "Adobe");
+    AddVillageLowWall({-34.0, 10.5}, 8.5, false, "AdobeLight");
+    AddVillageLowWall({42.0, -9.5}, 9.5, false, "Adobe");
+    AddVillageLowWall({78.0, 6.5}, 9.0, false, "AdobeLight");
+
+    // Western Coalition approach checkpoint & cover
+    AddVillageCover({-102.0, 5.5}, true, ERiverfrontCoverType::HescoBastion, +1);
+    AddVillageCover({-102.0, -5.5}, true, ERiverfrontCoverType::HescoBastion, +1);
+    AddVillageCover({-84.0, 2.5}, true, ERiverfrontCoverType::JerseyWall, +1);
+    AddVillageCover({-54.0, -4.5}, true, ERiverfrontCoverType::SandbagEmplacement, +1);
+
+    // Mid-valley & eastern Opfor ambush cover
+    AddVillageCover({25.0, -10.5}, true, ERiverfrontCoverType::HiluxWreck, -1);
+    AddVillageCover({38.0, 2.0}, true, ERiverfrontCoverType::SandbagEmplacement, -1);
+    AddVillageCover({46.0, 14.0}, true, ERiverfrontCoverType::SandbagEmplacement, -1);
+    AddVillageCover({32.0, -44.0}, true, ERiverfrontCoverType::SandbagEmplacement, -1);
+    AddVillageCover({50.0, -14.0}, false, ERiverfrontCoverType::RubblePile, -1);
+
+    // 8. Irrigated terraced fields, roadside ditch brush, tall grass & rocky gulley boulders
+    for (const FVector2D& FieldPos : {
+        FVector2D(-88.0, -14.0), FVector2D(-62.0, -14.0), FVector2D(-16.0, -44.0),
+        FVector2D(42.0, -42.0), FVector2D(82.0, -48.0), FVector2D(92.0, 26.0),
+        FVector2D(-40.0, -48.0), FVector2D(72.0, 44.0)})
+    {
+        AddVillageConcealment(FieldPos, true, ERiverfrontConcealmentType::Cornfield);
+    }
+    for (const FVector2D& BrushPos : {
+        FVector2D(-94.0, 16.0), FVector2D(-42.0, -34.0), FVector2D(-4.0, -34.0),
+        FVector2D(28.0, -34.0), FVector2D(76.0, -32.0), FVector2D(44.0, 34.0),
+        FVector2D(-72.0, -9.0), FVector2D(-26.0, -10.0), FVector2D(52.0, -9.0),
+        FVector2D(98.0, 10.0), FVector2D(-16.0, 52.0), FVector2D(102.0, -38.0)})
+    {
+        AddVillageConcealment(BrushPos, false, ERiverfrontConcealmentType::DenseBrush);
+    }
+    for (const FVector2D& GrassPos : {
+        FVector2D(-92.0, 8.0), FVector2D(-66.0, -8.5), FVector2D(-38.0, -18.0),
+        FVector2D(-12.0, -24.0), FVector2D(12.0, -19.0), FVector2D(38.0, -19.0),
+        FVector2D(66.0, -19.0), FVector2D(90.0, -24.0), FVector2D(-90.0, 42.0),
+        FVector2D(86.0, 42.0), FVector2D(-18.0, -56.0)})
+    {
+        AddVillageConcealment(GrassPos, true, ERiverfrontConcealmentType::TallGrass);
+    }
+    // Scattered natural sculpted boulders along wadi banks, ditches, gulleys & mountain foothills
+    FRandomStream RockRng(7319);
+    const bool bHasBoulder = CoverPropMeshes.Contains(TEXT("SM_AfghanBoulder"));
+    for (int32 r = 0; r < 72; ++r)
+    {
+        const double RX = RockRng.FRandRange(-132.0f, 132.0f);
+        double RY = 0.0;
+        if (r < 32)
+        {
+            RY = VillageStreamCenterY(RX) + (RockRng.FRand() > 0.5f ? 1.0 : -1.0) * RockRng.FRandRange(4.8f, 10.5f);
+        }
+        else if (r < 54)
+        {
+            RY = VillageRoadCenterY(RX) + (RockRng.FRand() > 0.5f ? 1.0 : -1.0) * RockRng.FRandRange(7.8f, 11.5f);
+        }
+        else
+        {
+            RY = (RockRng.FRand() > 0.5f ? 1.0 : -1.0) * RockRng.FRandRange(62.0f, 108.0f);
+        }
+        const double RZ = VillageHeight(RX, RY);
+        if (RZ > 1.05 && CanMoveTo({RX, RY}, 0.5f))
+        {
+            const double Sc = RockRng.FRandRange(0.45f, 1.35f);
+            if (bHasBoulder)
+            {
+                SandboxCustomMesh(TEXT("SM_AfghanBoulder"), {RX, RY, RZ - 0.08},
+                    FRotator(RockRng.FRandRange(-8.0f, 8.0f), RockRng.FRandRange(0.0f, 360.0f), RockRng.FRandRange(-8.0f, 8.0f)),
+                    FVector(Sc, Sc * RockRng.FRandRange(0.8f, 1.25f), Sc * RockRng.FRandRange(0.65f, 1.15f)));
+            }
+            else
+            {
+                Box("Stone", {RX, RY, RZ + 0.18}, {Sc, Sc * 0.9, Sc * 0.5}, FRotator(0.0, RockRng.FRandRange(0.0f, 360.0f), 0.0));
+            }
+        }
+    }
+    // Dense dry grass & scrub tufts along roadside ditch banks, irrigation canals & valley floor
+    if (CoverPropMeshes.Contains(TEXT("SM_DryGrassClump")))
+    {
+        for (int32 g = 0; g < 160; ++g)
+        {
+            const double GX = RockRng.FRandRange(-126.0f, 126.0f);
+            const double GY = (g < 95)
+                ? (VillageRoadCenterY(GX) + (RockRng.FRand() > 0.5f ? 1.0 : -1.0) * RockRng.FRandRange(4.2f, 9.6f))
+                : RockRng.FRandRange(-88.0f, 82.0f);
+            const double GZ = VillageHeight(GX, GY);
+            if (GZ > 0.95 && FMath::Abs(GY - VillageStreamCenterY(GX)) > 3.6)
+            {
+                const double Sc = RockRng.FRandRange(0.75f, 1.45f);
+                SandboxCustomMesh(TEXT("SM_DryGrassClump"), {GX, GY, GZ},
+                    FRotator(0.0, RockRng.FRandRange(0.0f, 360.0f), 0.0), FVector(Sc));
+            }
+        }
+    }
+    // Authentic rows of slender Afghan poplar trees lining the roadside drainage ditches & irrigation canals
+    if (CoverPropMeshes.Contains(TEXT("SM_PoplarTree")))
+    {
+        for (double PX = -118.0; PX <= 116.0; PX += 7.5)
+        {
+            if (FMath::Abs(PX - 6.0) < 16.0 || FMath::Abs(PX + 36.0) < 7.0)
+            {
+                continue;
+            }
+            const double Side = (FMath::RoundToInt(PX) % 2 == 0) ? 1.0 : -1.0;
+            const double PY = VillageRoadCenterY(PX) + Side * RockRng.FRandRange(8.6f, 10.2f);
+            const double PZ = VillageHeight(PX, PY);
+            if (PZ > 1.55 && CanMoveTo({PX, PY}, 0.8f))
+            {
+                const double Sc = RockRng.FRandRange(0.78f, 1.18f);
+                SandboxCustomMesh(TEXT("SM_PoplarTree"), {PX, PY, PZ},
+                    FRotator(0.0, RockRng.FRandRange(0.0f, 360.0f), 0.0), FVector(Sc));
+            }
+        }
+        // Extra sparse poplars along the wadi & foothills
+        for (int32 p = 0; p < 28; ++p)
+        {
+            const double PX = RockRng.FRandRange(-122.0f, 122.0f);
+            const double PY = VillageStreamCenterY(PX) + (RockRng.FRand() > 0.5f ? 1.0 : -1.0) * RockRng.FRandRange(5.8f, 14.0f);
+            const double PZ = VillageHeight(PX, PY);
+            if (PZ > 1.60 && CanMoveTo({PX, PY}, 0.8f))
+            {
+                SandboxCustomMesh(TEXT("SM_PoplarTree"), {PX, PY, PZ},
+                    FRotator(0.0, RockRng.FRandRange(0.0f, 360.0f), 0.0), FVector(RockRng.FRandRange(0.75f, 1.25f)));
+            }
+        }
+    }
+    for (const auto& Pair : Batches)
+    {
+        if (Pair.Value)
+        {
+            Pair.Value->BuildTreeIfOutdated(false, true);
+        }
+    }
+    FlushSandboxPropBatches();
+}
+
+void ARiverfrontEnvironment::BuildAfghanVillageVegetation()
+{
+    FRandomStream Rng(49281);
+    if (!DetailedTrees)
+    {
+        DetailedTrees = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, TEXT("DetailedTrees"));
+        DetailedTrees->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Riverfront/Foliage/SM_RiverfrontTree.SM_RiverfrontTree")));
+        DetailedTrees->SetMobility(EComponentMobility::Static);
+        DetailedTrees->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        DetailedTrees->SetupAttachment(GetRootComponent());
+        DetailedTrees->bAutoRebuildTreeOnInstanceChanges = false;
+        AddInstanceComponent(DetailedTrees);
+        DetailedTrees->RegisterComponent();
+    }
+
+    // Irrigated orchards & poplar windbreak clusters along the wadi, ditches & compound courtyards
+    const TArray<FVector2D> OrchardCenters = {
+        {-108.0, -28.0}, {-88.0, -36.0}, {-62.0, -34.0}, {-28.0, -32.0}, {4.0, -34.0}, {36.0, -33.0}, {72.0, -34.0},
+        {-96.0, 32.0}, {-46.0, 28.0}, {-8.0, 42.0}, {36.0, 32.0}, {88.0, 36.0}, {108.0, -32.0},
+        {-112.0, 16.0}, {112.0, 16.0}, {-50.0, -56.0}, {12.0, -64.0}, {96.0, -62.0}
+    };
+    for (const FVector2D& Cluster : OrchardCenters)
+    {
+        for (int32 i = 0; i < 6; ++i)
+        {
+            const FVector2D Pos = Cluster + FVector2D(Rng.FRandRange(-7.5f, 7.5f), Rng.FRandRange(-6.0f, 6.0f));
+            const double Z = VillageHeight(Pos.X, Pos.Y);
+            if (Z > 1.75)
+            {
+                const double Scale = Rng.FRandRange(0.75f, 1.25f);
+                DetailedTrees->AddInstance(FTransform(FRotator(0.0, Rng.FRandRange(0.0f, 360.0f), 0.0),
+                    FVector(Pos.X * Metre, Pos.Y * Metre, Z * Metre), FVector(Scale)));
+            }
+        }
+    }
+    DetailedTrees->BuildTreeIfOutdated(false, true);
+}
+
+void ARiverfrontEnvironment::BuildAfghanVillageLighting()
+{
+    UWorld* World = GetWorld();
+    World->SpawnActor<ASkyAtmosphere>();
+
+    // Crisp, warm high-altitude Afghan afternoon sun
+    ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, FRotator(-38.0f, -125.0f, 0.0f));
+    UDirectionalLightComponent* SunLight = CastChecked<UDirectionalLightComponent>(Sun->GetLightComponent());
+    SunLight->SetMobility(EComponentMobility::Movable);
+    SunLight->SetAtmosphereSunLight(true);
+    SunLight->SetIntensity(9.4f);
+    SunLight->SetLightSourceAngle(5.2f);
+    SunLight->SetUseTemperature(true);
+    SunLight->SetTemperature(5400.0f);
+
+    ASkyLight* Sky = World->SpawnActor<ASkyLight>();
+    USkyLightComponent* SkyComponent = Sky->GetLightComponent();
+    SkyComponent->SetMobility(EComponentMobility::Movable);
+    SkyComponent->SetIntensity(2.8f);
+    SkyComponent->SetLowerHemisphereColor(FLinearColor(0.24f, 0.20f, 0.14f));
+    SkyComponent->SetRealTimeCaptureEnabled(true);
+
+    AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 140.0), FRotator::ZeroRotator);
+    UExponentialHeightFogComponent* Mist = Fog->GetComponent();
+    Mist->SetFogDensity(0.028f);
+    Mist->SetFogHeightFalloff(0.16f);
+    Mist->SetFogInscatteringColor(FLinearColor(0.62f, 0.56f, 0.45f));
+    Mist->SetStartDistance(8500.0f);
+
+    AVolumetricCloud* Clouds = World->SpawnActor<AVolumetricCloud>();
+    if (UVolumetricCloudComponent* Layer = Clouds->FindComponentByClass<UVolumetricCloudComponent>())
+    {
+        Layer->SetLayerBottomAltitude(1.4f);
+        Layer->SetLayerHeight(1.2f);
+    }
+
+    APostProcessVolume* GradeVolume = World->SpawnActor<APostProcessVolume>();
+    GradeVolume->bUnbound = true;
+    GradeVolume->Settings.bOverride_AutoExposureBias = true;
+    GradeVolume->Settings.AutoExposureBias = -0.22f;
+    GradeVolume->Settings.bOverride_ColorSaturation = true;
+    GradeVolume->Settings.ColorSaturation = FVector4(0.92f, 0.91f, 0.86f, 1.0f);
+    GradeVolume->Settings.bOverride_VignetteIntensity = true;
+    GradeVolume->Settings.VignetteIntensity = 0.16f;
 }

@@ -12,7 +12,7 @@ class USkeletalMesh;
 
 enum class ERiverShape : uint8 { Box, Cylinder, Sphere, Cone };
 enum class ERiverfrontShelter : uint8 { Open, Cover, Concealment };
-enum class ERiverfrontMapKind : uint8 { Riverfront, Sandbox };
+enum class ERiverfrontMapKind : uint8 { Riverfront, Sandbox, AfghanVillage };
 
 enum class ERiverfrontCoverType : uint8
 {
@@ -23,6 +23,7 @@ enum class ERiverfrontCoverType : uint8
     HiluxWreck,
     T72Wreck,
     BMP2Wreck,
+    Foxhole,
 };
 
 enum class ERiverfrontConcealmentType : uint8
@@ -41,11 +42,15 @@ struct FRiverfrontCoverEntry
     FVector2D Center = FVector2D::ZeroVector;
     FVector2D Size = FVector2D::ZeroVector;
     bool bNorthSouth = true;
+    int32 FacingSign = 1; // +1 faces +X (NS) / +Y (EW); -1 flips 180 deg to face -X / -Y
     ERiverfrontCoverType Type = ERiverfrontCoverType::JerseyWall;
     float SmallArmsMult = 0.50f;
     float BlastMult = 1.00f;
     bool bOmnidirectional = false;
     float HeightM = 1.20f;
+    int32 MaxHitPoints = 0;
+    int32 HitPoints = 0;
+    int32 DamageStage = 0; // 0 = intact, 1 = partially damaged/breached, 2 = destroyed rubble
 };
 
 struct FRiverfrontConcealmentEntry
@@ -105,6 +110,14 @@ struct FRiverfrontBulletHit
     bool bHitVerticalCover = false;
 };
 
+struct FRiverfrontBulletPockmark
+{
+    FTransform OuterTransform;
+    FTransform CoreTransform;
+    FVector2D PosMetres = FVector2D::ZeroVector;
+    double CreatedAt = 0.0;
+};
+
 UCLASS()
 class ARiverfrontEnvironment : public AActor
 {
@@ -114,13 +127,16 @@ public:
     ARiverfrontEnvironment();
     void Build(ERiverfrontMapKind InMapKind = ERiverfrontMapKind::Riverfront, double InSandboxSize = 80.0);
     void ResizeSandbox(double NewSizeMetres);
+    void SetSandboxGridVisible(bool bVisible);
     bool AddSandboxCoverWall(FVector2D Center, bool bNorthSouth);
-    bool AddSandboxCover(FVector2D Center, bool bNorthSouth, ERiverfrontCoverType Type);
+    bool AddSandboxCover(FVector2D Center, bool bNorthSouth, ERiverfrontCoverType Type, int32 FacingSign = 1);
     bool AddSandboxConcealment(FVector2D Center, bool bNorthSouth, ERiverfrontConcealmentType Type);
+    bool AddFoxhole(FVector2D Center, FVector2D FacingDir);
     void ClearSandboxWalls();
     static const TCHAR* CoverTypeLabel(ERiverfrontCoverType Type);
     static const TCHAR* ConcealmentTypeLabel(ERiverfrontConcealmentType Type);
     bool IsSandbox() const { return MapKind == ERiverfrontMapKind::Sandbox; }
+    bool IsAfghanVillage() const { return MapKind == ERiverfrontMapKind::AfghanVillage; }
     double GetSandboxSize() const { return SandboxSize; }
     const FBox2D& GetPlayableBounds() const { return PlayableBounds; }
     bool HasNoObstacles() const { return Obstacles.IsEmpty() && LowCover.IsEmpty(); }
@@ -130,6 +146,8 @@ public:
     bool IsInDirectionalCover(FVector2D DefenderPos, FVector2D AttackerPos) const;
     bool EvaluateCover(FVector2D DefenderPos, FVector2D AttackerPos, ERiverfrontCoverType& OutType,
         float& OutSmallArmsMult, float& OutBlastMult) const;
+    bool IsBlastBlockedByHardCover(FVector2D VictimPos, FVector2D BlastPos, ERiverfrontCoverType& OutType) const;
+    bool ApplyCoverExplosionDamage(FVector2D ImpactMetres, float RadiusMetres, int32 StructuralDamage, FVector2D* OutHitCenter = nullptr);
     bool EvaluateConcealment(FVector2D Position, ERiverfrontConcealmentType& OutType,
         float& OutDetectionMult, float& OutSmallArmsAimMult) const;
     bool IsLineBlockedBySmoke(FVector2D Origin, FVector2D Target) const;
@@ -140,12 +158,18 @@ public:
     float GetMovementSpeedMultiplier(FVector2D Position) const;
     bool FindCoverWallNear(FVector2D AnchorPos, FVector2D ThreatDir, FBox2D& OutBarrier,
         FVector2D& OutSafeCenter, FVector2D& OutSafeNormal, FVector2D& OutAlongWall, double& OutWallLength) const;
+    bool FindAlternateCoverWallNear(FVector2D AnchorPos, FVector2D ThreatDir, FVector2D ExcludeCenter, double MaxRadius,
+        FBox2D& OutBarrier, FVector2D& OutSafeCenter, FVector2D& OutSafeNormal, FVector2D& OutAlongWall, double& OutWallLength) const;
+    bool FindBuildingWallNear(FVector2D TargetPos, FVector2D ApproachFrom, FBox2D& OutBuilding,
+        FVector2D& OutWallNormal, FVector2D& OutAlongWall, FVector2D& OutWallCenter, double& OutWallLength) const;
     bool FindCoverWallAheadOnLane(FVector2D TeamPos, FVector2D RouteOrigin, FVector2D Forward, FVector2D Right,
         double LaneSign, double MinForward, double MaxForward, FVector2D& OutAnchor, double& OutRouteAdvance) const;
     bool FindBarrierBetween(FVector2D From, FVector2D To, FRiverfrontBarrierCrossInfo& OutInfo) const;
     FRiverfrontBulletHit TraceBulletImpact(const FVector& MuzzleCm, const FVector& AimTargetCm) const;
     void AddBulletPockmark(const FVector& WorldPosCm, const FVector& Normal, ERiverfrontImpactSurface Surface);
     void ClearBulletPockmarks();
+    void ClearBulletPockmarksInBounds(const FBox2D& BoundsMetres);
+    void TickBulletPockmarks(double Now);
     void AddBlastCrater(FVector2D GroundMetres, float RadiusMetres);
     void ClearBlastCraters();
     FRiverfrontShelterSpot FindInfantryShelter(FVector2D Position, FVector2D Facing) const;
@@ -160,15 +184,32 @@ private:
     static float RiverCenter(float Y);
     static float RiverHalfWidth(float Y);
     static float Height(float X, float Y);
+    static float VillageStreamCenterY(float X);
+    static float VillageHeight(float X, float Y);
+    float VillageHeightWithPits(float X, float Y) const;
     void BuildTerrain();
     void BuildSandboxTerrain();
     void BuildSandboxGrid();
+    void BuildAfghanVillageTerrain();
+    void BuildAfghanVillage();
+    void BuildAfghanVillageVegetation();
+    void BuildAfghanVillageLighting();
     void BuildInfrastructure();
     void BuildIndustry();
     void BuildVegetation();
     void BuildLighting();
+    void AddVillageCompound(FVector2D Center, FVector2D Size, FName WallSurface, int32 GateSide, bool bWatchtower, FRandomStream& Rng);
+    void AddVillageHouse(FVector2D Center, FVector2D Size, double HeightM, FName WallSurface, bool bSecondStory, FRandomStream& Rng);
+    void AddVillageMosque(FVector2D Center);
+    void AddVillageBazaarStall(FVector2D Center, bool bNorthSouth, FName AwningSurface);
+    void AddVillageLowWall(FVector2D Center, double LengthM, bool bNorthSouth, FName Surface);
+    void AddVillageCover(FVector2D Center, bool bNorthSouth, ERiverfrontCoverType Type, int32 FacingSign = 1);
+    void AddVillageConcealment(FVector2D Center, bool bNorthSouth, ERiverfrontConcealmentType Type);
     void Piece(ERiverShape Shape, FName Surface, FVector Position, FVector Size, FRotator Rotation = FRotator::ZeroRotator);
     void SandboxPropPiece(ERiverShape Shape, FName Surface, FVector Position, FVector Size, FRotator Rotation = FRotator::ZeroRotator);
+    void SandboxCoverPiece(ERiverShape Shape, FName Surface, FVector Position, FVector Size, FRotator Rotation = FRotator::ZeroRotator);
+    void EmitCoverEntryVisuals(const FRiverfrontCoverEntry& Entry);
+    void RebuildDestructibleCover();
     void SandboxCustomMesh(FName MeshKey, FVector Position, FRotator Rotation = FRotator::ZeroRotator, FVector Scale = FVector::OneVector);
     void FlushSandboxPropBatches();
     void Box(FName Surface, FVector Position, FVector Size, FRotator Rotation = FRotator::ZeroRotator);
@@ -211,6 +252,9 @@ private:
     TObjectPtr<UProceduralMeshComponent> Water;
 
     UPROPERTY()
+    TObjectPtr<UProceduralMeshComponent> VillageRoad;
+
+    UPROPERTY()
     TObjectPtr<UProceduralMeshComponent> Canopies;
 
     UPROPERTY()
@@ -229,6 +273,9 @@ private:
     TMap<FName, TObjectPtr<UHierarchicalInstancedStaticMeshComponent>> SandboxPropBatches;
 
     UPROPERTY()
+    TMap<FName, TObjectPtr<UHierarchicalInstancedStaticMeshComponent>> SandboxCoverBatches;
+
+    UPROPERTY()
     TMap<FName, TObjectPtr<UStaticMesh>> CoverPropMeshes;
 
     UPROPERTY()
@@ -243,6 +290,9 @@ private:
     UPROPERTY()
     TObjectPtr<UHierarchicalInstancedStaticMeshComponent> BlastCraterMesh;
 
+    void RebuildBulletPockmarks();
+    TArray<FRiverfrontBulletPockmark> BulletPockmarks;
+    double NextPockmarkCleanupAt = 0.0;
     int32 BulletPockmarkCount = 0;
     int32 BlastCraterCount = 0;
 
@@ -262,4 +312,5 @@ private:
     TArray<FRiverfrontDynamicSmokeCloud> DynamicSmokeClouds;
     TArray<FVector2D> Brush;
     TArray<FBox2D> PavedAreas;
+    TArray<FVector2D> FoxholePits;
 };

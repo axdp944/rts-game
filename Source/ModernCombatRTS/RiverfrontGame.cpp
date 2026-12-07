@@ -11,6 +11,7 @@
 #include "GameFramework/WorldSettings.h"
 #include "HAL/FileManager.h"
 #include "InputCoreTypes.h"
+#include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -37,6 +38,57 @@ FBox2D ExitButtonBounds(double ViewWidth)
 FBox2D MapSwitchButtonBounds(double ViewWidth)
 {
     return FBox2D(FVector2D(ViewWidth - 227.0, 77.0), FVector2D(ViewWidth - 113.0, 107.0));
+}
+
+struct FRiverfrontBoardOption
+{
+    const TCHAR* Title;
+    const TCHAR* Tag;
+    const TCHAR* Description;
+    const TCHAR* LevelPath;
+};
+
+constexpr FRiverfrontBoardOption BoardMenuOptions[] = {
+    {
+        TEXT("RIVERFRONT"),
+        TEXT("ASSAULT"),
+        TEXT("Combined-arms river crossing — infantry squads, armor, mortar section, and air support."),
+        TEXT("/Game/Maps/Riverfront")
+    },
+    {
+        TEXT("AFGHAN VALLEY"),
+        TEXT("VILLAGE"),
+        TEXT("Mud-brick compound & valley road — close-quarters cover, technicals, and flanking lanes."),
+        TEXT("/Game/Maps/AfghanVillage")
+    },
+    {
+        TEXT("SANDBOX"),
+        TEXT("PROVING GROUND"),
+        TEXT("Open tactical grid — spawn any unit, place cover or concealment, and toggle AI."),
+        TEXT("/Game/Maps/Sandbox")
+    },
+};
+
+FBox2D BoardMenuCardBounds(double ViewWidth, double ViewHeight, int32 Index)
+{
+    const double CardW = FMath::Clamp(ViewWidth * 0.52, 420.0, 620.0);
+    constexpr double CardH = 84.0;
+    constexpr double Gap = 16.0;
+    const double TotalH = UE_ARRAY_COUNT(BoardMenuOptions) * CardH + (UE_ARRAY_COUNT(BoardMenuOptions) - 1) * Gap;
+    const double StartY = FMath::Max(160.0, (ViewHeight - TotalH) * 0.5 - 10.0);
+    const double X = (ViewWidth - CardW) * 0.5;
+    const double Y = StartY + Index * (CardH + Gap);
+    return FBox2D(FVector2D(X, Y), FVector2D(X + CardW, Y + CardH));
+}
+
+FBox2D BoardMenuExitBounds(double ViewWidth, double ViewHeight)
+{
+    const FBox2D LastCard = BoardMenuCardBounds(ViewWidth, ViewHeight, UE_ARRAY_COUNT(BoardMenuOptions) - 1);
+    constexpr double ExitW = 160.0;
+    constexpr double ExitH = 38.0;
+    const double X = (ViewWidth - ExitW) * 0.5;
+    const double Y = LastCard.Max.Y + 26.0;
+    return FBox2D(FVector2D(X, Y), FVector2D(X + ExitW, Y + ExitH));
 }
 
 FBox2D MortarModeBounds(double ViewHeight, int32 Index)
@@ -75,6 +127,11 @@ FBox2D AT4ButtonBounds(double ViewHeight)
     return FBox2D(FVector2D(320.0, ViewHeight - 45.0), FVector2D(416.0, ViewHeight - 24.0));
 }
 
+FBox2D FoxholeButtonBounds(double ViewHeight)
+{
+    return FBox2D(FVector2D(320.0, ViewHeight - 70.0), FVector2D(416.0, ViewHeight - 49.0));
+}
+
 FString FormatTime(double Seconds)
 {
     const int32 Rounded = FMath::CeilToInt(FMath::Max(0.0, Seconds));
@@ -110,10 +167,25 @@ void ARiverfrontGameMode::BeginPlay()
     Super::BeginPlay();
     const FString MapName = GetWorld()->GetMapName();
     const bool bSandbox = MapName.Contains(TEXT("Sandbox")) || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontSandbox"));
+    const bool bVillage = !bSandbox && (MapName.Contains(TEXT("AfghanVillage")) || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontVillage")));
+    FString CaptureDirArg;
+    const bool bHasCapture = FParse::Value(FCommandLine::Get(), TEXT("RiverfrontCaptureDir="), CaptureDirArg);
+    const bool bBoardMenu = MapName.Contains(TEXT("Bootstrap")) && !bSandbox && !bVillage && !bHasCapture;
+    if (bBoardMenu)
+    {
+        if (ARiverfrontController* Controller = Cast<ARiverfrontController>(GetWorld()->GetFirstPlayerController()))
+        {
+            Controller->SetUpBoardMenu();
+        }
+        return;
+    }
     double SandboxSize = 80.0;
     FParse::Value(FCommandLine::Get(), TEXT("SandboxSize="), SandboxSize);
     ARiverfrontEnvironment* Environment = GetWorld()->SpawnActor<ARiverfrontEnvironment>();
-    Environment->Build(bSandbox ? ERiverfrontMapKind::Sandbox : ERiverfrontMapKind::Riverfront, SandboxSize);
+    const ERiverfrontMapKind MapKind = bSandbox
+        ? ERiverfrontMapKind::Sandbox
+        : (bVillage ? ERiverfrontMapKind::AfghanVillage : ERiverfrontMapKind::Riverfront);
+    Environment->Build(MapKind, SandboxSize);
     if (ARiverfrontController* Controller = Cast<ARiverfrontController>(GetWorld()->GetFirstPlayerController()))
     {
         Controller->SetUpRiverfront(Environment);
@@ -124,6 +196,15 @@ ARiverfrontController::ARiverfrontController()
 {
     PrimaryActorTick.bCanEverTick = true;
     bShowMouseCursor = true;
+}
+
+void ARiverfrontController::SetUpBoardMenu()
+{
+    bBoardMenu = true;
+    bShowMouseCursor = true;
+    CurrentMouseCursor = EMouseCursor::Default;
+    SetInputMode(FInputModeGameAndUI().SetHideCursorDuringCapture(false).SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock));
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_BOARD_MENU ready"));
 }
 
 void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironment)
@@ -143,6 +224,43 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         {
             SoldierCount += Unit->GetSoldierCount();
         }
+    }
+    else if (IsAfghanVillageMode())
+    {
+        const struct FPlacements
+        {
+            const TCHAR* Name;
+            FVector2D Position;
+            ERiverfrontUnitType Type;
+            ERiverfrontSide Side = ERiverfrontSide::Allied;
+        } Placements[] = {
+            {TEXT("ALPHA"), {-86.0, 2.0}, ERiverfrontUnitType::Infantry},
+            {TEXT("BRAVO"), {-56.5, -4.5}, ERiverfrontUnitType::Infantry},
+            {TEXT("CHARLIE"), {-94.0, -14.0}, ERiverfrontUnitType::Infantry},
+            {TEXT("JACKAL 1"), {-108.0, 0.0}, ERiverfrontUnitType::Humvee},
+            {TEXT("ROVER 1"), {-114.0, -8.0}, ERiverfrontUnitType::Armor},
+            {TEXT("MORTAR 1"), {-118.0, 14.0}, ERiverfrontUnitType::Mortar},
+            {TEXT("CHALK 1"), {-124.0, -24.0}, ERiverfrontUnitType::BlackHawk},
+            {TEXT("VIPER 1"), {-126.0, 24.0}, ERiverfrontUnitType::Apache},
+            {TEXT("CINDER"), {40.0, 2.0}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
+            {TEXT("FLINT"), {48.0, 14.0}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
+            {TEXT("EMBER"), {34.0, -44.0}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
+            {TEXT("TECH 1"), {76.0, -2.0}, ERiverfrontUnitType::Technical, ERiverfrontSide::Opfor},
+            {TEXT("DSHK 1"), {56.0, 22.0}, ERiverfrontUnitType::DShK, ERiverfrontSide::Opfor},
+            {TEXT("LANCER"), {88.0, -42.0}, ERiverfrontUnitType::Armor, ERiverfrontSide::Opfor},
+        };
+        for (const FPlacements& Placement : Placements)
+        {
+            ARiverfrontUnit* Unit = GetWorld()->SpawnActor<ARiverfrontUnit>();
+            Unit->Initialize(Environment, Placement.Name, Placement.Position, Placement.Type, Placement.Side);
+            Units.Add(Unit);
+            if (Unit->IsMortar())
+            {
+                MortarSection = Unit;
+            }
+            SoldierCount += Unit->GetSoldierCount();
+        }
+        Selected = Units[0];
     }
     else
     {
@@ -222,6 +340,9 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         bCaptureAT4 = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontAT4Proof"));
         bCaptureTechnical = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontTechnicalProof"));
         bCaptureOrdnance = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontOrdnanceProof"));
+        bCaptureVillage = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontVillageProof"));
+        bCaptureCoverDemo = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontCoverDemo"));
+        bCaptureProgressDemo = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontProgressDemo"));
         Shipment.TotalTravelTime = 6.5;
         Shipment.TimeRemaining = Shipment.TotalTravelTime;
     }
@@ -249,12 +370,14 @@ void ARiverfrontController::SetupInputComponent()
     InputComponent->BindKey(EKeys::C, IE_Pressed, this, &ARiverfrontController::ToggleSuppressOrderMode);
     InputComponent->BindKey(EKeys::T, IE_Pressed, this, &ARiverfrontController::ToggleAT4OrderMode);
     InputComponent->BindKey(EKeys::H, IE_Pressed, this, &ARiverfrontController::OrderSelectedBuddyAid);
+    InputComponent->BindKey(EKeys::K, IE_Pressed, this, &ARiverfrontController::OrderSelectedDigFoxhole);
     InputComponent->BindKey(EKeys::R, IE_Pressed, this, &ARiverfrontController::RestartEncounter);
     InputComponent->BindKey(EKeys::F, IE_Pressed, this, &ARiverfrontController::FocusSelected);
     InputComponent->BindKey(EKeys::Tab, IE_Pressed, this, &ARiverfrontController::ToggleOperationalMap);
     InputComponent->BindKey(EKeys::Delete, IE_Pressed, this, &ARiverfrontController::DeleteSelectedSandboxUnit);
     InputComponent->BindKey(EKeys::BackSpace, IE_Pressed, this, &ARiverfrontController::DeleteSelectedSandboxUnit);
     InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &ARiverfrontController::CancelSandboxPlacement);
+    InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ARiverfrontController::RotateSandboxPropOrientation);
 }
 
 void ARiverfrontController::HighAngle()
@@ -274,7 +397,7 @@ void ARiverfrontController::ZoomIn()
 
 void ARiverfrontController::ZoomOut()
 {
-    Zoom = FMath::Min(1.48, Zoom / 0.87);
+    Zoom = FMath::Min(2.20, Zoom / 0.87);
 }
 
 void ARiverfrontController::FocusSelected()
@@ -289,6 +412,10 @@ void ARiverfrontController::FocusSelected()
 
 void ARiverfrontController::ToggleOperationalMap()
 {
+    if (bBoardMenu)
+    {
+        return;
+    }
     bOperational = !bOperational;
 }
 
@@ -368,6 +495,44 @@ bool ARiverfrontController::IsMapSwitchButtonHovered() const
         && GetMousePosition(Mouse.X, Mouse.Y) && MapSwitchButtonBounds(Width).IsInsideOrOn(Mouse);
 }
 
+int32 ARiverfrontController::HoveredBoardMenuIndex() const
+{
+    if (!bBoardMenu)
+    {
+        return INDEX_NONE;
+    }
+    FVector2D Mouse;
+    int32 Width = 0;
+    int32 Height = 0;
+    GetViewportSize(Width, Height);
+    if (Width <= 0 || Height <= 0 || !GetMousePosition(Mouse.X, Mouse.Y))
+    {
+        return INDEX_NONE;
+    }
+    for (int32 I = 0; I < UE_ARRAY_COUNT(BoardMenuOptions); ++I)
+    {
+        if (BoardMenuCardBounds(Width, Height, I).IsInsideOrOn(Mouse))
+        {
+            return I;
+        }
+    }
+    return INDEX_NONE;
+}
+
+bool ARiverfrontController::IsBoardMenuExitHovered() const
+{
+    if (!bBoardMenu)
+    {
+        return false;
+    }
+    FVector2D Mouse;
+    int32 Width = 0;
+    int32 Height = 0;
+    GetViewportSize(Width, Height);
+    return Width > 0 && Height > 0 && GetMousePosition(Mouse.X, Mouse.Y)
+        && BoardMenuExitBounds(Width, Height).IsInsideOrOn(Mouse);
+}
+
 double ARiverfrontController::GetSurfaceZ(FVector2D Ground) const
 {
     return Environment ? double(Environment->SurfaceZ(Ground)) : 2.25;
@@ -391,8 +556,83 @@ bool ARiverfrontController::GetGroundPointAtCursor(FVector2D& OutGround) const
     return true;
 }
 
+bool ARiverfrontController::GetHoverCoverInfo(FVector2D& OutCoverCenter, FVector2D& OutAlongWall,
+    FVector2D& OutSafeNormal, double& OutWallLength, bool& bOutIsBuildingWall) const
+{
+    bOutIsBuildingWall = false;
+    if (bBoardMenu || bOperational || bEncounterEnded || !Environment || !Selected || !Selected->IsAlive() || !Selected->IsInfantry())
+    {
+        return false;
+    }
+    if (bFragOrderMode || bSmokeOrderMode || bSuppressOrderMode || bAT4OrderMode || bBoundOrderMode
+        || bSandboxPlacing || bSandboxPlacingWall || bSandboxPlacingConcealment)
+    {
+        return false;
+    }
+    if (IsExitButtonHovered() || IsMapSwitchButtonHovered() || IsSandboxUIHovered())
+    {
+        return false;
+    }
+    if (const ARiverfrontUnit* HoveredUnit = FindUnitAtCursor())
+    {
+        if (Selected->IsOpponent(*HoveredUnit))
+        {
+            return false;
+        }
+    }
+    FVector2D Ground;
+    if (!GetGroundPointAtCursor(Ground))
+    {
+        return false;
+    }
+    const FVector Fwd3 = Selected->GetActorRotation().Vector();
+    const FVector2D PrimaryThreat = FVector2D(Fwd3.X, Fwd3.Y).GetSafeNormal();
+    const FVector2D ThreatDirs[] = {
+        PrimaryThreat.IsNearlyZero() ? FVector2D(1.0, 0.0) : PrimaryThreat,
+        FVector2D(1.0, 0.0),
+        FVector2D(0.0, 1.0),
+    };
+    for (const FVector2D& ThreatDir : ThreatDirs)
+    {
+        FBox2D Barrier;
+        if (Environment->FindCoverWallNear(Ground, ThreatDir, Barrier, OutCoverCenter, OutSafeNormal, OutAlongWall, OutWallLength))
+        {
+            if (FVector2D::Distance(Ground, OutCoverCenter) <= 4.0)
+            {
+                bOutIsBuildingWall = false;
+                return true;
+            }
+        }
+    }
+    FBox2D Building;
+    if (Environment->FindBuildingWallNear(Ground, Selected->GetGroundPosition(), Building,
+        OutSafeNormal, OutAlongWall, OutCoverCenter, OutWallLength))
+    {
+        bOutIsBuildingWall = true;
+        return true;
+    }
+    return false;
+}
+
 void ARiverfrontController::SelectUnit()
 {
+    if (bBoardMenu)
+    {
+        const int32 HoveredCard = HoveredBoardMenuIndex();
+        if (HoveredCard >= 0 && HoveredCard < UE_ARRAY_COUNT(BoardMenuOptions))
+        {
+            const FName TargetLevel(BoardMenuOptions[HoveredCard].LevelPath);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_BOARD_SELECT target=%s"), *TargetLevel.ToString());
+            UGameplayStatics::OpenLevel(this, TargetLevel);
+            return;
+        }
+        if (IsBoardMenuExitHovered())
+        {
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EXIT_BUTTON screen=menu"));
+            UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        }
+        return;
+    }
     if (IsExitButtonHovered())
     {
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EXIT_BUTTON screen=%s"), bOperational ? TEXT("supply") : TEXT("tactical"));
@@ -420,11 +660,12 @@ void ARiverfrontController::SelectUnit()
         if (bSandboxPlacingWall)
         {
             FVector2D Ground;
-            if (GetGroundPointAtCursor(Ground) && Environment->AddSandboxCover(Ground, bSandboxWallNorthSouth, SandboxCoverType))
+            if (GetGroundPointAtCursor(Ground)
+                && Environment->AddSandboxCover(Ground, IsSandboxWallNorthSouth(), SandboxCoverType, GetSandboxWallFacingSign()))
             {
-                Notice = FString::Printf(TEXT("Placed %s %s at (%.0f, %.0f)"),
-                    bSandboxWallNorthSouth ? TEXT("N-S") : TEXT("E-W"),
-                    ARiverfrontEnvironment::CoverTypeLabel(SandboxCoverType), Ground.X, Ground.Y);
+                Notice = FString::Printf(TEXT("Placed %s (%s) at (%.0f, %.0f)"),
+                    ARiverfrontEnvironment::CoverTypeLabel(SandboxCoverType),
+                    GetSandboxWallOrientationLabel(), Ground.X, Ground.Y);
             }
             else
             {
@@ -435,11 +676,11 @@ void ARiverfrontController::SelectUnit()
         if (bSandboxPlacingConcealment)
         {
             FVector2D Ground;
-            if (GetGroundPointAtCursor(Ground) && Environment->AddSandboxConcealment(Ground, bSandboxWallNorthSouth, SandboxConcealmentType))
+            if (GetGroundPointAtCursor(Ground) && Environment->AddSandboxConcealment(Ground, IsSandboxWallNorthSouth(), SandboxConcealmentType))
             {
-                Notice = FString::Printf(TEXT("Placed %s %s at (%.0f, %.0f)"),
-                    bSandboxWallNorthSouth ? TEXT("N-S") : TEXT("E-W"),
-                    ARiverfrontEnvironment::ConcealmentTypeLabel(SandboxConcealmentType), Ground.X, Ground.Y);
+                Notice = FString::Printf(TEXT("Placed %s (%s) at (%.0f, %.0f)"),
+                    ARiverfrontEnvironment::ConcealmentTypeLabel(SandboxConcealmentType),
+                    GetSandboxWallOrientationLabel(), Ground.X, Ground.Y);
             }
             else
             {
@@ -497,6 +738,11 @@ void ARiverfrontController::SelectUnit()
         if (Selected->HasWoundedSoldiers() && GetMousePosition(Mouse.X, Mouse.Y) && AidButtonBounds(Height).IsInsideOrOn(Mouse))
         {
             OrderSelectedBuddyAid();
+            return;
+        }
+        if (GetMousePosition(Mouse.X, Mouse.Y) && FoxholeButtonBounds(Height).IsInsideOrOn(Mouse))
+        {
+            OrderSelectedDigFoxhole();
             return;
         }
         if (bAT4OrderMode)
@@ -607,6 +853,10 @@ void ARiverfrontController::SelectUnit()
 
 void ARiverfrontController::OrderAtCursor()
 {
+    if (bBoardMenu)
+    {
+        return;
+    }
     if (IsSandboxMode() && (bSandboxPlacing || bSandboxPlacingWall || bSandboxPlacingConcealment))
     {
         CancelSandboxPlacement();
@@ -1028,6 +1278,28 @@ void ARiverfrontController::OrderSelectedBuddyAid()
     }
 }
 
+void ARiverfrontController::OrderSelectedDigFoxhole()
+{
+    if (bOperational || !Selected || !Selected->IsInfantry())
+    {
+        return;
+    }
+    bBoundOrderMode = false;
+    bFragOrderMode = false;
+    bSmokeOrderMode = false;
+    bSuppressOrderMode = false;
+    bAT4OrderMode = false;
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    if (Selected->OrderDigFoxhole(Now))
+    {
+        Notice = FString::Printf(TEXT("%s digging foxhole (4.5s — holding fire)"), *Selected->GetCallsign());
+    }
+    else
+    {
+        Notice = TEXT("Cannot dig foxhole here");
+    }
+}
+
 void ARiverfrontController::IssueMove(FVector2D Destination)
 {
     if (!Selected)
@@ -1142,7 +1414,7 @@ void ARiverfrontController::UpdateCamera(float DeltaSeconds, bool bSnap)
 void ARiverfrontController::PlayerTick(float DeltaSeconds)
 {
     Super::PlayerTick(DeltaSeconds);
-    if (!TacticalCamera)
+    if (bBoardMenu || !TacticalCamera)
     {
         return;
     }
@@ -1171,11 +1443,196 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
     TickCombat();
     RunCapture(DeltaSeconds);
     UpdateCamera(DeltaSeconds);
+
+    FVector2D HoverCenter, HoverAlong, HoverNormal;
+    double HoverLen = 0.0;
+    bool bHoverBuilding = false;
+    CurrentMouseCursor = GetHoverCoverInfo(HoverCenter, HoverAlong, HoverNormal, HoverLen, bHoverBuilding)
+        ? EMouseCursor::None
+        : EMouseCursor::Default;
 }
 
 void ARiverfrontController::Capture(const FString& Name)
 {
     FScreenshotRequest::RequestScreenshot(FPaths::Combine(CaptureDirectory, Name + TEXT(".png")), false, false);
+}
+
+void ARiverfrontController::RunCoverDemoCapture()
+{
+    if (!IsAfghanVillageMode())
+    {
+        return;
+    }
+    const double Now = GetWorld()->GetTimeSeconds();
+    auto FindByCallsign = [&](const TCHAR* Name) -> ARiverfrontUnit*
+    {
+        for (ARiverfrontUnit* U : Units)
+        {
+            if (U && U->GetCallsign() == Name)
+            {
+                return U;
+            }
+        }
+        return nullptr;
+    };
+    ARiverfrontUnit* Alpha = FindByCallsign(TEXT("ALPHA"));
+    ARiverfrontUnit* Charlie = FindByCallsign(TEXT("CHARLIE"));
+    ARiverfrontUnit* Cinder = FindByCallsign(TEXT("CINDER"));
+
+    // Pre-position ALPHA stacked on the west wall of the adobe building (shielded from eastern fire) & hold Opfor east until Act 3B
+    if (CaptureStage == 0 && CaptureTime >= 0.1)
+    {
+        if (Alpha && Alpha->IsAlive())
+        {
+            Alpha->SnapPositionForDemo(FVector2D(-40.9, -11.0));
+        }
+        for (const TCHAR* OpName : {TEXT("CINDER"), TEXT("FLINT"), TEXT("EMBER"), TEXT("DSHK 1"), TEXT("TECH 1"), TEXT("LANCER")})
+        {
+            if (ARiverfrontUnit* Op = FindByCallsign(OpName))
+            {
+                Op->SnapPositionForDemo(FVector2D(102.0, 24.0));
+            }
+        }
+        CaptureStage = 1;
+    }
+    // Act 2 (5.5s): Order CHARLIE to dig a foxhole (finishes at 10.0s, held until 11.5s)
+    else if (CaptureStage == 1 && CaptureTime >= 5.5)
+    {
+        if (Charlie && Charlie->IsAlive())
+        {
+            Selected = Charlie;
+            Charlie->OrderDigFoxhole(Now);
+        }
+        CaptureStage = 2;
+    }
+    // Act 3 (11.5s): Cut to ALPHA stacked on the adobe building wall (corners + rear guard) & CINDER flanking to engage with rifle fire
+    else if (CaptureStage == 2 && CaptureTime >= 11.5)
+    {
+        if (Alpha && Alpha->IsAlive())
+        {
+            Selected = Alpha;
+        }
+        if (Cinder && Cinder->IsAlive())
+        {
+            Cinder->SnapPositionForDemo(FVector2D(-12.0, -32.0));
+            Cinder->OrderMove(FVector2D(-20.0, -22.0));
+        }
+        CaptureStage = 3;
+    }
+    // Act 4 (16.5s): Order ALPHA to Bound from the building wall into the deep roadside ditch -> Smoke + Suppression + Ditch Cover!
+    else if (CaptureStage == 3 && CaptureTime >= 16.5)
+    {
+        if (Alpha && Alpha->IsAlive())
+        {
+            Selected = Alpha;
+            Alpha->OrderBoundMove(FVector2D(-22.0, -6.7));
+        }
+        CaptureStage = 4;
+    }
+
+    // Smooth cinematic camera framing all 4 acts
+    bLowAngle = true;
+    FVector2D DesiredFocus = Focus;
+    double DesiredZoom = Zoom;
+    double DesiredYaw = CameraYawOffset;
+    bool bSnapCut = false;
+
+    if (CaptureTime < 5.5)
+    {
+        // Act 1: Low-angle flyover along the winding dirt road & deep roadside ditches/gulleys
+        const double T = FMath::Clamp((CaptureTime - 1.0) / 4.5, 0.0, 1.0);
+        DesiredFocus = FMath::Lerp(FVector2D(-42.0, -4.0), FVector2D(16.0, -6.0), T);
+        DesiredZoom = FMath::Lerp(0.24, 0.19, T);
+        DesiredYaw = FMath::Lerp(-48.0, -24.0, T);
+    }
+    else if (CaptureTime < 11.5)
+    {
+        // Act 2: Close on CHARLIE digging the excavated foxhole pit + timber + sandbags
+        bSnapCut = (CaptureTime < 5.65);
+        const double T = FMath::Clamp((CaptureTime - 5.5) / 6.0, 0.0, 1.0);
+        DesiredFocus = Charlie ? Charlie->GetGroundPosition() : FVector2D(-94.0, -14.0);
+        DesiredZoom = 0.082;
+        DesiredYaw = FMath::Lerp(-32.0, -68.0, T);
+    }
+    else if (CaptureTime < 16.5)
+    {
+        // Act 3: Frame ALPHA stacked along the west wall of the adobe building (-40.9, -11) (corners + rear guard + defensive fire)
+        bSnapCut = (CaptureTime < 11.65);
+        const double T = FMath::Clamp((CaptureTime - 11.5) / 5.0, 0.0, 1.0);
+        DesiredFocus = FVector2D(-40.9, -11.0);
+        DesiredZoom = FMath::Lerp(0.115, 0.105, T);
+        DesiredYaw = FMath::Lerp(-145.0, -105.0, T);
+    }
+    else
+    {
+        // Act 4: Frame ALPHA bounding from the building wall under M18 Smoke + Suppressive Fire into the deep roadside ditch!
+        const double T = FMath::Clamp((CaptureTime - 16.5) / 6.5, 0.0, 1.0);
+        DesiredFocus = FMath::Lerp(FVector2D(-36.0, -9.5), FVector2D(-24.0, -6.7), T);
+        DesiredZoom = FMath::Lerp(0.135, 0.175, T);
+        DesiredYaw = FMath::Lerp(-105.0, -65.0, T);
+    }
+
+    if (bSnapCut)
+    {
+        Focus = DesiredFocus;
+        Zoom = DesiredZoom;
+        CameraYawOffset = DesiredYaw;
+        UpdateCamera(0.0f, true);
+    }
+    else
+    {
+        Focus = FMath::Vector2DInterpTo(Focus, DesiredFocus, 0.033f, 5.5f);
+        Zoom = FMath::FInterpTo(Zoom, DesiredZoom, 0.033f, 5.5f);
+        CameraYawOffset = FMath::FInterpTo(CameraYawOffset, DesiredYaw, 0.033f, 5.5f);
+    }
+
+    if (CaptureTime >= 1.0 && CaptureTime < 23.0 && !FScreenshotRequest::IsScreenshotRequested())
+    {
+        Capture(FString::Printf(TEXT("cover-frame-%04d"), FrameIndex++));
+    }
+    else if (CaptureTime >= 23.2)
+    {
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+    }
+}
+
+void ARiverfrontController::RunVillageCapture()
+{
+    if (!IsAfghanVillageMode() || FScreenshotRequest::IsScreenshotRequested())
+    {
+        return;
+    }
+    struct FShotCam { double T; FVector2D Focus; double Zoom; double Yaw; const TCHAR* Name; };
+    static const FShotCam Shots[] = {
+        {3.5, {0.0, 0.0}, 0.62, -35.0, TEXT("village-overview")},
+        {4.4, {6.0, 14.0}, 0.16, -40.0, TEXT("village-mosque-bazaar")},
+        {5.3, {36.0, -4.0}, 0.24, -55.0, TEXT("village-bridge-qala")},
+        {6.2, {-86.0, 2.0}, 0.20, -28.0, TEXT("village-west-approach")},
+    };
+    const int32 ShotIdx = CaptureStage / 2;
+    if (ShotIdx < UE_ARRAY_COUNT(Shots))
+    {
+        const FShotCam& S = Shots[ShotIdx];
+        if ((CaptureStage % 2) == 0 && CaptureTime >= S.T)
+        {
+            bLowAngle = true;
+            Focus = S.Focus;
+            Zoom = S.Zoom;
+            CameraYawOffset = S.Yaw;
+            UpdateCamera(0.0f, true);
+            ++CaptureStage;
+        }
+        else if ((CaptureStage % 2) == 1 && CaptureTime >= S.T + 0.35)
+        {
+            Capture(S.Name);
+            ++CaptureStage;
+        }
+    }
+    else if (CaptureStage == UE_ARRAY_COUNT(Shots) * 2 && CaptureTime >= 7.0)
+    {
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        ++CaptureStage;
+    }
 }
 
 void ARiverfrontController::RunCapture(float DeltaSeconds)
@@ -1186,6 +1643,21 @@ void ARiverfrontController::RunCapture(float DeltaSeconds)
     }
 
     CaptureTime += DeltaSeconds;
+    if (bCaptureProgressDemo)
+    {
+        RunProgressDemoCapture();
+        return;
+    }
+    if (bCaptureCoverDemo)
+    {
+        RunCoverDemoCapture();
+        return;
+    }
+    if (bCaptureVillage)
+    {
+        RunVillageCapture();
+        return;
+    }
     if (bCaptureOrdnance)
     {
         RunOrdnanceCapture();
@@ -1372,12 +1844,72 @@ void ARiverfrontHUD::Text(const FString& Value, FVector2D Point, FLinearColor Co
     Canvas->DrawItem(Item);
 }
 
+void ARiverfrontHUD::DrawBoardMenu(const ARiverfrontController& Controller)
+{
+    const double Width = Canvas->ClipX;
+    const double Height = Canvas->ClipY;
+    DrawRect(FLinearColor(0.015f, 0.025f, 0.028f, 1.0f), 0.0f, 0.0f, Width, Height);
+
+    const FBox2D FirstCard = BoardMenuCardBounds(Width, Height, 0);
+    const double HeaderY = FMath::Max(44.0, FirstCard.Min.Y - 92.0);
+    Text(TEXT("MODERN COMBAT RTS"), {Width * 0.5, HeaderY}, Pale, 2.0f, true);
+    Text(TEXT("SELECT DEPLOYMENT BOARD"), {Width * 0.5, HeaderY + 38.0}, Cyan, 1.05f, true);
+
+    const int32 HoveredIndex = Controller.HoveredBoardMenuIndex();
+    for (int32 I = 0; I < UE_ARRAY_COUNT(BoardMenuOptions); ++I)
+    {
+        const FRiverfrontBoardOption& Option = BoardMenuOptions[I];
+        const FBox2D Card = BoardMenuCardBounds(Width, Height, I);
+        const bool bHovered = (I == HoveredIndex);
+        const FLinearColor Bg = bHovered
+            ? FLinearColor(0.075f, 0.16f, 0.17f, 0.99f)
+            : Slate;
+        const FLinearColor Accent = bHovered
+            ? Cyan
+            : (I == 2 ? Warm : Muted);
+
+        DrawRect(Bg, Card.Min.X, Card.Min.Y, Card.GetSize().X, Card.GetSize().Y);
+        DrawRect(Accent, Card.Min.X, Card.Min.Y, 3.5f, Card.GetSize().Y);
+        if (bHovered)
+        {
+            DrawRect(Cyan, Card.Min.X, Card.Min.Y, Card.GetSize().X, 1.0f);
+            DrawRect(Cyan, Card.Min.X, Card.Max.Y - 1.0, Card.GetSize().X, 1.0f);
+        }
+
+        Text(Option.Title, {Card.Min.X + 20.0, Card.Min.Y + 14.0}, Pale, 1.38f, false);
+        Text(Option.Tag, {Card.Max.X - 20.0 - FString(Option.Tag).Len() * 7.2, Card.Min.Y + 16.0}, Accent, 0.95f, false);
+        Text(Option.Description, {Card.Min.X + 20.0, Card.Min.Y + 46.0}, Muted, 0.95f, false);
+    }
+
+    const FBox2D ExitBtn = BoardMenuExitBounds(Width, Height);
+    const bool bExitHover = Controller.IsBoardMenuExitHovered();
+    DrawRect(bExitHover ? FLinearColor(0.075f, 0.13f, 0.14f, 0.99f) : Slate,
+        ExitBtn.Min.X, ExitBtn.Min.Y, ExitBtn.GetSize().X, ExitBtn.GetSize().Y);
+    DrawRect(bExitHover ? Cyan : Muted, ExitBtn.Min.X, ExitBtn.Min.Y, 2.5f, ExitBtn.GetSize().Y);
+    Text(TEXT("EXIT"), {ExitBtn.GetCenter().X, ExitBtn.Min.Y + 10.0}, Pale, 1.12f, true);
+}
+
 void ARiverfrontHUD::DrawHUD()
 {
     Super::DrawHUD();
     const ARiverfrontController* Controller = Cast<ARiverfrontController>(GetOwningPlayerController());
-    if (!Canvas || !Controller || (!Controller->IsSandboxMode() && Controller->GetUnits().IsEmpty()))
+    if (!Canvas || !Controller)
     {
+        return;
+    }
+    if (Controller->IsBoardMenuOpen())
+    {
+        DrawBoardMenu(*Controller);
+        return;
+    }
+    if (!Controller->IsSandboxMode() && Controller->GetUnits().IsEmpty())
+    {
+        return;
+    }
+    if (Controller->IsProgressDemoCapture())
+    {
+        // Pure cinematic HUD-free showcase: render world tracers/arcs only, zero UI panels/markers/text!
+        DrawShotEffects(*Controller);
         return;
     }
     if (Controller->IsOperationalMapOpen())
@@ -1396,7 +1928,7 @@ void ARiverfrontHUD::DrawHUD()
         DrawRect(bSwitchHover ? FLinearColor(0.075f, 0.16f, 0.17f, 0.99f) : Slate,
             SwitchBtn.Min.X, SwitchBtn.Min.Y, SwitchBtn.GetSize().X, SwitchBtn.GetSize().Y);
         DrawRect(bSwitchHover ? Cyan : Warm, SwitchBtn.Min.X, SwitchBtn.Min.Y, 2.0f, SwitchBtn.GetSize().Y);
-        Text(Controller->IsSandboxMode() ? TEXT("Riverfront") : TEXT("Sandbox"),
+        Text(TEXT("Boards"),
             {SwitchBtn.GetCenter().X, SwitchBtn.Min.Y + 7.0}, Pale, 1.06f, true);
     }
     if (Canvas->ClipX > 105 && Canvas->ClipY > 107)
@@ -1515,6 +2047,10 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         {
             Text(TEXT("RELOADING"), Point + FVector2D(0, -38), FLinearColor(0.86f, 0.72f, 0.42f, 1.0f), 0.88f, true);
         }
+        else if (Unit->IsInfantry() && Unit->IsAnySoldierInMelee())
+        {
+            Text(TEXT("HAND-TO-HAND!"), Point + FVector2D(0, -38), FLinearColor(1.0f, 0.24f, 0.22f, 1.0f), 0.98f, true);
+        }
         else if (Unit->IsInfantry() && Unit->IsRecentlyBackblasted(HudNow))
         {
             Text(TEXT("BACKBLAST!"), Point + FVector2D(0, -38), FLinearColor(1.0f, 0.94f, 0.62f, 1.0f), 0.96f, true);
@@ -1620,6 +2156,32 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         {
             const float CallsignOffsetY = Unit->IsBounding() ? -38.0f : -24.0f;
             Text(Unit->GetCallsign(), Point + FVector2D(0, CallsignOffsetY), Mark, 1.0f, true);
+        }
+    }
+
+    // World-projected brutal CQC swearing, yelling, and screaming barks during hand-to-hand fights
+    {
+        const double BarkNow = GetWorld()->GetTimeSeconds();
+        for (const FRiverfrontMeleeBark& Bark : Controller.GetMeleeBarks())
+        {
+            if (BarkNow >= Bark.ExpiresAt)
+            {
+                continue;
+            }
+            const double LifeFrac = FMath::Clamp((BarkNow - Bark.CreatedAt) / FMath::Max(0.1, Bark.ExpiresAt - Bark.CreatedAt), 0.0, 1.0);
+            const FVector FloatWorld = Bark.WorldPos + FVector(0.0, 0.0, 28.0 * LifeFrac);
+            FVector2D ScreenPt;
+            if (Controller.ProjectWorldLocationToScreen(FloatWorld, ScreenPt)
+                && ScreenPt.X >= 40.0 && ScreenPt.Y >= 24.0
+                && ScreenPt.X <= Canvas->ClipX - 40.0 && ScreenPt.Y <= Canvas->ClipY - 40.0)
+            {
+                const float Alpha = static_cast<float>(FMath::Clamp(1.0 - FMath::Max(0.0, (LifeFrac - 0.65) / 0.35), 0.0, 1.0));
+                const float PillW = FMath::Clamp(Bark.Text.Len() * 7.2f + 16.0f, 96.0f, 320.0f);
+                DrawRect(FLinearColor(0.04f, 0.05f, 0.06f, 0.78f * Alpha), ScreenPt.X - PillW * 0.5f, ScreenPt.Y - 9.0f, PillW, 19.0f);
+                FLinearColor TxtCol = Bark.Color;
+                TxtCol.A = Alpha;
+                Text(Bark.Text, {ScreenPt.X, ScreenPt.Y - 7.0}, TxtCol, 0.96f, true);
+            }
         }
     }
 
@@ -1741,7 +2303,11 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
             Text(Soldier == INDEX_NONE ? TEXT("Hover soldier for weapon") : SelectedUnit->SoldierWeaponName(Soldier),
                 {29, Height - 80}, Soldier == INDEX_NONE ? Muted : Pale, 0.94f);
         }
-        if (SelectedUnit->IsRenderingAid())
+        if (SelectedUnit->IsAnySoldierInMelee())
+        {
+            Text(TEXT("HAND-TO-HAND COMBAT!"), {29, Height - 40}, FLinearColor(1.0f, 0.28f, 0.24f, 1.0f), 1.06f);
+        }
+        else if (SelectedUnit->IsRenderingAid())
         {
             Text(FString::Printf(TEXT("AID: %s %d%%"), SelectedUnit->GetAidProcedureLabel(),
                 FMath::RoundToInt(SelectedUnit->GetAidProgress() * 100.0)),
@@ -1779,9 +2345,21 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         {
             Text(TEXT("CLOSING FOR FRAG"), {29, Height - 40}, Warm, 1.02f);
         }
+        else if (SelectedUnit->IsDiggingFoxhole())
+        {
+            const double Rem = SelectedUnit->GetFoxholeDigRemaining(GetWorld()->GetTimeSeconds());
+            Text(FString::Printf(TEXT("DIGGING FOXHOLE (%.0fs)"), FMath::CeilToDouble(Rem)), {29, Height - 40}, Warm, 1.04f);
+        }
         else if (SelectedUnit->IsBounding())
         {
             Text(TEXT("BOUNDING OVERWATCH"), {29, Height - 40}, Cyan, 1.04f);
+        }
+        else if (SelectedUnit->IsOpforInfantry())
+        {
+            const FString OpStatus = (AttackTarget && AttackTarget->IsAlive())
+                ? FString::Printf(TEXT("POSTURE: %s  |  %s"), SelectedUnit->GetOpforPostureLabel(), *AttackTarget->GetCallsign())
+                : FString::Printf(TEXT("POSTURE: %s"), SelectedUnit->GetOpforPostureLabel());
+            Text(OpStatus, {29, Height - 40}, Warm, 1.00f);
         }
         else if (AttackTarget && AttackTarget->IsAlive())
         {
@@ -1877,6 +2455,18 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
                 Text(AT4Label, {AT4Btn.GetCenter().X, AT4Btn.Min.Y + 3.5},
                     (bAT4Active || bAT4Ready) ? Pale : Muted, 0.88f, true);
             }
+
+            const bool bDigging = SelectedUnit->IsDiggingFoxhole();
+            const double DigRem = SelectedUnit->GetFoxholeDigRemaining(HudNowCard);
+            const FBox2D FoxBtn = FoxholeButtonBounds(Height);
+            const FLinearColor FoxBg = bDigging ? FLinearColor(0.28f, 0.21f, 0.08f, 0.98f) : FLinearColor(0.07f, 0.11f, 0.08f, 0.98f);
+            const FLinearColor FoxAccent = bDigging ? Warm : FLinearColor(0.68f, 0.56f, 0.34f, 1.0f);
+            const FString FoxLabel = bDigging
+                ? FString::Printf(TEXT("Digging %.0fs"), FMath::CeilToDouble(DigRem))
+                : TEXT("K: Foxhole");
+            DrawRect(FoxBg, FoxBtn.Min.X, FoxBtn.Min.Y, FoxBtn.GetSize().X, FoxBtn.GetSize().Y);
+            DrawRect(FoxAccent, FoxBtn.Min.X, FoxBtn.Min.Y, 2.5f, FoxBtn.GetSize().Y);
+            Text(FoxLabel, {FoxBtn.GetCenter().X, FoxBtn.Min.Y + 3.5}, Pale, 0.88f, true);
 
             if (SelectedUnit->HasWoundedSoldiers() || SelectedUnit->IsRenderingAid())
             {
@@ -2184,6 +2774,47 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
                 Text(FString::Printf(TEXT("BOUND OVERWATCH  (%.0f, %.0f)"), Ground.X, Ground.Y), {Mouse.X + 14.0, Mouse.Y - 16.0}, Cyan, 0.95f);
             }
         }
+        else
+        {
+            FVector2D CoverCenter, CoverAlong, CoverNormal;
+            double CoverLen = 0.0;
+            bool bBuildingCover = false;
+            FVector2D Mouse;
+            if (Controller.GetHoverCoverInfo(CoverCenter, CoverAlong, CoverNormal, CoverLen, bBuildingCover)
+                && Controller.GetMousePosition(Mouse.X, Mouse.Y))
+            {
+                const FLinearColor CoverIconCol(0.24f, 0.94f, 0.68f, 1.0f);
+                const FLinearColor CoverFillCol(0.03f, 0.14f, 0.11f, 0.90f);
+                // Highlight the cover edge on the ground so the player sees the snap line
+                const double HalfSpan = FMath::Max(0.8, CoverLen * 0.46);
+                const FVector2D P0 = CoverCenter - CoverAlong * HalfSpan;
+                const FVector2D P1 = CoverCenter + CoverAlong * HalfSpan;
+                const double Z0 = (Controller.GetSurfaceZ(P0) + 0.12) * Metre;
+                const double Z1 = (Controller.GetSurfaceZ(P1) + 0.12) * Metre;
+                FVector2D S0, S1;
+                if (Controller.ProjectWorldLocationToScreen(FVector(P0.X * Metre, P0.Y * Metre, Z0), S0)
+                    && Controller.ProjectWorldLocationToScreen(FVector(P1.X * Metre, P1.Y * Metre, Z1), S1))
+                {
+                    DrawLine(S0.X, S0.Y, S1.X, S1.Y, CoverIconCol, 2.8f);
+                }
+
+                // Draw tactical shield + cover-entry chevron cursor icon centered at mouse pointer
+                const float CX = static_cast<float>(Mouse.X);
+                const float CY = static_cast<float>(Mouse.Y);
+                DrawRect(CoverFillCol, CX - 9.0f, CY - 10.0f, 18.0f, 13.0f);
+                // Shield perimeter (top edge, vertical sides, tapered bottom point)
+                DrawLine(CX - 9.5f, CY - 10.5f, CX + 9.5f, CY - 10.5f, CoverIconCol, 2.2f);
+                DrawLine(CX - 9.5f, CY - 10.5f, CX - 9.5f, CY + 2.5f, CoverIconCol, 2.2f);
+                DrawLine(CX + 9.5f, CY - 10.5f, CX + 9.5f, CY + 2.5f, CoverIconCol, 2.2f);
+                DrawLine(CX - 9.5f, CY + 2.5f, CX, CY + 12.0f, CoverIconCol, 2.2f);
+                DrawLine(CX + 9.5f, CY + 2.5f, CX, CY + 12.0f, CoverIconCol, 2.2f);
+                // Inner downward cover-entry chevron + parapet bar
+                DrawLine(CX - 4.5f, CY - 5.5f, CX, CY - 0.5f, Pale, 1.8f);
+                DrawLine(CX + 4.5f, CY - 5.5f, CX, CY - 0.5f, Pale, 1.8f);
+                DrawLine(CX - 5.0f, CY + 2.8f, CX + 5.0f, CY + 2.8f, CoverIconCol, 1.8f);
+                Text(bBuildingCover ? TEXT("STACK") : TEXT("COVER"), {CX, CY + 15.0}, CoverIconCol, 0.85f, true);
+            }
+        }
     }
     else
     {
@@ -2198,14 +2829,15 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
     DrawRect(Slate, 17, 17, 212, 43);
     if (Controller.IsSandboxMode())
     {
+        const double TacticalSize = Controller.GetSandboxSize() * RiverfrontTacticalMetresPerUnit;
         Text(TEXT("SANDBOX"), {28, 22}, Cyan, 1.35f);
-        Text(FString::Printf(TEXT("%.0fx%.0fm   /   %s"), Controller.GetSandboxSize(), Controller.GetSandboxSize(),
-            Controller.IsLowAngle() ? TEXT("LOW CAM") : TEXT("OVERVIEW")), {28, 42}, Muted, 0.92f);
+        Text(FString::Printf(TEXT("%.0fx%.0fm  |  20m GRID  |  %s"), TacticalSize, TacticalSize,
+            Controller.IsLowAngle() ? TEXT("LOW") : TEXT("TOP")), {28, 42}, Muted, 0.88f);
         DrawSandboxControls(Controller);
     }
     else
     {
-        Text(TEXT("RIVERFRONT"), {28, 22}, Pale, 1.35f);
+        Text(Controller.IsAfghanVillageMode() ? TEXT("AFGHAN VALLEY") : TEXT("RIVERFRONT"), {28, 22}, Pale, 1.35f);
         Text(Controller.IsLowAngle() ? TEXT("LOW CAMERA") : TEXT("TACTICAL OVERVIEW"), {28, 42}, Muted, 0.95f);
     }
     if (!Controller.GetMortarRadioCaption().IsEmpty())
@@ -2238,9 +2870,9 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
     Text(EncounterStatus, {StatusX + 12, 48}, Pale, 0.96f);
 
     const FString Controls = Controller.IsSandboxMode()
-        ? TEXT("T AT4   C Suppress   G Frag   V Smoke   B Bound   H Aid   LMB Select   RMB Move/Attack   Del Remove   1/2 Cam   WASD")
+        ? TEXT("K Foxhole   T AT4   C Suppress   G Frag   V Smoke   B Bound   H Aid   LMB Select   RMB Move/Attack   Del Remove   1/2 Cam   WASD")
         : (bSquadSelected
-            ? TEXT("T AT4   C Suppress   G Frag   V Smoke   B Bound   H Aid   WASD Pan   Q/E Rotate   1/2 Cam   F Focus   Shift+RMB Mortar   X Stop")
+            ? TEXT("K Foxhole   T AT4   C Suppress   G Frag   V Smoke   B Bound   H Aid   WASD Pan   Q/E Rotate   1/2 Cam   F Focus   Shift+RMB Mortar   X Stop")
             : TEXT("WASD Pan    Q / E Rotate    1 / 2 Camera    F Focus    RMB Move / attack    X Stop    R Restart    Tab Supply"));
     if (Canvas->ClipX > 880)
     {

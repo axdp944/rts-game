@@ -316,6 +316,10 @@ void ARiverfrontUnit::BuildTechnical()
     AddInstanceComponent(TechnicalFireLight);
     TechnicalFireLight->RegisterComponent();
 
+    InitVehicleEngineAudio(
+        TEXT("/Game/Riverfront/Audio/SW_TechnicalEngineLow.SW_TechnicalEngineLow"),
+        TEXT("/Game/Riverfront/Audio/SW_TechnicalEngineHigh.SW_TechnicalEngineHigh"),
+        TechnicalChassis);
     AnimateTechnical(GetWorld()->GetTimeSeconds(), 0.0f, FVector2D::ZeroVector);
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_TECHNICAL_SPAWN unit=%s hp=%d"), *Callsign, Combat.Health);
 }
@@ -1150,6 +1154,7 @@ void ARiverfrontUnit::AnimateTechnical(double Now, float DeltaSeconds, const FVe
         PoseTechnicalCrew(Now, DeltaSeconds, 0.0, 0.0);
         UpdateTechnicalFireEffects(Now, DeltaSeconds);
         UpdateSupportGunEffects(Now);
+        UpdateVehicleEngineAudio(0.0, 0.0, false, DeltaSeconds);
         return;
     }
 
@@ -1182,8 +1187,8 @@ void ARiverfrontUnit::AnimateTechnical(double Now, float DeltaSeconds, const FVe
             : 0.0;
 
         const double TargetTravelCm = FMath::Clamp(TerrainDeltaCm + RoadBumpCm + FlatBumpCm, -8.5, 9.5);
-        // Fast unsprung wheel-hub spring-damper response (~22 Hz tracking terrain cleanly)
-        const double WheelAccel = 220.0 * (TargetTravelCm - TechnicalWheelTravel[w]) - 22.0 * TechnicalWheelTravelVel[w];
+        // Wheel-hub spring-damper, 40% stiffer (k 220 -> 308) with damping scaled to hold the same damping ratio
+        const double WheelAccel = 220.0 * 1.40 * (TargetTravelCm - TechnicalWheelTravel[w]) - 22.0 * 1.1832 * TechnicalWheelTravelVel[w];
         TechnicalWheelTravelVel[w] += WheelAccel * Dt;
         TechnicalWheelTravel[w] = FMath::Clamp(TechnicalWheelTravel[w] + TechnicalWheelTravelVel[w] * Dt, -9.0, 9.5);
 
@@ -1201,13 +1206,13 @@ void ARiverfrontUnit::AnimateTechnical(double Now, float DeltaSeconds, const FVe
     if (TechnicalDamage.bFlatTire[2]) { FlatRollDeg -= 3.2; FlatPitchDeg += 1.6; FlatDropCm -= 2.2; } // RL
     if (TechnicalDamage.bFlatTire[3]) { FlatRollDeg += 3.2; FlatPitchDeg += 1.6; FlatDropCm -= 2.2; } // RR
 
-    // Acceleration squats rear / lifts nose (+Pitch); braking dives nose sharply (-Pitch)!
-    const double AccelPitchDeg = FMath::Clamp(TechnicalLongAccel * 0.92, -5.4, 4.4);
+    // Acceleration squats rear / lifts nose (+Pitch); braking dives nose (-Pitch) -- stiffer shocks deflect 1/1.40 as far
+    const double AccelPitchDeg = FMath::Clamp(TechnicalLongAccel * 0.92, -5.4, 4.4) / 1.40;
     const double RoadPitchDeg = FMath::Clamp(FrontMinusRearCm * 0.34, -3.0, 3.0);
     const double EqPitch = FlatPitchDeg + AccelPitchDeg + RoadPitchDeg;
 
     // Cornering lateral G leans sprung cab outward; uneven left/right wheel bumps rock side-to-side!
-    const double CornerRollDeg = FMath::Clamp(-TechnicalLatAccel * 0.85, -5.8, 5.8);
+    const double CornerRollDeg = FMath::Clamp(-TechnicalLatAccel * 0.85, -5.8, 5.8) / 1.40;
     const double RoadRollDeg = FMath::Clamp(-RightMinusLeftCm * 0.42, -3.5, 3.5);
     const double EqRoll = FlatRollDeg + CornerRollDeg + RoadRollDeg;
 
@@ -1217,16 +1222,20 @@ void ARiverfrontUnit::AnimateTechnical(double Now, float DeltaSeconds, const FVe
         : (0.28 * FMath::Sin(Now * 34.0) * (1.0 - FMath::Min(1.0, SpeedNorm)));
     const double EqHeaveCm = FlatDropCm + WheelAvgCm * 0.55 - FMath::Abs(TechnicalLongAccel) * 0.35 + IdleVibCm;
 
-    // Integrate underdamped pickup truck shocks (wn ≈ 6.8 rad/s, zeta ≈ 0.38 -> realistic soft off-road bounce & brake rebound!)
-    const double PitchAcc = 46.0 * (EqPitch - TechnicalPitchCurrent) - 5.1 * TechnicalPitchVel;
+    // Integrate pickup truck shocks. Suspension is 40% more rigid than the original soft off-road tune:
+    // spring rates x1.40, damping ratio x1.40 (zeta 0.38 -> ~0.53, overshoot ~28% -> ~14%), and because a stiffer spring
+    // deflects less under load the weight-transfer targets (squat/dive/lean) shrink by 1/1.40.
+    constexpr double SuspStiff = 1.40;
+    constexpr double SuspDamp = 1.40 * 1.1832159566199232; // zeta scale x sqrt(stiffness scale) keeps the damping *ratio* up 40%
+    const double PitchAcc = 46.0 * SuspStiff * (EqPitch - TechnicalPitchCurrent) - 5.1 * SuspDamp * TechnicalPitchVel;
     TechnicalPitchVel += PitchAcc * Dt;
     TechnicalPitchCurrent = FMath::Clamp(TechnicalPitchCurrent + TechnicalPitchVel * Dt, -8.5, 8.5);
 
-    const double RollAcc = 42.0 * (EqRoll - TechnicalRollCurrent) - 4.8 * TechnicalRollVel;
+    const double RollAcc = 42.0 * SuspStiff * (EqRoll - TechnicalRollCurrent) - 4.8 * SuspDamp * TechnicalRollVel;
     TechnicalRollVel += RollAcc * Dt;
     TechnicalRollCurrent = FMath::Clamp(TechnicalRollCurrent + TechnicalRollVel * Dt, -9.5, 9.5);
 
-    const double HeaveAcc = 54.0 * (EqHeaveCm - TechnicalHeaveCurrent) - 5.8 * TechnicalHeaveVel;
+    const double HeaveAcc = 54.0 * SuspStiff * (EqHeaveCm - TechnicalHeaveCurrent) - 5.8 * SuspDamp * TechnicalHeaveVel;
     TechnicalHeaveVel += HeaveAcc * Dt;
     TechnicalHeaveCurrent = FMath::Clamp(TechnicalHeaveCurrent + TechnicalHeaveVel * Dt, -10.0, 10.0);
 
@@ -1300,8 +1309,9 @@ void ARiverfrontUnit::AnimateTechnical(double Now, float DeltaSeconds, const FVe
         SupportRecoil->SetRelativeLocation(FVector(-3.1 * Kick, 0.0, 0.0));
     }
 
-    // 5. Driver, Gunner, engine steam / 40 mm vehicle flames, and DShK brass/muzzle smoke
+    // 5. Driver, Gunner, engine steam / 40 mm vehicle flames, DShK brass/muzzle smoke, and engine audio
     PoseTechnicalCrew(Now, DeltaSeconds, TechnicalSteerAngle, Kick);
     UpdateTechnicalFireEffects(Now, DeltaSeconds);
     UpdateSupportGunEffects(Now);
+    UpdateVehicleEngineAudio(SpeedNorm, TechnicalLongAccel, IsAlive() && !TechnicalDamage.bDriverDown, DeltaSeconds);
 }

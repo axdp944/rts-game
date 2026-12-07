@@ -284,6 +284,27 @@ void ARiverfrontController::DeleteSelectedSandboxUnit()
     Notice = FString::Printf(TEXT("Removed %s"), *RemovedName);
 }
 
+const TCHAR* ARiverfrontController::GetSandboxWallOrientationLabel() const
+{
+    switch (SandboxWallOrientation & 3)
+    {
+    case 0: return TEXT("E (US)");
+    case 1: return TEXT("S");
+    case 2: return TEXT("W (OP)");
+    default: return TEXT("N");
+    }
+}
+
+void ARiverfrontController::RotateSandboxPropOrientation()
+{
+    if (!IsSandboxMode() || bBoardMenu)
+    {
+        return;
+    }
+    SandboxWallOrientation = (SandboxWallOrientation + 1) % 4;
+    Notice = FString::Printf(TEXT("Prop facing: %s"), GetSandboxWallOrientationLabel());
+}
+
 void ARiverfrontController::CancelSandboxPlacement()
 {
     if (bSandboxPlacing || bSandboxPlacingWall || bSandboxPlacingConcealment || bBoundOrderMode || bFragOrderMode || bSmokeOrderMode || bSuppressOrderMode)
@@ -437,17 +458,16 @@ bool ARiverfrontController::HandleSandboxClick(FVector2D Mouse, int32 ViewWidth,
                 bSmokeOrderMode = false;
                 bSandboxPlacingWall = true;
                 SandboxCoverType = Picked;
-                Notice = FString::Printf(TEXT("Click ground to place %s %s (RMB/Esc cancels)"),
-                    bSandboxWallNorthSouth ? TEXT("N-S") : TEXT("E-W"),
-                    ARiverfrontEnvironment::CoverTypeLabel(SandboxCoverType));
+                Notice = FString::Printf(TEXT("Click ground to place %s (%s) — Space to rotate, RMB/Esc cancels"),
+                    ARiverfrontEnvironment::CoverTypeLabel(SandboxCoverType),
+                    GetSandboxWallOrientationLabel());
             }
             return true;
         }
     }
     if (CoverButtonBounds(7).IsInsideOrOn(Mouse))
     {
-        bSandboxWallNorthSouth = !bSandboxWallNorthSouth;
-        Notice = FString::Printf(TEXT("Prop orientation: %s"), bSandboxWallNorthSouth ? TEXT("North-South") : TEXT("East-West"));
+        RotateSandboxPropOrientation();
         return true;
     }
 
@@ -470,9 +490,9 @@ bool ARiverfrontController::HandleSandboxClick(FVector2D Mouse, int32 ViewWidth,
                 bSmokeOrderMode = false;
                 bSandboxPlacingConcealment = true;
                 SandboxConcealmentType = Picked;
-                Notice = FString::Printf(TEXT("Click ground to place %s %s (RMB/Esc cancels)"),
-                    bSandboxWallNorthSouth ? TEXT("N-S") : TEXT("E-W"),
-                    ARiverfrontEnvironment::ConcealmentTypeLabel(SandboxConcealmentType));
+                Notice = FString::Printf(TEXT("Click ground to place %s (%s) — Space to rotate, RMB/Esc cancels"),
+                    ARiverfrontEnvironment::ConcealmentTypeLabel(SandboxConcealmentType),
+                    GetSandboxWallOrientationLabel());
             }
             return true;
         }
@@ -529,8 +549,8 @@ void ARiverfrontHUD::DrawSandboxControls(const ARiverfrontController& Controller
     };
 
     const bool bIs80 = Controller.GetSandboxSize() < 150.0;
-    DrawBtn(Size80Bounds(), TEXT("80x80m"), bIs80, SandboxCyan, SandboxPale);
-    DrawBtn(Size260Bounds(), TEXT("260x260m"), !bIs80, SandboxCyan, SandboxPale);
+    DrawBtn(Size80Bounds(), TEXT("160x160m"), bIs80, SandboxCyan, SandboxPale);
+    DrawBtn(Size260Bounds(), TEXT("520x520m"), !bIs80, SandboxCyan, SandboxPale);
 
     const bool bAI = Controller.IsSandboxAIEnabled();
     DrawBtn(AIToggleBounds(), bAI ? TEXT("AI: ENGAGE") : TEXT("AI: HOLD"), bAI, SandboxWarm, SandboxPale);
@@ -559,7 +579,7 @@ void ARiverfrontHUD::DrawSandboxControls(const ARiverfrontController& Controller
         const bool bArmed = Controller.IsSandboxPlacingWall() && Controller.GetSandboxCoverType() == CoverOptions[i].Type;
         DrawBtn(CoverButtonBounds(i), CoverOptions[i].Label, bArmed, SandboxCyan, SandboxPale);
     }
-    DrawBtn(CoverButtonBounds(7), Controller.IsSandboxWallNorthSouth() ? TEXT("Orient: N-S") : TEXT("Orient: E-W"),
+    DrawBtn(CoverButtonBounds(7), FString::Printf(TEXT("Face: %s"), Controller.GetSandboxWallOrientationLabel()),
         false, SandboxCyan, SandboxPale);
 
     Text(Controller.IsSandboxPlacingConcealment() ? TEXT("CLICK GROUND: CONCEAL") : TEXT("CONCEALMENT (5 TYPES)"),
@@ -631,11 +651,33 @@ void ARiverfrontHUD::DrawSandboxControls(const ARiverfrontController& Controller
                 {
                     DrawLine(Screen[i].X, Screen[i].Y, Screen[(i + 1) % 4].X, Screen[(i + 1) % 4].Y, OutlineColor, 2.0f);
                 }
+                if (bIsCover)
+                {
+                    // Draw directional facing arrow showing front parapet direction (+X East/US, +Y South, -X West/OPFOR, -Y North)
+                    const int32 Sign = Controller.GetSandboxWallFacingSign();
+                    const FVector2D FaceDir = bNS ? FVector2D(double(Sign), 0.0) : FVector2D(0.0, double(Sign));
+                    const FVector2D PerpDir(-FaceDir.Y, FaceDir.X);
+                    const double FrontDist = (bNS ? HX : HY);
+                    const FVector2D BaseW = Ground + FaceDir * FrontDist;
+                    const FVector2D TipW = Ground + FaceDir * (FrontDist + 1.65);
+                    const FVector2D WingLW = TipW - FaceDir * 0.55 + PerpDir * 0.45;
+                    const FVector2D WingRW = TipW - FaceDir * 0.55 - PerpDir * 0.45;
+                    FVector2D BaseS, TipS, WingLS, WingRS;
+                    if (Controller.ProjectWorldLocationToScreen(FVector(BaseW.X * SandboxMetre, BaseW.Y * SandboxMetre, 235.0), BaseS)
+                        && Controller.ProjectWorldLocationToScreen(FVector(TipW.X * SandboxMetre, TipW.Y * SandboxMetre, 235.0), TipS)
+                        && Controller.ProjectWorldLocationToScreen(FVector(WingLW.X * SandboxMetre, WingLW.Y * SandboxMetre, 235.0), WingLS)
+                        && Controller.ProjectWorldLocationToScreen(FVector(WingRW.X * SandboxMetre, WingRW.Y * SandboxMetre, 235.0), WingRS))
+                    {
+                        DrawLine(BaseS.X, BaseS.Y, TipS.X, TipS.Y, SandboxWarm, 2.5f);
+                        DrawLine(TipS.X, TipS.Y, WingLS.X, WingLS.Y, SandboxWarm, 2.5f);
+                        DrawLine(TipS.X, TipS.Y, WingRS.X, WingRS.Y, SandboxWarm, 2.5f);
+                    }
+                }
             }
             const TCHAR* PropName = bIsCover
                 ? ARiverfrontEnvironment::CoverTypeLabel(Controller.GetSandboxCoverType())
                 : ARiverfrontEnvironment::ConcealmentTypeLabel(Controller.GetSandboxConcealmentType());
-            Text(FString::Printf(TEXT("+ %s %s  (%.0f, %.0f)"), PropName, bNS ? TEXT("N-S") : TEXT("E-W"), Ground.X, Ground.Y),
+            Text(FString::Printf(TEXT("+ %s [%s]  (Space: rotate)"), PropName, Controller.GetSandboxWallOrientationLabel()),
                 {Mouse.X + 14.0, Mouse.Y - 18.0}, OutlineColor, 0.94f);
         }
     }
@@ -1122,6 +1164,93 @@ void ARiverfrontController::RunCoverShowcaseCapture()
 {
     if (!IsSandboxMode() || !Environment)
     {
+        return;
+    }
+    if (FParse::Param(FCommandLine::Get(), TEXT("RiverfrontChargeRepro")))
+    {
+        const double Now = GetWorld()->GetTimeSeconds();
+        if (CaptureStage == 0)
+        {
+            ClearAllSandboxUnits();
+            Environment->ClearSandboxWalls();
+            Environment->AddSandboxCover(FVector2D(-16.0, -7.0), true, ERiverfrontCoverType::SandbagEmplacement, 1);
+            Environment->AddSandboxCover(FVector2D(-16.0, 7.0), true, ERiverfrontCoverType::SandbagEmplacement, 1);
+            ARiverfrontUnit* US1 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-18.0, -7.0));
+            SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-18.0, 7.0));
+            for (double Y : {-18.0, -6.0, 6.0, 18.0})
+            {
+                ARiverfrontUnit* Op = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(18.0, Y));
+                if (Op)
+                {
+                    Op->SetOpforPosture(ERiverfrontOpforPosture::ChargePosition, Now);
+                    Op->OrderMove(FVector2D(-12.0, Y * 0.35));
+                }
+            }
+            bSandboxAIEnabled = true;
+            bOppositionAlerted = true;
+            Selected = US1;
+            CaptureStage = 1;
+            return;
+        }
+        if (CaptureTime >= 1.0 * CaptureStage && CaptureStage <= 8)
+        {
+            for (const ARiverfrontUnit* U : Units)
+            {
+                if (U && U->IsAlive() && U->IsInfantry())
+                {
+                    UE_LOG(LogTemp, Display, TEXT("REPRO_TICK t=%.1f unit=%s side=%s hp=%d pinned=%d sup=%d press=%.2f posture=%s moving=%d"),
+                        CaptureTime, *U->GetCallsign(), U->GetSide() == ERiverfrontSide::Allied ? TEXT("US") : TEXT("OPFOR"),
+                        U->GetCombat().Health, U->IsPinned(Now) ? 1 : 0, U->IsSuppressed(Now) ? 1 : 0,
+                        U->GetSuppressionPressure(), U->GetOpforPostureLabel(), U->IsMoving() ? 1 : 0);
+                }
+            }
+            ++CaptureStage;
+        }
+        else if (CaptureTime >= 8.5)
+        {
+            UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        }
+        return;
+    }
+    if (FParse::Param(FCommandLine::Get(), TEXT("RiverfrontSandbagCloseUp")))
+    {
+        if (CaptureStage == 0)
+        {
+            ClearAllSandboxUnits();
+            Environment->ClearSandboxWalls();
+            Environment->AddSandboxCover(FVector2D(0.0, 0.0), true, ERiverfrontCoverType::SandbagEmplacement, 1);
+            Environment->AddSandboxCover(FVector2D(26.0, 0.0), true, ERiverfrontCoverType::SandbagEmplacement, -1);
+            ARiverfrontUnit* Alpha = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-2.1, 0.0));
+            ARiverfrontUnit* Opfor = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(28.1, 0.0));
+            bSandboxAIEnabled = true;
+            bOppositionAlerted = true;
+            Selected = Alpha;
+            if (Alpha && Opfor)
+            {
+                Alpha->OrderAttack(*Opfor);
+                Opfor->OrderAttack(*Alpha);
+            }
+            bLowAngle = true;
+            Focus = FVector2D(-0.5, 0.0);
+            Zoom = 0.072;
+            CameraYawOffset = 36.0;
+            UpdateCamera(0.0f, true);
+            CaptureStage = 1;
+            return;
+        }
+        bLowAngle = true;
+        Focus = FVector2D(-0.5, 0.0);
+        Zoom = 0.072;
+        CameraYawOffset = 36.0;
+        UpdateCamera(0.0f, true);
+        if (CaptureTime >= 0.40 && CaptureTime < 8.40 && !FScreenshotRequest::IsScreenshotRequested())
+        {
+            Capture(FString::Printf(TEXT("sandbag-close-%04d"), FrameIndex++));
+        }
+        else if (CaptureTime >= 8.60)
+        {
+            UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        }
         return;
     }
     if (CaptureStage == 0)
@@ -2190,6 +2319,407 @@ void ARiverfrontController::RunOrdnanceCapture()
             NextFrameCapture = CaptureTime + 0.049;
         }
         else if (CaptureTime >= 21.80)
+        {
+            UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        }
+    }
+}
+
+void ARiverfrontController::RunProgressDemoCapture()
+{
+    if (!IsSandboxMode() || !Environment)
+    {
+        return;
+    }
+    const double Now = GetWorld()->GetTimeSeconds();
+
+    if (CaptureStage == 0)
+    {
+        ClearAllSandboxUnits();
+        SetSandboxArenaSize(260.0);
+        Environment->ClearSandboxWalls();
+        Environment->ClearBulletPockmarks();
+        Environment->SetSandboxGridVisible(false); // Pure natural valley terrain — ZERO white test grid!
+
+        // =========================================================================
+        // DRESS RICH BATTLEFIELD SCENERY & COVER ACROSS ALL 3 LONG-RANGE (100 yd+) ZONES
+        // =========================================================================
+        // Zone 1 (Y = 0): Long-range infantry engagement (~92 m / ~100 yards wall-to-wall!)
+        Environment->AddSandboxCover(FVector2D(-46.0, 0.0), true, ERiverfrontCoverType::JerseyWall, +1);
+        Environment->AddSandboxCover(FVector2D(-46.0, 5.1), true, ERiverfrontCoverType::SandbagEmplacement, +1);
+        Environment->AddSandboxCover(FVector2D(-52.5, -7.0), false, ERiverfrontCoverType::HescoBastion, +1);
+        Environment->AddSandboxConcealment(FVector2D(-54.0, 2.5), true, ERiverfrontConcealmentType::CamoNetting);
+        Environment->AddSandboxCover(FVector2D(-18.0, -5.5), true, ERiverfrontCoverType::RubblePile, +1);
+        Environment->AddSandboxCover(FVector2D(16.0, 4.5), false, ERiverfrontCoverType::HiluxWreck, -1);
+        // Taliban directional sandbags facing -X toward US!
+        Environment->AddSandboxCover(FVector2D(46.0, 0.0), true, ERiverfrontCoverType::SandbagEmplacement, -1);
+        Environment->AddSandboxCover(FVector2D(47.0, -6.2), true, ERiverfrontCoverType::RubblePile, -1);
+        Environment->AddSandboxCover(FVector2D(53.0, 5.8), false, ERiverfrontCoverType::HiluxWreck, -1);
+        Environment->AddSandboxConcealment(FVector2D(-30.0, -6.5), true, ERiverfrontConcealmentType::TallGrass);
+        Environment->AddSandboxConcealment(FVector2D(4.0, -7.2), true, ERiverfrontConcealmentType::TallGrass);
+        Environment->AddSandboxConcealment(FVector2D(-26.0, 6.4), true, ERiverfrontConcealmentType::DenseBrush);
+        Environment->AddSandboxConcealment(FVector2D(28.0, -7.8), true, ERiverfrontConcealmentType::DenseBrush);
+        Environment->AddSandboxConcealment(FVector2D(-58.0, -12.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+        Environment->AddSandboxConcealment(FVector2D(58.0, -10.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+        Environment->AddSandboxConcealment(FVector2D(-14.0, -13.0), true, ERiverfrontConcealmentType::Cornfield);
+        Environment->AddSandboxConcealment(FVector2D(20.0, -13.0), true, ERiverfrontConcealmentType::Cornfield);
+
+        // Zone 2 (Y = +40.0): Long-range flank corridor (~90 m / ~98 yards) — US Infantry vs Taliban Technical -> AT-4 kill
+        Environment->AddSandboxCover(FVector2D(-46.0, 40.0), true, ERiverfrontCoverType::JerseyWall, +1);
+        Environment->AddSandboxCover(FVector2D(-46.0, 45.4), true, ERiverfrontCoverType::SandbagEmplacement, +1);
+        Environment->AddSandboxCover(FVector2D(-12.0, 46.5), false, ERiverfrontCoverType::HiluxWreck, +1);
+        Environment->AddSandboxCover(FVector2D(54.0, 46.0), false, ERiverfrontCoverType::T72Wreck, -1);
+        Environment->AddSandboxCover(FVector2D(48.0, 33.5), false, ERiverfrontCoverType::HescoBastion, -1);
+        Environment->AddSandboxConcealment(FVector2D(-32.0, 46.8), true, ERiverfrontConcealmentType::DenseBrush);
+        Environment->AddSandboxConcealment(FVector2D(-24.0, 34.5), true, ERiverfrontConcealmentType::TallGrass);
+        Environment->AddSandboxConcealment(FVector2D(62.0, 43.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+        Environment->AddSandboxConcealment(FVector2D(-56.0, 46.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+
+        // Zone 3 (Y = -44.0): Long-range overwatch (~96 m / ~105 yards) — US Humvee MK 19 40 mm vs Taliban sandbags
+        Environment->AddSandboxCover(FVector2D(52.5, -44.0), true, ERiverfrontCoverType::SandbagEmplacement, -1);
+        Environment->AddSandboxCover(FVector2D(53.5, -49.8), true, ERiverfrontCoverType::RubblePile, -1);
+        Environment->AddSandboxCover(FVector2D(58.0, -38.5), false, ERiverfrontCoverType::BMP2Wreck, -1);
+        Environment->AddSandboxCover(FVector2D(-48.0, -50.0), false, ERiverfrontCoverType::HescoBastion, +1);
+        Environment->AddSandboxConcealment(FVector2D(47.0, -49.0), true, ERiverfrontConcealmentType::DenseBrush);
+        Environment->AddSandboxConcealment(FVector2D(44.0, -38.5), true, ERiverfrontConcealmentType::TallGrass);
+        Environment->AddSandboxConcealment(FVector2D(65.0, -36.5), true, ERiverfrontConcealmentType::WoodlandCopse);
+        Environment->AddSandboxConcealment(FVector2D(-34.0, -51.0), true, ERiverfrontConcealmentType::Cornfield);
+
+        // =========================================================================
+        // SPAWN ALL 6 COMBAT UNITS ACROSS THE 3 LONG-RANGE ACTS
+        // =========================================================================
+        // [0] Alpha (US Infantry behind Jersey + Sandbags), [1] Cinder (Taliban behind directional Sandbags at +46 m)
+        ARiverfrontUnit* Alpha = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-47.1, 1.8));
+        SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(47.4, 0.0));
+        // [2] Bravo (US Infantry w/ AT-4 at -47 m), [3] Tech (Taliban Hilux + DShK driving in to +42 m -> ~89 m standoff!)
+        SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-47.0, 40.0));
+        SpawnSandboxUnit(ERiverfrontUnitType::Technical, ERiverfrontSide::Opfor, FVector2D(68.0, 40.0));
+        // [4] Hammer (US Humvee MK 19 rolling to -42 m), [5] Dagger (Taliban entrenched behind directional Sandbags at +54 m -> ~96 m!)
+        SpawnSandboxUnit(ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, FVector2D(-56.0, -44.0));
+        SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(54.0, -44.0));
+
+        bSandboxAIEnabled = false;
+        bOppositionAlerted = false; // Calm idle watch behind cover for Act 1A!
+        Selected = Alpha;
+
+        // Opening hero angle: low close-up on US Infantry calmly crouched behind cover & high-res sandbags
+        bLowAngle = true;
+        Focus = FVector2D(-46.3, 1.4);
+        Zoom = 0.068;
+        CameraYawOffset = -46.0;
+        NextFrameCapture = 2.95; // Let all 9 soldiers settle cleanly into crouched cover pose before frame 0!
+        UpdateCamera(0.0f, true);
+        CaptureStage = 1;
+        return;
+    }
+
+    ARiverfrontUnit* Alpha  = Units.Num() >= 1 ? Units[0].Get() : nullptr;
+    ARiverfrontUnit* Cinder = Units.Num() >= 2 ? Units[1].Get() : nullptr;
+    ARiverfrontUnit* Bravo  = Units.Num() >= 3 ? Units[2].Get() : nullptr;
+    ARiverfrontUnit* Tech   = Units.Num() >= 4 ? Units[3].Get() : nullptr;
+    ARiverfrontUnit* Hammer = Units.Num() >= 5 ? Units[4].Get() : nullptr;
+    ARiverfrontUnit* Dagger = Units.Num() >= 6 ? Units[5].Get() : nullptr;
+
+    // -------------------------------------------------------------------------
+    // ACT 1B (t = 5.60 s): Opposing Infantry Firefight Erupts from Cover!
+    // -------------------------------------------------------------------------
+    if (CaptureStage == 1 && CaptureTime >= 5.60 && Alpha && Cinder && Alpha->IsAlive() && Cinder->IsAlive())
+    {
+        bOppositionAlerted = true;
+        Alpha->OrderAttack(*Cinder);
+        Cinder->OrderAttack(*Alpha);
+        PlayVolleyEffects(*Alpha, *Cinder, Now);
+        PlayVolleyEffects(*Cinder, *Alpha, Now);
+        CaptureStage = 2;
+    }
+    // t = 7.75 s: Taliban RPG-7 fires back from cover -> dramatic translucent fireball near US flank!
+    else if (CaptureStage == 2 && CaptureTime >= 7.75 && Cinder && Alpha && Cinder->IsAlive() && Alpha->IsAlive())
+    {
+        int32 RpgIdx = Cinder->GetSoldierCount() - 1;
+        for (int32 i = 0; i < Cinder->GetSoldierCount(); ++i)
+        {
+            if (Cinder->GetSoldierSpec(i).Weapon == ERiverfrontSquadWeapon::RPG)
+            {
+                RpgIdx = i;
+                break;
+            }
+        }
+        const FVector LaunchMuzzle = Cinder->FireVisual(RpgIdx, *Alpha, Now, true);
+        const FVector2D RpgHitPt(-39.5, -3.5);
+        const FVector DirectImpact(RpgHitPt.X * 100.0, RpgHitPt.Y * 100.0, Environment->SurfaceZ(RpgHitPt) * 100.0 + 52.0);
+        const double FlightTime = 0.95;
+        ShotEffects.Add({LaunchMuzzle, DirectImpact, Now, Cinder->GetSide(), ERiverfrontShotKind::RPG});
+        PendingGrenades.Add({Cinder, Alpha, DirectImpact, Now + FlightTime, 0, ERiverfrontShotKind::RPG});
+        if (ARiverfrontRPGRocket* Rocket = GetWorld()->SpawnActor<ARiverfrontRPGRocket>(LaunchMuzzle, (DirectImpact - LaunchMuzzle).Rotation()))
+        {
+            Rocket->Launch(LaunchMuzzle, DirectImpact, FlightTime);
+        }
+        PlaySpatialTake(RPGLaunchSounds, LastRPGLaunchSound, LaunchMuzzle, 0.88f, WeaponAttenuation);
+        TriggerCameraShake(LaunchMuzzle, 0.18f);
+        CaptureStage = 3;
+    }
+    // t = 8.75 s: US switches to Heavy Suppressive Fire on Taliban sandbags + real combat hits/casualties!
+    else if (CaptureStage == 3 && CaptureTime >= 8.75 && Alpha && Cinder && Alpha->IsAlive() && Cinder->IsAlive())
+    {
+        Selected = Alpha;
+        IssueSuppressiveFire(FVector2D(46.5, 0.0));
+        PlayVolleyEffects(*Cinder, *Alpha, Now);
+        CaptureStage = 4;
+    }
+    // t = 10.40 s: Visibly shoot/wound Taliban soldiers behind sandbags (keep US squad mobile for grenade/smoke/vault!)
+    else if (CaptureStage == 4 && CaptureTime >= 10.40 && Alpha && Cinder && Cinder->IsAlive())
+    {
+        ApplyCombatDamage(*Cinder, Alpha, 24, false, ERiverfrontDamageClass::SmallArms);
+        PlayVolleyEffects(*Cinder, *Alpha, Now);
+        CaptureStage = 5;
+    }
+    // t = 12.00 s: Second suppressive burst drops another Taliban insurgent behind cover
+    else if (CaptureStage == 5 && CaptureTime >= 12.00 && Alpha && Cinder && Cinder->IsAlive())
+    {
+        ApplyCombatDamage(*Cinder, Alpha, 20, false, ERiverfrontDamageClass::SmallArms);
+        CaptureStage = 6;
+    }
+    // -------------------------------------------------------------------------
+    // ACT 1C (t = 13.60 s): M18 4x Wide Smoke Screen -> Wall-Vaulting Advance -> M67 Frag!
+    // -------------------------------------------------------------------------
+    else if (CaptureStage == 6 && CaptureTime >= 13.60 && Alpha && Alpha->IsAlive())
+    {
+        if (Cinder) Cinder->StopOrders();
+        Selected = Alpha;
+        Alpha->StopOrders();
+        IssueSmokeGrenade(FVector2D(-26.0, 0.4)); // Throws 4x wider (~32 m) M18 smoke screen ahead of cover!
+        CaptureStage = 7;
+    }
+    else if (CaptureStage == 7 && CaptureTime >= 15.65 && Alpha && Alpha->IsAlive())
+    {
+        Selected = Alpha;
+        IssueMove(FVector2D(-22.0, 0.4)); // US vaults over Jersey wall & advances into the 32 m smoke screen!
+        CaptureStage = 8;
+    }
+    else if (CaptureStage == 8 && CaptureTime >= 18.80 && Alpha && Alpha->IsAlive())
+    {
+        Selected = Alpha;
+        IssueHandGrenade(FVector2D(12.0, 0.0)); // Lob M67 Frag forward as squad pushes up!
+        CaptureStage = 9;
+    }
+    // -------------------------------------------------------------------------
+    // ACT 2 (t = 23.30 s): US Infantry vs Taliban Technical (Hilux + DShK) at ~88 m -> AT-4 Kill!
+    // -------------------------------------------------------------------------
+    else if (CaptureStage == 9 && CaptureTime >= 23.30 && Tech && Bravo && Tech->IsAlive() && Bravo->IsAlive())
+    {
+        if (Alpha) Alpha->StopOrders();
+        Selected = Bravo;
+        Tech->OrderMove(FVector2D(42.0, 40.0));
+        CaptureStage = 10;
+    }
+    // t = 26.10 s: Technical brakes to a halt & fires thundering 12.7 mm DShK burst at US Infantry (~89 m)!
+    else if (CaptureStage == 10 && CaptureTime >= 26.10 && Tech && Bravo && Tech->IsAlive() && Bravo->IsAlive())
+    {
+        PlayVolleyEffects(*Tech, *Bravo, Now);
+        ApplyCombatDamage(*Bravo, Tech, 10, false, ERiverfrontDamageClass::SmallArms);
+        Bravo->OrderAttack(*Tech);
+        CaptureStage = 11;
+    }
+    // t = 27.05 s: US Infantry rakes Technical -> shattered cab glass & bullet holes!
+    else if (CaptureStage == 11 && CaptureTime >= 27.05 && Tech && Bravo && Tech->IsAlive() && Bravo->IsAlive())
+    {
+        PlayVolleyEffects(*Bravo, *Tech, Now);
+        ApplyCombatDamage(*Tech, Bravo, 14, false, ERiverfrontDamageClass::SmallArms);
+        CaptureStage = 12;
+    }
+    // t = 28.15 s: Second US volley -> flat tires & popped smoking hood + Technical fires second DShK burst back!
+    else if (CaptureStage == 12 && CaptureTime >= 28.15 && Tech && Bravo && Tech->IsAlive() && Bravo->IsAlive())
+    {
+        PlayVolleyEffects(*Bravo, *Tech, Now);
+        ApplyCombatDamage(*Tech, Bravo, 22, false, ERiverfrontDamageClass::SmallArms);
+        PlayVolleyEffects(*Tech, *Bravo, Now);
+        CaptureStage = 13;
+    }
+    // t = 29.30 s: US AT-4 carrier unslings M136 AT-4, shoulders over cover & fires across ~89 m for catastrophic kill!
+    else if (CaptureStage == 13 && CaptureTime >= 29.30 && Tech && Bravo && Tech->IsAlive() && Bravo->IsAlive())
+    {
+        Bravo->StopOrders();
+        Selected = Bravo;
+        IssueAT4Fire(Tech->GetGroundPosition(), Tech);
+        CaptureStage = 14;
+    }
+    // -------------------------------------------------------------------------
+    // ACT 3 (t = 34.50 s): US Humvee Rolls Into Overwatch & Hammers Taliban with MK 19 at ~96 m!
+    // -------------------------------------------------------------------------
+    else if (CaptureStage == 14 && CaptureTime >= 34.50 && Hammer && Dagger && Hammer->IsAlive() && Dagger->IsAlive())
+    {
+        Selected = Hammer;
+        Hammer->OrderMove(FVector2D(-42.0, -44.0));
+        CaptureStage = 15;
+    }
+    // t = 36.20 s: Humvee opens up with rapid 6-round MK 19 40 mm automatic grenade salvo across ~96 m!
+    else if (CaptureStage == 15 && CaptureTime >= 36.20 && Hammer && Dagger && Hammer->IsAlive() && Dagger->IsAlive())
+    {
+        Hammer->StopOrders();
+        Hammer->OrderAttack(*Dagger);
+        LaunchGrenade(*Hammer, *Dagger, 0, Now, 14);
+        PlayVolleyEffects(*Dagger, *Hammer, Now);
+        CaptureStage = 16;
+    }
+    else if (CaptureStage == 16 && CaptureTime >= 36.65 && Hammer && Dagger && Hammer->IsAlive() && Dagger->IsAlive())
+    {
+        LaunchGrenade(*Hammer, *Dagger, 0, Now, 14);
+        CaptureStage = 17;
+    }
+    else if (CaptureStage == 17 && CaptureTime >= 37.10 && Hammer && Dagger && Hammer->IsAlive() && Dagger->IsAlive())
+    {
+        LaunchGrenade(*Hammer, *Dagger, 0, Now, 14);
+        CaptureStage = 18;
+    }
+    else if (CaptureStage == 18 && CaptureTime >= 37.55 && Hammer && Dagger && Hammer->IsAlive() && Dagger->IsAlive())
+    {
+        LaunchGrenade(*Hammer, *Dagger, 0, Now, 14);
+        CaptureStage = 19;
+    }
+    else if (CaptureStage == 19 && CaptureTime >= 38.00 && Hammer && Dagger && Hammer->IsAlive() && Dagger->IsAlive())
+    {
+        LaunchGrenade(*Hammer, *Dagger, 0, Now, 14);
+        CaptureStage = 20;
+    }
+    else if (CaptureStage == 20 && CaptureTime >= 38.45 && Hammer && Dagger && Hammer->IsAlive() && Dagger->IsAlive())
+    {
+        LaunchGrenade(*Hammer, *Dagger, 0, Now, 14);
+        CaptureStage = 21;
+    }
+
+    // =========================================================================
+    // CINEMATIC CAMERA CHOREOGRAPHY (Long-range 100 yd+ framing + close hero cuts!)
+    // =========================================================================
+    if (bCaptureFrames)
+    {
+        FVector2D DesiredFocus = Focus;
+        double DesiredZoom = Zoom;
+        double DesiredYaw = CameraYawOffset;
+        bool bSnapCut = false;
+
+        if (CaptureTime < 5.75)
+        {
+            // Act 1A: Tight hero orbit around US Infantry calmly crouched behind Jersey + high-res Sandbags
+            const double T = FMath::Clamp((CaptureTime - 2.95) / 2.80, 0.0, 1.0);
+            DesiredFocus = FVector2D(-46.3, 1.4);
+            DesiredZoom = FMath::Lerp(0.068, 0.078, T);
+            DesiredYaw = FMath::Lerp(-46.0, -28.0, T);
+        }
+        else if (CaptureTime < 10.20)
+        {
+            // Act 1B-1: Pull out to full 100-yard valley framing showing BOTH squads firing across ~92 m + RPG streak!
+            const double T = FMath::Clamp((CaptureTime - 5.75) / 4.45, 0.0, 1.0);
+            DesiredFocus = FMath::Lerp(FVector2D(-25.0, 0.4), FVector2D(0.0, 0.0), T);
+            DesiredZoom = FMath::Lerp(0.16, 0.48, T);
+            DesiredYaw = FMath::Lerp(-36.0, -64.0, T);
+        }
+        else if (CaptureTime < 15.20)
+        {
+            // Act 1B-2: Cut/glide close onto Taliban directional sandbags taking heavy US suppressive fire & casualties!
+            bSnapCut = (CaptureTime < 10.35);
+            const double T = FMath::Clamp((CaptureTime - 10.20) / 5.00, 0.0, 1.0);
+            DesiredFocus = FVector2D(46.5, -0.2);
+            DesiredZoom = FMath::Lerp(0.105, 0.095, T);
+            DesiredYaw = FMath::Lerp(-108.0, -78.0, T);
+        }
+        else if (CaptureTime < 23.25)
+        {
+            // Act 1C: Cut back to US squad throwing 4x wider (~32 m) M18 Smoke, vaulting Jersey wall & advancing through smoke!
+            bSnapCut = (CaptureTime < 15.35);
+            const FVector2D AlphaPos = Alpha ? Alpha->GetGroundPosition() : FVector2D(-36.0, 0.4);
+            DesiredFocus = FVector2D(FMath::Lerp(AlphaPos.X, -26.0, 0.45), 0.4);
+            DesiredZoom = 0.22;
+            DesiredYaw = FMath::Lerp(-64.0, -34.0, FMath::Clamp((CaptureTime - 15.20) / 8.05, 0.0, 1.0));
+        }
+        else if (CaptureTime < 26.20)
+        {
+            // Act 2A: Cut to Technical accelerating down road corridor (squat, wheel travel, braking nose-dive!)
+            bSnapCut = (CaptureTime < 23.40);
+            const FVector2D TechPos = Tech ? Tech->GetGroundPosition() : FVector2D(48.0, 40.0);
+            DesiredFocus = TechPos;
+            DesiredZoom = 0.082;
+            DesiredYaw = FMath::Lerp(-55.0, -82.0, FMath::Clamp((CaptureTime - 23.25) / 2.95, 0.0, 1.0));
+        }
+        else if (CaptureTime < 29.35)
+        {
+            // Act 2B: Long-range ~89 m square-off framing Technical firing DShK & US infantry raking Hilux!
+            const FVector2D TechPos = Tech ? Tech->GetGroundPosition() : FVector2D(42.0, 40.0);
+            DesiredFocus = FVector2D(FMath::Lerp(-46.0, TechPos.X, 0.52), 40.0);
+            DesiredZoom = 0.44;
+            DesiredYaw = -68.0;
+        }
+        else if (CaptureTime < 31.10)
+        {
+            // Act 2C: Frame US AT-4 carrier firing over cover across the 89 m lane (blazing backblast + rocket streak!)
+            bSnapCut = (CaptureTime < 29.50);
+            DesiredFocus = FVector2D(-38.0, 40.0);
+            DesiredZoom = 0.145;
+            DesiredYaw = -72.0;
+        }
+        else if (CaptureTime < 34.45)
+        {
+            // Act 2D: Cut to Technical for AT-4 impact, catastrophic volumetric fireball, flying wreckage & ragdolls!
+            bSnapCut = (CaptureTime < 31.25);
+            const FVector2D TechPos = Tech ? Tech->GetGroundPosition() : FVector2D(42.0, 40.0);
+            DesiredFocus = TechPos;
+            DesiredZoom = 0.135;
+            DesiredYaw = FMath::Lerp(-58.0, -96.0, FMath::Clamp((CaptureTime - 31.10) / 3.35, 0.0, 1.0));
+        }
+        else if (CaptureTime < 37.55)
+        {
+            // Act 3A: Cut to US Humvee rolling into overwatch, pitching MK 19 upward & unleashing 40 mm bursts!
+            bSnapCut = (CaptureTime < 34.60);
+            const FVector2D HumPos = Hammer ? Hammer->GetGroundPosition() : FVector2D(-42.0, -44.0);
+            DesiredFocus = HumPos + FVector2D(2.0, 0.0);
+            DesiredZoom = 0.088;
+            DesiredYaw = FMath::Lerp(-48.0, -64.0, FMath::Clamp((CaptureTime - 34.45) / 3.10, 0.0, 1.0));
+        }
+        else
+        {
+            // Act 3B: Cut to Taliban directional sandbag strongpoint taking the ~96 m MK 19 40 mm barrage!
+            bSnapCut = (CaptureTime < 37.70);
+            const double T = FMath::Clamp((CaptureTime - 37.55) / 5.80, 0.0, 1.0);
+            DesiredFocus = FVector2D(52.5, -44.0);
+            DesiredZoom = FMath::Lerp(0.135, 0.112, T);
+            DesiredYaw = FMath::Lerp(-54.0, -34.0, T);
+        }
+
+        if (bSnapCut)
+        {
+            Focus = DesiredFocus;
+            Zoom = DesiredZoom;
+            CameraYawOffset = DesiredYaw;
+            UpdateCamera(0.0f, true);
+        }
+        else
+        {
+            const float InterpSpeed = (CaptureTime >= 23.40 && CaptureTime < 26.20) ? 9.5f : 5.5f;
+            Focus = FMath::Vector2DInterpTo(Focus, DesiredFocus, 0.05f, InterpSpeed);
+            Zoom = FMath::FInterpTo(Zoom, DesiredZoom, 0.05f, InterpSpeed);
+            CameraYawOffset = FMath::FInterpTo(CameraYawOffset, DesiredYaw, 0.05f, InterpSpeed);
+        }
+
+        if (CaptureTime >= 2.95 && CaptureTime < 43.55 && CaptureTime >= NextFrameCapture && !FScreenshotRequest::IsScreenshotRequested())
+        {
+            for (const TPair<const TCHAR*, ARiverfrontUnit*>& Pair : {
+                TPair<const TCHAR*, ARiverfrontUnit*>(TEXT("Technical"), Tech),
+                TPair<const TCHAR*, ARiverfrontUnit*>(TEXT("Humvee"), Hammer) })
+            {
+                if (Pair.Value && Pair.Value->IsAlive())
+                {
+                    float LowV = 0.0f, LowP = 1.0f, HighV = 0.0f, HighP = 1.0f;
+                    Pair.Value->GetVehicleEngineAudioState(LowV, LowP, HighV, HighP);
+                    if (LowV > 0.01f || HighV > 0.01f)
+                    {
+                        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_ENGINE_SYNC frame=%d kind=%s low_vol=%.3f low_pitch=%.3f high_vol=%.3f high_pitch=%.3f"),
+                            FrameIndex, Pair.Key, LowV, LowP, HighV, HighP);
+                    }
+                }
+            }
+            Capture(FString::Printf(TEXT("progress-frame-%04d"), FrameIndex++));
+            NextFrameCapture = CaptureTime + 0.049;
+        }
+        else if (CaptureTime >= 43.70)
         {
             UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
         }

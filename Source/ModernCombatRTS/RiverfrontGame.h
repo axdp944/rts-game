@@ -85,7 +85,37 @@ struct FRiverfrontPendingGrenade
     uint32 MortarMissionId = 0;
     double LandedAt = 0.0;
     bool bBounceCuePlayed = false;
+    bool bBlockedByCover = false;
     FVector2D ThrowDir = FVector2D(1.0, 0.0);
+};
+
+struct FRiverfrontMeleeDuel
+{
+    TWeakObjectPtr<ARiverfrontUnit> UnitA;
+    int32 SoldierA = INDEX_NONE;
+    TWeakObjectPtr<ARiverfrontUnit> UnitB;
+    int32 SoldierB = INDEX_NONE;
+    TWeakObjectPtr<ARiverfrontUnit> RescuerUnit;
+    int32 RescuerSoldier = INDEX_NONE;
+    ERiverfrontMeleeStyle Style = ERiverfrontMeleeStyle::KnifeSlash;
+    ERiverfrontMeleeRescueStyle RescueStyle = ERiverfrontMeleeRescueStyle::None;
+    bool bAOnBottom = false;
+    bool bAWins = true;
+    bool bMidBarkPlayed = false;
+    bool bRescueImpactPlayed = false;
+    FVector2D CenterPos = FVector2D::ZeroVector;
+    double StartAt = 0.0;
+    double EndAt = 0.0;
+    double RescueStartAt = 0.0;
+};
+
+struct FRiverfrontMeleeBark
+{
+    FVector WorldPos = FVector::ZeroVector;
+    FString Text;
+    FLinearColor Color = FLinearColor::White;
+    double CreatedAt = 0.0;
+    double ExpiresAt = 0.0;
 };
 
 UCLASS()
@@ -96,12 +126,17 @@ class ARiverfrontController : public APlayerController
 public:
     ARiverfrontController();
     void SetUpRiverfront(ARiverfrontEnvironment* InEnvironment);
+    void SetUpBoardMenu();
+    bool IsBoardMenuOpen() const { return bBoardMenu; }
+    int32 HoveredBoardMenuIndex() const;
+    bool IsBoardMenuExitHovered() const;
     const ARiverfrontEnvironment* GetEnvironment() const { return Environment; }
     virtual void PlayerTick(float DeltaSeconds) override;
     const TArray<TObjectPtr<ARiverfrontUnit>>& GetUnits() const { return Units; }
     const ARiverfrontUnit* GetSelected() const { return Selected; }
     const TArray<FRiverfrontShotEffect>& GetShotEffects() const { return ShotEffects; }
     const TArray<FRiverfrontPendingGrenade>& GetPendingGrenades() const { return PendingGrenades; }
+    const TArray<FRiverfrontMeleeBark>& GetMeleeBarks() const { return MeleeBarks; }
     int32 GetActiveCount(ERiverfrontSide Side) const;
     bool HasCombatStarted() const { return bOppositionAlerted; }
     bool HasEncounterEnded() const { return bEncounterEnded; }
@@ -113,12 +148,17 @@ public:
     bool IsExitButtonHovered() const;
     bool IsMapSwitchButtonHovered() const;
     bool IsSandboxMode() const;
+    bool IsAfghanVillageMode() const { return Environment && Environment->IsAfghanVillage(); }
+    bool IsProgressDemoCapture() const { return bCaptureProgressDemo; }
     double GetSandboxSize() const;
     bool IsSandboxAIEnabled() const { return bSandboxAIEnabled; }
     bool IsSandboxPlacing() const { return bSandboxPlacing; }
     bool IsSandboxPlacingWall() const { return bSandboxPlacingWall; }
     bool IsSandboxPlacingConcealment() const { return bSandboxPlacingConcealment; }
-    bool IsSandboxWallNorthSouth() const { return bSandboxWallNorthSouth; }
+    bool IsSandboxWallNorthSouth() const { return (SandboxWallOrientation % 2) == 0; }
+    int32 GetSandboxWallFacingSign() const { return SandboxWallOrientation < 2 ? 1 : -1; }
+    int32 GetSandboxWallOrientation() const { return SandboxWallOrientation; }
+    const TCHAR* GetSandboxWallOrientationLabel() const;
     ERiverfrontCoverType GetSandboxCoverType() const { return SandboxCoverType; }
     ERiverfrontConcealmentType GetSandboxConcealmentType() const { return SandboxConcealmentType; }
     bool IsBoundOrderMode() const { return bBoundOrderMode; }
@@ -130,6 +170,8 @@ public:
     ERiverfrontSide GetSandboxSpawnSide() const { return SandboxSpawnSide; }
     ERiverfrontUnitType GetSandboxSpawnType() const { return SandboxSpawnType; }
     bool GetGroundPointAtCursor(FVector2D& OutGround) const;
+    bool GetHoverCoverInfo(FVector2D& OutCoverCenter, FVector2D& OutAlongWall, FVector2D& OutSafeNormal,
+        double& OutWallLength, bool& bOutIsBuildingWall) const;
     int32 SoldierAtCursor(const ARiverfrontUnit& Unit) const;
     ERiverfrontMortarMode GetMortarMode() const { return MortarMode; }
     int32 GetMortarAmmo() const { return MortarAmmo; }
@@ -165,11 +207,13 @@ private:
     void ToggleAT4OrderMode();
     void IssueAT4Fire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit = nullptr);
     void OrderSelectedBuddyAid();
+    void OrderSelectedDigFoxhole();
     void RestartEncounter();
     void SwitchMap();
     void ToggleOperationalMap();
     void DeleteSelectedSandboxUnit();
     void CancelSandboxPlacement();
+    void RotateSandboxPropOrientation();
     void SetUpSandboxRoster();
     ARiverfrontUnit* SpawnSandboxUnit(ERiverfrontUnitType Type, ERiverfrontSide Side, FVector2D Position);
     void DeleteUnit(ARiverfrontUnit* Target);
@@ -190,6 +234,9 @@ private:
     void RunAT4Capture();
     void RunTechnicalCapture();
     void RunOrdnanceCapture();
+    void RunVillageCapture();
+    void RunCoverDemoCapture();
+    void RunProgressDemoCapture();
     void UpdateCamera(float DeltaSeconds, bool bSnap = false);
     void RunCapture(float DeltaSeconds);
     void RunCombatCapture();
@@ -221,13 +268,16 @@ private:
     void RunMortarCapture();
     void RunMortarRadioCapture();
     void TickCombat();
+    void TickOpforTacticalAI(double Now);
+    void TickMeleeCombat(double Now);
+    void EmitMeleeBark(const FVector& WorldPosCm, const FString& Text, FLinearColor Color, double Now, double Duration = 2.0);
     void ApplyCombatDamage(ARiverfrontUnit& Target, const ARiverfrontUnit* Source, int32 Damage,
         bool bExplosive = false, ERiverfrontDamageClass DamageClass = ERiverfrontDamageClass::SmallArms);
     void LoadWeaponAudio();
     USoundBase* PlaySpatialTake(const TArray<TObjectPtr<USoundBase>>& Bank, int32& Last,
         const FVector& Position, float Volume, USoundAttenuation* Attenuation);
     void PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverfrontUnit& Target, double Now);
-    void PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now);
+    int32 PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now);
     void UpdateCombatPresentation(double Now);
     void EmitShot(ARiverfrontUnit& Attacker, const ARiverfrontUnit& Target, int32 SoldierIndex, double Now, int32 AudioVariation = 0);
     void EmitSuppressiveShot(ARiverfrontUnit& Attacker, FVector2D TargetGround, const ARiverfrontUnit* TargetUnit, int32 SoldierIndex, double Now, int32 AudioVariation = 0);
@@ -348,6 +398,8 @@ private:
     TArray<FRiverfrontPendingShot> PendingShots;
     TArray<FRiverfrontPendingBulletImpact> PendingBulletImpacts;
     TArray<FRiverfrontPendingGrenade> PendingGrenades;
+    TArray<FRiverfrontMeleeDuel> ActiveMeleeDuels;
+    TArray<FRiverfrontMeleeBark> MeleeBarks;
     TWeakObjectPtr<ARiverfrontUnit> MortarSupportSquad;
     FRiverfrontMortarMission MortarMission;
     TArray<FRiverfrontQueuedRadio> MortarRadioQueue;
@@ -381,6 +433,7 @@ private:
     FString CaptureDirectory;
     FString Notice;
     bool bLowAngle = false;
+    bool bBoardMenu = false;
     bool bOperational = false;
     bool bCaptureFrames = false;
     bool bCaptureGrenadeFrames = false;
@@ -406,6 +459,9 @@ private:
     bool bCaptureAT4 = false;
     bool bCaptureTechnical = false;
     bool bCaptureOrdnance = false;
+    bool bCaptureVillage = false;
+    bool bCaptureCoverDemo = false;
+    bool bCaptureProgressDemo = false;
     bool bOppositionAlerted = false;
     bool bEncounterEnded = false;
     bool bBoundOrderMode = false;
@@ -417,7 +473,7 @@ private:
     bool bSandboxPlacing = false;
     bool bSandboxPlacingWall = false;
     bool bSandboxPlacingConcealment = false;
-    bool bSandboxWallNorthSouth = true;
+    int32 SandboxWallOrientation = 0; // 0: East (+X, US), 1: South (+Y), 2: West (-X, OPFOR), 3: North (-Y)
     ERiverfrontCoverType SandboxCoverType = ERiverfrontCoverType::JerseyWall;
     ERiverfrontConcealmentType SandboxConcealmentType = ERiverfrontConcealmentType::TallGrass;
     ERiverfrontSide SandboxSpawnSide = ERiverfrontSide::Allied;
@@ -436,6 +492,7 @@ public:
 private:
     void DrawTactical(const ARiverfrontController& Controller);
     void DrawOperational(const ARiverfrontController& Controller);
+    void DrawBoardMenu(const ARiverfrontController& Controller);
     void DrawSandboxControls(const ARiverfrontController& Controller);
     void DrawShotEffects(const ARiverfrontController& Controller);
     void Text(const FString& Value, FVector2D Point, FLinearColor Color, float Scale, bool bCentered = false);

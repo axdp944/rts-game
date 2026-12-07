@@ -28,6 +28,9 @@ MESH_NAMES = (
     "SM_CamoNet",
     "SM_DenseBrush",
     "SM_Cornfield",
+    "SM_SandbagEmplacement",
+    "SM_SandbagDamaged",
+    "SM_SandbagDestroyed",
 )
 
 
@@ -355,6 +358,62 @@ def build_smoke_plume_material(tools, editor, graph, tex_dir: Path):
     return mat
 
 
+def build_sandbag_pbr_materials(tools, editor, graph, tex_dir: Path) -> dict[str, object]:
+    """Import woven burlap & timber PBR textures and build guaranteed-textured UE materials for sandbags."""
+    def import_tex(name: str, is_normal: bool = False):
+        tex = _import_texture(tools, editor, tex_dir / f"{name}.png", COVER_DEST, name, clamp=False)
+        if is_normal:
+            tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP)
+            tex.set_editor_property("srgb", False)
+            editor.save_loaded_asset(tex, False)
+        return tex
+
+    t_burlap = import_tex("T_Sandbag_Burlap_Base", False)
+    t_burlap_dark = import_tex("T_Sandbag_BurlapDark_Base", False)
+    t_burlap_warm = import_tex("T_Sandbag_BurlapWarm_Base", False)
+    t_burlap_norm = import_tex("T_Sandbag_Burlap_Normal", True)
+    t_timber = import_tex("T_Sandbag_Timber_Base", False)
+    t_timber_norm = import_tex("T_Sandbag_Timber_Normal", True)
+
+    def make_mat(mat_name: str, base_tex, norm_tex, rough: float):
+        mat_path = f"{COVER_DEST}/{mat_name}"
+        if editor.does_asset_exist(mat_path):
+            editor.delete_asset(mat_path)
+        mat = tools.create_asset(mat_name, COVER_DEST, unreal.Material, unreal.MaterialFactoryNew())
+        if not mat:
+            raise RuntimeError(f"Failed to create {mat_path}")
+        mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
+        mat.set_editor_property("two_sided", False)
+        _enable_material_usages(graph, mat)
+        graph.delete_all_material_expressions(mat)
+
+        base_node = graph.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -420, -140)
+        base_node.set_editor_property("texture", base_tex)
+        graph.connect_material_property(base_node, "", unreal.MaterialProperty.MP_BASE_COLOR)
+
+        rough_node = graph.create_material_expression(mat, unreal.MaterialExpressionConstant, -260, 40)
+        rough_node.set_editor_property("r", rough)
+        graph.connect_material_property(rough_node, "", unreal.MaterialProperty.MP_ROUGHNESS)
+
+        if norm_tex is not None:
+            norm_node = graph.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -420, 180)
+            norm_node.set_editor_property("texture", norm_tex)
+            norm_node.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+            graph.connect_material_property(norm_node, "", unreal.MaterialProperty.MP_NORMAL)
+
+        graph.recompile_material(mat)
+        editor.save_loaded_asset(mat, False)
+        unreal.log(f"SANDBAG_MATERIAL_SAVED {mat.get_path_name()}")
+        return mat
+
+    return {
+        "m_sandbag_burlapdark": make_mat("M_Sandbag_BurlapDark", t_burlap_dark, t_burlap_norm, 0.95),
+        "m_sandbag_burlapwarm": make_mat("M_Sandbag_BurlapWarm", t_burlap_warm, t_burlap_norm, 0.93),
+        "m_sandbag_burlap": make_mat("M_Sandbag_Burlap", t_burlap, t_burlap_norm, 0.94),
+        "m_sandbag_timber": make_mat("M_Sandbag_Timber", t_timber, t_timber_norm, 0.88),
+    }
+
+
 def import_cover_static_mesh(tools, editor, graph, glb_path: Path, dest_dir: str, slot_remaps: dict[str, object] | None = None):
     if not glb_path.is_file():
         raise FileNotFoundError(f"Missing cover prop GLB: {glb_path}")
@@ -458,7 +517,10 @@ def main() -> None:
             "Run Tools/import_riverfront_tree.py first."
         )
 
-    # 3. Import all 6 cover & concealment GLB static meshes with targeted material slot remapping
+    # 2b. Build guaranteed PBR woven burlap & timber materials for sandbag emplacements
+    sandbag_remaps = build_sandbag_pbr_materials(tools, editor, graph, source_dir / "Textures")
+
+    # 3. Import all cover & concealment GLB static meshes with targeted material slot remapping
     remaps_by_mesh = {
         "SM_CamoNet": {
             "m_camonet_scrim": m_camo_net,
@@ -467,6 +529,9 @@ def main() -> None:
             "m_brushleaves": m_tree_leaves,
             "m_brushbark": m_tree_trunk,
         },
+        "SM_SandbagEmplacement": sandbag_remaps,
+        "SM_SandbagDamaged": sandbag_remaps,
+        "SM_SandbagDestroyed": sandbag_remaps,
     }
 
     for mesh_name in MESH_NAMES:

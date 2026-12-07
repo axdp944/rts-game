@@ -28,7 +28,7 @@ constexpr FAutomaticRoll AutomaticRolls[] = {
 constexpr int32 PKMBurstPulses[] = {4, 6, 7};
 constexpr double SAWCadenceSec = 0.075;
 constexpr double PKMCadenceSec = 0.093;
-constexpr double MinimumAutomaticBurstInterval = 1.85;
+constexpr double MinimumAutomaticBurstInterval = 1.35;
 // Prototype balance values in Unreal units. The same landing point drives the
 // arc, impact effect, spatial audio, and check against the assigned target.
 constexpr double GrenadeHitReach = 260.0;
@@ -235,6 +235,7 @@ void ARiverfrontController::PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverf
         const FRiverfrontSoldierSpec& Spec = Attacker.GetSoldierSpec(Index);
         if (Attacker.IsSoldierDown(Index) || Attacker.IsSoldierMedicBusy(Index) || Attacker.IsSoldierBusyThrowing(Index, Now)
             || Attacker.IsSoldierBusyAT4(Index, Now)
+            || !Attacker.CanSoldierFireAt(Index, Target)
             || Spec.Weapon == ERiverfrontSquadWeapon::RPG || (bBounding && Spec.Team != CoveringTeam))
         {
             continue;
@@ -249,9 +250,10 @@ void ARiverfrontController::PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverf
         }
     }
 
-    // Intermittent, sporadic natural combat fire:
-    // Rather than the whole squad firing in a tight robotic wave, only a subset (~40-55%, or 1-2 if pinned)
-    // take deliberate aimed pops/double-taps staggered irregularly across the 2.55 s cycle!
+    const bool bCQC = (FVector2D::Distance(Attacker.GetGroundPosition(), Target.GetGroundPosition()) * RiverfrontTacticalMetresPerUnit) <= 20.0;
+    const bool bOpforCQC = bCQC && (Attacker.GetSide() == ERiverfrontSide::Opfor);
+
+    // Intermittent, sporadic natural combat fire — ramping up to rapid full-auto / fast semi-auto bursts inside 15 m CQC!
     if (!Riflemen.IsEmpty())
     {
         for (int32 i = Riflemen.Num() - 1; i > 0; --i)
@@ -261,23 +263,46 @@ void ARiverfrontController::PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverf
         }
         const int32 MaxShooters = bPinned
             ? FMath::Min(Riflemen.Num(), FMath::RandRange(1, 2))
-            : FMath::Clamp(FMath::RoundToInt(Riflemen.Num() * FMath::FRandRange(0.38f, 0.56f)), 1, Riflemen.Num());
+            : (bCQC
+                ? FMath::Clamp(FMath::RoundToInt(Riflemen.Num() * FMath::FRandRange(0.75f, 0.94f)), 1, Riflemen.Num())
+                : FMath::Clamp(FMath::RoundToInt(Riflemen.Num() * FMath::FRandRange(0.50f, 0.72f)), 1, Riflemen.Num()));
 
-        double Cursor = Now + FMath::FRandRange(0.08f, 0.34f);
+        double Cursor = Now + FMath::FRandRange(0.06f, bCQC ? 0.16f : 0.30f);
         for (int32 k = 0; k < MaxShooters; ++k)
         {
             const int32 SoldierIndex = Riflemen[k];
             const FRiverfrontSoldierSpec& Soldier = Attacker.GetSoldierSpec(SoldierIndex);
-            const double ShotAt = Cursor + FMath::FRandRange(0.0f, 0.16f);
-            PendingShots.Add({&Attacker, &Target, ShotAt, OrderRevision, SoldierIndex, 0, false, FVector2D::ZeroVector});
-            // Occasional controlled 2-round double-tap (~24% on M4A1, ~18% on AK/M16)
-            const float DoubleChance = bPinned ? 0.0f : (Soldier.Weapon == ERiverfrontSquadWeapon::M4A1 ? 0.24f : 0.18f);
-            if (FMath::FRand() < DoubleChance)
+            const double ShotAt = (k == 0) ? Now : (Cursor + FMath::FRandRange(0.0f, bCQC ? 0.08f : 0.16f));
+            if (k == 0)
             {
-                PendingShots.Add({&Attacker, &Target, ShotAt + FMath::FRandRange(0.20f, 0.36f), OrderRevision, SoldierIndex, 0, false, FVector2D::ZeroVector});
+                // Fire the lead rifleman's shot immediately so every damaging volley produces instant visible muzzle flash, tracer, and recoil animation
+                EmitShot(Attacker, Target, SoldierIndex, Now, 0);
+            }
+            else
+            {
+                PendingShots.Add({&Attacker, &Target, ShotAt, OrderRevision, SoldierIndex, 0, false, FVector2D::ZeroVector});
+            }
+            if (bCQC && !bPinned)
+            {
+                // Inside 15 m: Taliban rip 3-5 round full-auto AK bursts on the move; US counters with rapid 2-4 round full-auto / fast semi-auto bursts!
+                const int32 ExtraRounds = bOpforCQC ? FMath::RandRange(2, 4) : FMath::RandRange(1, 3);
+                const double BurstStep = bOpforCQC ? 0.095 : FMath::FRandRange(0.10f, 0.14f);
+                for (int32 r = 1; r <= ExtraRounds; ++r)
+                {
+                    PendingShots.Add({&Attacker, &Target, ShotAt + r * BurstStep, OrderRevision, SoldierIndex, (r == 1 ? 0 : INDEX_NONE), false, FVector2D::ZeroVector});
+                }
+            }
+            else
+            {
+                // Occasional controlled 2-round double-tap (~24% on M4A1, ~18% on AK/M16)
+                const float DoubleChance = bPinned ? 0.0f : (Soldier.Weapon == ERiverfrontSquadWeapon::M4A1 ? 0.24f : 0.18f);
+                if (FMath::FRand() < DoubleChance)
+                {
+                    PendingShots.Add({&Attacker, &Target, ShotAt + FMath::FRandRange(0.20f, 0.36f), OrderRevision, SoldierIndex, 0, false, FVector2D::ZeroVector});
+                }
             }
             // Irregular breathing gaps between individual shooters so gunfire sounds natural and sporadic
-            Cursor += FMath::FRandRange(0.24f, 0.62f);
+            Cursor += FMath::FRandRange(bCQC ? 0.12f : 0.24f, bCQC ? 0.28f : 0.62f);
             if (Cursor > Now + 2.38)
             {
                 break;
@@ -321,7 +346,7 @@ void ARiverfrontController::PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverf
     }
 }
 
-void ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now)
+int32 ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now)
 {
     const uint32 OrderRevision = Attacker.GetOrderRevision();
     TArray<int32, TInlineAllocator<RiverfrontSquadSize>> Riflemen;
@@ -331,6 +356,7 @@ void ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVe
         const FRiverfrontSoldierSpec& Spec = Attacker.GetSoldierSpec(Index);
         if (Attacker.IsSoldierDown(Index) || Attacker.IsSoldierMedicBusy(Index) || Attacker.IsSoldierBusyThrowing(Index, Now)
             || Attacker.IsSoldierBusyAT4(Index, Now)
+            || !Attacker.CanSoldierFireAtPoint(Index, TargetGround)
             || Spec.Weapon == ERiverfrontSquadWeapon::RPG)
         {
             continue;
@@ -345,11 +371,13 @@ void ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVe
         }
     }
 
+    int32 ActiveShooters = 0;
     // Intentional Suppressive Fire: sustained high-cadence cyclic bursts from SAW/PKM + rapid 2-3 round rifle volleys!
     for (const int32 GunnerIdx : AutoGunners)
     {
         if (!Attacker.IsSoldierLimping(GunnerIdx) && FMath::FRand() < 0.88f)
         {
+            ++ActiveShooters;
             const bool bIsPKM = (Attacker.GetSoldierSpec(GunnerIdx).Weapon == ERiverfrontSquadWeapon::PKM);
             const double BurstTime = Now + FMath::FRandRange(0.02f, 0.14f);
             const int32 Variation = FMath::RandRange(1, UE_ARRAY_COUNT(AutomaticRolls) - 1);
@@ -370,6 +398,7 @@ void ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVe
             Riflemen.Swap(i, FMath::RandRange(0, i));
         }
         const int32 ActiveRiflemen = FMath::Clamp(FMath::RoundToInt(Riflemen.Num() * 0.65f), 1, Riflemen.Num());
+        ActiveShooters += ActiveRiflemen;
         for (int32 k = 0; k < ActiveRiflemen; ++k)
         {
             const int32 SoldierIdx = Riflemen[k];
@@ -382,6 +411,7 @@ void ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVe
             }
         }
     }
+    return ActiveShooters;
 }
 
 void ARiverfrontController::UpdateCombatPresentation(double Now)
@@ -422,6 +452,7 @@ void ARiverfrontController::UpdateCombatPresentation(double Now)
                 && !Attacker->IsSoldierMedicBusy(Shot.SoldierIndex)
                 && !Attacker->IsSoldierBusyThrowing(Shot.SoldierIndex, Now)
                 && !Attacker->IsSoldierBusyAT4(Shot.SoldierIndex, Now)
+                && Attacker->CanSoldierFireAtPoint(Shot.SoldierIndex, Shot.SuppressGround)
                 && !Attacker->IsMoving();
             if (bCanFireSup)
             {
@@ -443,6 +474,7 @@ void ARiverfrontController::UpdateCombatPresentation(double Now)
             && !Attacker->IsSoldierMedicBusy(Shot.SoldierIndex)
             && !Attacker->IsSoldierBusyThrowing(Shot.SoldierIndex, Now)
             && !Attacker->IsSoldierBusyAT4(Shot.SoldierIndex, Now)
+            && (!Attacker->IsInfantry() || Attacker->CanSoldierFireAt(Shot.SoldierIndex, *Target))
             && (!Attacker->IsMoving()
             || (Attacker->IsBounding() && Attacker->IsInfantry() && !Attacker->IsTeamMoving(Attacker->GetSoldierSpec(Shot.SoldierIndex).Team)));
         if (Attacker->CanDirectFire(*Target) && bCanFireNow)
@@ -626,7 +658,7 @@ void ARiverfrontController::EmitShot(ARiverfrontUnit& Attacker, const ARiverfron
             : (bAutomatic ? 0.55f
             : (bOpforRifle ? 0.58f : 0.56f))))));
         UGameplayStatics::PlaySoundAtLocation(this, Sound, Muzzle, Volume, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance)
+        if (bCaptureOrdnance || bCaptureProgressDemo)
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *Sound->GetName(), Volume, Pitch);
@@ -746,7 +778,7 @@ void ARiverfrontController::EmitSuppressiveShot(ARiverfrontUnit& Attacker, FVect
         const float Pitch = FMath::FRandRange(0.97f, 1.03f);
         const float Volume = bPKM ? 0.58f : (bAutomatic ? 0.55f : (bOpforRifle ? 0.56f : 0.54f));
         UGameplayStatics::PlaySoundAtLocation(this, Sound, Muzzle, Volume, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance)
+        if (bCaptureOrdnance || bCaptureProgressDemo)
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *Sound->GetName(), Volume, Pitch);
@@ -759,24 +791,85 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
     const bool bMounted = Attacker.IsHumvee();
     const bool bRPG = !bMounted && Attacker.IsInfantry() && Attacker.GetSoldierSpec(SoldierIndex).Weapon == ERiverfrontSquadWeapon::RPG;
     const FVector Muzzle = Attacker.FireVisual(SoldierIndex, Target, Now, true);
-    const bool bAimNearTarget = (bRPG && bCaptureRPG) || (FMath::FRand() < (bRPG ? 0.85f : (bMounted ? MountedHitChance : GrenadierHitChance)));
+    const double TacticalDistM = FVector2D::Distance(Attacker.GetGroundPosition(), Target.GetGroundPosition()) * RiverfrontTacticalMetresPerUnit;
     const double Angle = FMath::FRandRange(0.0f, 2.0f * UE_PI);
-    const double Offset = bAimNearTarget ? FMath::FRandRange(30.0f, 165.0f) : FMath::FRandRange(300.0f, 760.0f);
+    double Offset = 120.0;
+    bool bAimNearTarget = true;
+    if (bRPG)
+    {
+        bAimNearTarget = bCaptureRPG || (FMath::FRand() < 0.85f);
+        Offset = bAimNearTarget ? FMath::FRandRange(30.0f, 165.0f) : FMath::FRandRange(300.0f, 760.0f);
+    }
+    else if (bMounted)
+    {
+        // Mk 19 40 mm AGL dispersion profile (tactical metres):
+        //   <= 1000 m: high precision point-target fire
+        //   1000..1500 m: widening dispersion (harder to hit point targets)
+        //   1500..2000 m: wide area suppression
+        if (TacticalDistM <= 1000.0)
+        {
+            Offset = FMath::FRandRange(35.0f, 165.0f);
+        }
+        else if (TacticalDistM <= 1500.0)
+        {
+            const float T = static_cast<float>((TacticalDistM - 1000.0) / 500.0);
+            Offset = FMath::FRandRange(FMath::Lerp(60.0f, 240.0f, T), FMath::Lerp(190.0f, 760.0f, T));
+        }
+        else
+        {
+            const float T = FMath::Clamp(static_cast<float>((TacticalDistM - 1500.0) / 500.0), 0.0f, 1.0f);
+            Offset = FMath::FRandRange(FMath::Lerp(320.0f, 650.0f, T), FMath::Lerp(880.0f, 1650.0f, T));
+        }
+    }
+    else
+    {
+        // M203 40 mm underbarrel grenade launcher dispersion profile (max effective range 350 m):
+        //   <= 150 m: crisp point-target accuracy
+        //   150..350 m: gradually widening dispersion until dispersion is a major factor at 350 m
+        if (TacticalDistM <= 150.0)
+        {
+            Offset = FMath::FRandRange(45.0f, 185.0f);
+        }
+        else
+        {
+            const float T = FMath::Clamp(static_cast<float>((TacticalDistM - 150.0) / 200.0), 0.0f, 1.0f);
+            const float Spread = T * T * 0.45f + T * 0.55f;
+            Offset = FMath::FRandRange(FMath::Lerp(80.0f, 340.0f, Spread), FMath::Lerp(210.0f, 1020.0f, Spread));
+        }
+    }
     const FVector2D Ground = Target.GetGroundPosition() + (Offset / 100.0) * FVector2D(FMath::Cos(Angle), FMath::Sin(Angle));
     const FVector Impact(Ground.X * 100.0, Ground.Y * 100.0, Environment->SurfaceZ(Ground) * 100.0 + 4.0);
 
     if (bRPG)
     {
-        // Flat, fast direct-fire RPG-7 trajectory clearing low cover walls cleanly (1.38 m+ shoulder launch height)
+        // Flat, fast direct-fire RPG-7 trajectory: ray-trace against intact cover so rockets impact & damage walls instead of piercing through!
         FVector LaunchMuzzle = Muzzle;
         const double MinWallClearZ = Environment->SurfaceZ(FVector2D(Muzzle.X / 100.0, Muzzle.Y / 100.0)) * 100.0 + 138.0;
         LaunchMuzzle.Z = FMath::Max(LaunchMuzzle.Z, MinWallClearZ);
-        const FVector DirectImpact(Ground.X * 100.0, Ground.Y * 100.0, Environment->SurfaceZ(Ground) * 100.0 + 52.0);
+        FVector DirectImpact(Ground.X * 100.0, Ground.Y * 100.0, Environment->SurfaceZ(Ground) * 100.0 + 52.0);
+        bool bBlockedByCover = false;
+        if (Environment)
+        {
+            const FRiverfrontBulletHit CoverHit = Environment->TraceBulletImpact(LaunchMuzzle, DirectImpact);
+            if (CoverHit.bHitVerticalCover && FVector::DistSquaredXY(LaunchMuzzle, CoverHit.WorldPos) >= FMath::Square(300.0))
+            {
+                DirectImpact = CoverHit.WorldPos;
+                bBlockedByCover = true;
+            }
+        }
         const double DistanceCm = FVector::Distance(LaunchMuzzle, DirectImpact);
-        const double FlightTime = FMath::Clamp(DistanceCm / 4400.0, 0.36, 0.72);
+        const double FlightTime = FMath::Clamp(DistanceCm / 4400.0, 0.22, 0.95);
 
         ShotEffects.Add({LaunchMuzzle, DirectImpact, Now, Attacker.GetSide(), ERiverfrontShotKind::RPG});
-        PendingGrenades.Add({&Attacker, &Target, DirectImpact, Now + FlightTime, 12, ERiverfrontShotKind::RPG});
+        FRiverfrontPendingGrenade PendingRPG;
+        PendingRPG.Attacker = &Attacker;
+        PendingRPG.Target = &Target;
+        PendingRPG.Impact = DirectImpact;
+        PendingRPG.ArrivesAt = Now + FlightTime;
+        PendingRPG.Damage = 12;
+        PendingRPG.Kind = ERiverfrontShotKind::RPG;
+        PendingRPG.bBlockedByCover = bBlockedByCover;
+        PendingGrenades.Add(PendingRPG);
 
         // Spawn actual 3D spinning PG-7V rocket mesh with glowing exhaust flame & light fading smoke wisp
         if (ARiverfrontRPGRocket* Rocket = GetWorld()->SpawnActor<ARiverfrontRPGRocket>(LaunchMuzzle, (DirectImpact - LaunchMuzzle).Rotation()))
@@ -808,7 +901,7 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
         const float Pitch = bMounted ? FMath::FRandRange(0.97f, 1.03f) : 1.0f;
         const float LaunchVol = bMounted ? 0.62f : 0.66f;
         UGameplayStatics::PlaySoundAtLocation(this, LaunchSound, Muzzle, LaunchVol, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance)
+        if (bCaptureOrdnance || bCaptureProgressDemo)
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *LaunchSound->GetName(), LaunchVol, Pitch);
@@ -990,7 +1083,7 @@ USoundBase* ARiverfrontController::PlaySpatialTake(const TArray<TObjectPtr<USoun
                                                 : FMath::RandHelper(Bank.Num());
     USoundBase* Sound = Bank[Last];
     UGameplayStatics::PlaySoundAtLocation(this, Sound, Position, Volume, 1.0f, 0.0f, Attenuation);
-    if (bCaptureOrdnance && Sound)
+    if ((bCaptureOrdnance || bCaptureProgressDemo) && Sound)
     {
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=1.00"),
             FrameIndex, CaptureTime, *Sound->GetName(), Volume);
@@ -1111,17 +1204,27 @@ void ARiverfrontController::ResolveGrenadeImpacts(double Now)
             USoundBase* RPGCue = PlaySpatialTake(RPGImpactSounds, LastRPGImpactSound, Grenade.Impact, 1.08f, WeaponAttenuation);
             if (Environment)
             {
-                Environment->AddBlastCrater(FVector2D(Grenade.Impact.X / 100.0, Grenade.Impact.Y / 100.0), 2.45f);
+                const FVector2D RPGImpact2D(Grenade.Impact.X / 100.0, Grenade.Impact.Y / 100.0);
+                Environment->AddBlastCrater(RPGImpact2D, 2.45f);
+                Environment->ApplyCoverExplosionDamage(RPGImpact2D, 2.15f, 2);
             }
             TriggerCameraShake(Grenade.Impact, 0.78f);
             int32 Affected = 0;
             if (!bEncounterEnded)
             {
+                const FVector2D AttackerPos = Attacker ? Attacker->GetGroundPosition() : FVector2D(Grenade.Impact.X / 100.0, Grenade.Impact.Y / 100.0);
                 for (ARiverfrontUnit* Unit : Units)
                 {
                     if (Unit->IsAlive() && !Unit->IsEmbarked() &&
                         FVector::DistSquaredXY(Unit->GetActorLocation(), Grenade.Impact) <= FMath::Square(320.0))
                     {
+                        // If the RPG impacted intact cover and the wall is still standing, it absorbs the rocket instead of piercing through!
+                        if (Grenade.bBlockedByCover && Unit->IsInfantry() && Environment
+                            && Environment->IsInDirectionalCover(Unit->GetGroundPosition(), AttackerPos))
+                        {
+                            Unit->ApplySuppression(Now, 2.2);
+                            continue;
+                        }
                         ApplyCombatDamage(*Unit, Attacker, Grenade.Damage, true, ERiverfrontDamageClass::HeavyAntiArmor);
                         ++Affected;
                     }
@@ -1146,6 +1249,7 @@ void ARiverfrontController::ResolveGrenadeImpacts(double Now)
             if (Environment)
             {
                 Environment->AddBlastCrater(Impact2D, 3.10f);
+                Environment->ApplyCoverExplosionDamage(Impact2D, 2.20f, 2);
             }
             TriggerCameraShake(Grenade.Impact, 1.15f);
             if (!bEncounterEnded)
@@ -1232,16 +1336,67 @@ void ARiverfrontController::ResolveGrenadeImpacts(double Now)
         if (Environment)
         {
             Environment->AddBlastCrater(GroundImpact2D, 1.65f);
+            Environment->ApplyCoverExplosionDamage(GroundImpact2D, 1.55f, 1);
         }
         TriggerCameraShake(Grenade.Impact, 0.44f);
-        const double EffectiveReach = (Target && Target->IsVehicle()) ? 340.0 : GrenadeHitReach;
-        const bool bHit = !bEncounterEnded && Target && Target->IsAlive() &&
-            FVector::DistSquaredXY(Target->GetActorLocation(), Grenade.Impact) <= FMath::Square(EffectiveReach);
-        if (bHit)
+        bool bHit = false;
+        if (!bEncounterEnded)
         {
-            // 40 mm HE grenades inflict heavy major damage & fires on unarmored Technicals!
-            const int32 Final40mmDamage = Target->IsTechnical() ? FMath::Max(Grenade.Damage, 24) : Grenade.Damage;
-            ApplyCombatDamage(*Target, Attacker, Final40mmDamage, true, ERiverfrontDamageClass::Explosive40mm);
+            constexpr double BlastRadius40mmM = 4.2;
+            constexpr double HeavySuppressRadius40mmM = 5.8;
+            constexpr double AreaSuppressRadius40mmM = 9.5;
+            for (ARiverfrontUnit* Unit : Units)
+            {
+                if (!Unit->IsAlive() || Unit->IsEmbarked() || Unit->IsAircraft())
+                {
+                    continue;
+                }
+                const double CenterDist = FVector2D::Distance(Unit->GetGroundPosition(), GroundImpact2D);
+                const double SoldierDist = Unit->IsInfantry() ? Unit->NearestLivingSoldierDistanceM(GroundImpact2D) : CenterDist;
+                const double EffectiveDist = FMath::Min(CenterDist, SoldierDist + 0.75);
+                // ALL 40 mm grenades (M203 & Mk 19) inflict heavy suppression on opposing infantry (and only true danger-close <= 3 m on friendlies)!
+                const bool bIsEnemyOfGrenade = !Attacker || Attacker->IsOpponent(*Unit);
+                if (Unit->IsInfantry() && (bIsEnemyOfGrenade || EffectiveDist <= 3.0) && EffectiveDist <= AreaSuppressRadius40mmM)
+                {
+                    if (EffectiveDist <= HeavySuppressRadius40mmM)
+                    {
+                        Unit->ApplyHeavySuppression(Now, 3.8);
+                    }
+                    else
+                    {
+                        Unit->ApplySuppression(Now, 4.4);
+                    }
+                }
+                const double ReachM = Unit->IsVehicle() ? 3.4 : BlastRadius40mmM;
+                if (EffectiveDist > ReachM)
+                {
+                    continue;
+                }
+                if (Unit->IsInfantry() && Environment)
+                {
+                    ERiverfrontCoverType BlockCoverType = ERiverfrontCoverType::JerseyWall;
+                    if (Environment->IsBlastBlockedByHardCover(Unit->GetGroundPosition(), GroundImpact2D, BlockCoverType))
+                    {
+                        // 40 mm shrapnel is blocked by intact stone/concrete/hard cover when detonating in front of the wall
+                        Unit->MarkCoverCue(Now, BlockCoverType, 100);
+                        continue;
+                    }
+                }
+                bHit = true;
+                int32 Final40mmDamage = Grenade.Damage;
+                if (Unit->IsInfantry())
+                {
+                    // Devastating to infantry in the open or when lobbed over hard cover onto their side!
+                    const double Falloff = FMath::Clamp(1.0 - EffectiveDist / (BlastRadius40mmM * 1.25), 0.45, 1.0);
+                    Final40mmDamage = FMath::Max(10, FMath::RoundToInt(22.0 * Falloff));
+                    Unit->ApplySuppression(Now, 3.8);
+                }
+                else if (Unit->IsTechnical())
+                {
+                    Final40mmDamage = FMath::Max(Grenade.Damage, 24);
+                }
+                ApplyCombatDamage(*Unit, Attacker, Final40mmDamage, true, ERiverfrontDamageClass::Explosive40mm);
+            }
         }
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_GRENADE_IMPACT hit=%d time=%.3f attacker=%s target_hp=%d cue=%s"),
             bHit, Now, Attacker ? *Attacker->GetCallsign() : TEXT("UNKNOWN"), Target ? Target->GetCombat().Health : 0,
@@ -1368,6 +1523,8 @@ void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
     }
 
     // Draw subtle pulsing ground fuse/ignition ring + tag for live bouncing/rolling hand & smoke grenades
+    // (Suppressed during HUD-free cinematic showcase capture so zero UI rings or labels appear!)
+    if (!Controller.IsProgressDemoCapture())
     for (const FRiverfrontPendingGrenade& Grenade : Controller.GetPendingGrenades())
     {
         const bool bIsFrag = Grenade.Kind == ERiverfrontShotKind::HandGrenade;

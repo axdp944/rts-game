@@ -13,6 +13,21 @@ enum class ERiverfrontSoldierHealth : uint8 { Healthy, Limping, Incapacitated, K
 enum class ERiverfrontInjuryType : uint8 { None, LimbTourniquet, ChestSeal, FieldBandage };
 enum class ERiverfrontWallIdle : uint8 { RadioCall, BinoScan, BackToWallSmoke, CanteenDrink, EatMRE, LoadMagazine, CleanRifle, WallOverwatch, CornerPeekWatch };
 enum class ERiverfrontFireStance : uint8 { ShoulderedAim, HipFire, OverheadBlindFire };
+enum class ERiverfrontMeleeStyle : uint8
+{
+    RifleButtSmash,
+    BayonetThrust,
+    KnifeSlash,
+    BrassKnuckleBrawl,
+    GroundGrapple
+};
+enum class ERiverfrontMeleeRescueStyle : uint8
+{
+    None,
+    SidearmExecution,
+    ButtstockCrush,
+    KBarBackstab
+};
 
 struct FRiverfrontSoldierSpec
 {
@@ -112,6 +127,10 @@ struct FRiverfrontSoldierVisual
     USceneComponent* HandGrenadeProp = nullptr;
     USceneComponent* SmokeGrenadeProp = nullptr;
     USceneComponent* AT4TubeProp = nullptr;
+    USceneComponent* MeleeKnifeProp = nullptr;
+    USceneComponent* MeleeSidearmProp = nullptr;
+    USceneComponent* MeleeKnucklesProp = nullptr;
+    USceneComponent* MeleeBayonetProp = nullptr;
     bool bCarriesAT4 = false;
     FVector SmoothedAT4Loc = FVector(-34.5, 0.0, 38.0);
     FQuat SmoothedAT4Quat = FQuat::Identity;
@@ -153,6 +172,7 @@ struct FRiverfrontSoldierVisual
     double VaultYaw = 0.0;
     double VaultSideSign = 1.0;
     double VaultCooldownUntil = -10.0;
+    double StuckNearBarrierSec = 0.0;
     double LastShotAt = -10.0;
     double LastGrenadeAt = -10.0;
     double GrenadeReadyAt = -1.0;
@@ -232,6 +252,17 @@ struct FRiverfrontSoldierVisual
     double DownSideSign = 1.0;
     int32 DeathStyle = 0;
     bool bKilledByBlast = false;
+    // Brutal close-quarters hand-to-hand melee & 2v1 ground-rescue state
+    bool bInMelee = false;
+    bool bMeleeOnBottom = false;
+    bool bMeleeWinner = false;
+    bool bMeleeRescuer = false;
+    ERiverfrontMeleeStyle MeleeStyle = ERiverfrontMeleeStyle::KnifeSlash;
+    ERiverfrontMeleeRescueStyle MeleeRescueStyle = ERiverfrontMeleeRescueStyle::None;
+    double MeleeStartAt = -10.0;
+    double MeleeEndAt = -10.0;
+    FVector2D MeleeWorldPos = FVector2D::ZeroVector;
+    double MeleeFacingYaw = 0.0;
 
     bool IsKilled() const { return Health == ERiverfrontSoldierHealth::Killed; }
     bool IsIncapacitated() const { return Health == ERiverfrontSoldierHealth::Incapacitated; }

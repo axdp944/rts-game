@@ -24,6 +24,7 @@ enum class ERiverfrontImpactStyle : uint8
     AT4Backblast,
     AT4MuzzlePuff,
     AT4Impact,
+    HydraImpact,
     TechnicalFireball,
     GlassShatter,
     Mortar81mm

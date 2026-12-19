@@ -5,6 +5,7 @@
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
 #include "RiverfrontEnvironment.h"
+#include "RiverfrontFlare.h"
 #include "RiverfrontGame.h"
 #include "RiverfrontGrenadeImpact.h"
 #include "RiverfrontRPGRocket.h"
@@ -116,6 +117,11 @@ void ARiverfrontController::LoadWeaponAudio()
         {
             VehicleCookoffSounds.Add(Sound);
         }
+        const FString FlarePath = FString::Printf(TEXT("/Game/Riverfront/Audio/SW_FlarePop%02d.SW_FlarePop%02d"), Take, Take);
+        if (USoundBase* Sound = LoadObject<USoundBase>(nullptr, *FlarePath))
+        {
+            FlarePopSounds.Add(Sound);
+        }
     }
     GrenadeLaunchSound = LoadObject<USoundBase>(nullptr, TEXT("/Game/Riverfront/Audio/SW_GrenadeLaunch.SW_GrenadeLaunch"));
     MountedGrenadeLaunchSound = LoadObject<USoundBase>(nullptr, TEXT("/Game/Riverfront/Audio/SW_MK19Launch.SW_MK19Launch"));
@@ -152,6 +158,43 @@ void ARiverfrontController::LoadWeaponAudio()
         {
             SquadVoiceCalls.Add(CallSound);
             SquadVoiceReplies.Add(ReplySound);
+        }
+    }
+    for (int32 Take = 1; Take <= 6; ++Take)
+    {
+        const FString Path = FString::Printf(TEXT("/Game/Riverfront/Audio/SW_USMelee%02d.SW_USMelee%02d"), Take, Take);
+        if (USoundBase* Sound = LoadObject<USoundBase>(nullptr, *Path))
+        {
+            USMeleeClashSounds.Add(Sound);
+        }
+    }
+    for (int32 Take = 1; Take <= 2; ++Take)
+    {
+        const FString Path = FString::Printf(TEXT("/Game/Riverfront/Audio/SW_USMeleeRescue%02d.SW_USMeleeRescue%02d"), Take, Take);
+        if (USoundBase* Sound = LoadObject<USoundBase>(nullptr, *Path))
+        {
+            USMeleeRescueSounds.Add(Sound);
+        }
+    }
+    for (int32 Take = 1; Take <= 9; ++Take)
+    {
+        const FString Path = FString::Printf(TEXT("/Game/Riverfront/Audio/SW_OpforMelee%02d.SW_OpforMelee%02d"), Take, Take);
+        if (USoundBase* Sound = LoadObject<USoundBase>(nullptr, *Path))
+        {
+            OpforMeleeSounds.Add(Sound);
+        }
+    }
+    for (int32 Take = 1; Take <= 3; ++Take)
+    {
+        const FString GruntPath = FString::Printf(TEXT("/Game/Riverfront/Audio/SW_MeleeGrunt%02d.SW_MeleeGrunt%02d"), Take, Take);
+        if (USoundBase* Sound = LoadObject<USoundBase>(nullptr, *GruntPath))
+        {
+            MeleeGruntSounds.Add(Sound);
+        }
+        const FString DeathPath = FString::Printf(TEXT("/Game/Riverfront/Audio/SW_MeleeDeath%02d.SW_MeleeDeath%02d"), Take, Take);
+        if (USoundBase* Sound = LoadObject<USoundBase>(nullptr, *DeathPath))
+        {
+            MeleeDeathSounds.Add(Sound);
         }
     }
 
@@ -223,6 +266,10 @@ void ARiverfrontController::PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverf
         return;
     }
 
+    if (Attacker.IsInfantry() && Target.IsInfantry() && (!Target.HasFreeNonMeleeSoldiers() || Target.FindSafeFireTargetSoldier(Attacker.GetGroundPosition(), Attacker) == INDEX_NONE))
+    {
+        return; // Hold fire when all living enemies are locked in hand-to-hand melee with friendlies!
+    }
     const bool bBounding = Attacker.IsBounding();
     const bool bPinned = Attacker.IsPinned(Now);
     const ERiverfrontTeam CoveringTeam = Attacker.GetCoveringTeam();
@@ -334,7 +381,9 @@ void ARiverfrontController::PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverf
         }
     }
 
-    if (Now >= NextChatterAt && !SquadVoiceCalls.IsEmpty())
+    const double VoiceClock = IsCQCShowcaseCapture() ? CaptureTime : FPlatformTime::Seconds();
+    if (Attacker.GetSide() == ERiverfrontSide::Allied && ActiveMeleeDuels.IsEmpty()
+        && Now >= NextChatterAt && VoiceClock >= MeleeVoiceBusyUntil && !SquadVoiceCalls.IsEmpty())
     {
         SpeakingSquad = &Attacker;
         const int32 PairCount = SquadVoiceCalls.Num();
@@ -348,6 +397,10 @@ void ARiverfrontController::PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverf
 
 int32 ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now)
 {
+    if (TargetUnit && TargetUnit->IsInfantry() && TargetUnit->IsAnySoldierInMelee())
+    {
+        return 0;
+    }
     const uint32 OrderRevision = Attacker.GetOrderRevision();
     TArray<int32, TInlineAllocator<RiverfrontSquadSize>> Riflemen;
     TArray<int32, TInlineAllocator<RiverfrontSquadSize>> AutoGunners;
@@ -416,6 +469,46 @@ int32 ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FV
 
 void ARiverfrontController::UpdateCombatPresentation(double Now)
 {
+    // Fire scheduled follow-up Hydra-70 rockets in an active Apache rippling salvo
+    PendingApacheRockets.RemoveAll([this, Now](const FRiverfrontPendingApacheRocket& R)
+    {
+        if (Now < R.FireAt)
+        {
+            return false;
+        }
+        if (ARiverfrontUnit* Apache = R.Apache.Get())
+        {
+            if (Apache->IsAlive() && !bEncounterEnded)
+            {
+                ARiverfrontUnit* T = R.Target.Get();
+                const FVector2D Aim = (T && T->IsAlive()) ? T->GetGroundPosition() : R.AimCenter;
+                // Abort follow-up unguided ripple rockets if the Apache has already broken off-axis (> 10 deg off nose)!
+                if (Apache->GetTargetAngleOffNoseDeg(Aim) <= 10.0)
+                {
+                    FireSingleApacheHydraRocket(*Apache, (T && T->IsAlive()) ? T : nullptr, Aim, Now);
+                }
+            }
+        }
+        return true;
+    });
+
+    // Dispense scheduled precautionary IR countermeasure flares from AH-64 tail-boom dispensers
+    PendingApacheFlares.RemoveAll([this, Now](const FRiverfrontPendingApacheFlare& F)
+    {
+        if (Now < F.FireAt)
+        {
+            return false;
+        }
+        if (ARiverfrontUnit* Apache = F.Apache.Get())
+        {
+            if (Apache->IsAlive() && !bEncounterEnded)
+            {
+                SpawnSingleApacheFlare(*Apache, F.bStarboard, Now);
+            }
+        }
+        return true;
+    });
+
     // Resolve delayed 3D bullet impacts (fast-evaporating surface-matched dust puffs + persistent concrete/wood/metal pockmarks)
     PendingBulletImpacts.RemoveAll([this, Now](const FRiverfrontPendingBulletImpact& Hit)
     {
@@ -447,8 +540,11 @@ void ARiverfrontController::UpdateCombatPresentation(double Now)
             {
                 return false;
             }
-            const bool bCanFireSup = Attacker->IsSuppressingFire(Now)
+            const bool bTargetInMelee = Shot.Target.IsValid() && Shot.Target->IsInfantry() && Shot.Target->IsAnySoldierInMelee();
+            const bool bCanFireSup = !bTargetInMelee
+                && Attacker->IsSuppressingFire(Now)
                 && !Attacker->IsSoldierDown(Shot.SoldierIndex)
+                && !Attacker->IsSoldierInMelee(Shot.SoldierIndex)
                 && !Attacker->IsSoldierMedicBusy(Shot.SoldierIndex)
                 && !Attacker->IsSoldierBusyThrowing(Shot.SoldierIndex, Now)
                 && !Attacker->IsSoldierBusyAT4(Shot.SoldierIndex, Now)
@@ -470,12 +566,17 @@ void ARiverfrontController::UpdateCombatPresentation(double Now)
         {
             return false;
         }
+        const bool bAllowCQCRunFire = Attacker->IsInfantry() && Target->IsInfantry()
+            && Attacker->GetSide() == ERiverfrontSide::Opfor
+            && FVector2D::Distance(Attacker->GetGroundPosition(), Target->GetGroundPosition()) <= 20.0;
         const bool bCanFireNow = !Attacker->IsSoldierDown(Shot.SoldierIndex)
+            && !Attacker->IsSoldierInMelee(Shot.SoldierIndex)
             && !Attacker->IsSoldierMedicBusy(Shot.SoldierIndex)
             && !Attacker->IsSoldierBusyThrowing(Shot.SoldierIndex, Now)
             && !Attacker->IsSoldierBusyAT4(Shot.SoldierIndex, Now)
             && (!Attacker->IsInfantry() || Attacker->CanSoldierFireAt(Shot.SoldierIndex, *Target))
             && (!Attacker->IsMoving()
+            || bAllowCQCRunFire
             || (Attacker->IsBounding() && Attacker->IsInfantry() && !Attacker->IsTeamMoving(Attacker->GetSoldierSpec(Shot.SoldierIndex).Team)));
         if (Attacker->CanDirectFire(*Target) && bCanFireNow)
         {
@@ -492,13 +593,23 @@ void ARiverfrontController::UpdateCombatPresentation(double Now)
     });
 
     const ARiverfrontUnit* Speaker = SpeakingSquad.Get();
-    if (!Speaker || !Speaker->IsAlive() || Now < NextVoiceLineAt || Now < MortarRadioTail)
+    const double VoiceClock = IsCQCShowcaseCapture() ? CaptureTime : FPlatformTime::Seconds();
+    if (!ActiveMeleeDuels.IsEmpty() || VoiceClock < MeleeVoiceBusyUntil)
+    {
+        if (!ActiveMeleeDuels.IsEmpty())
+        {
+            SpeakingSquad.Reset();
+        }
+        return;
+    }
+    if (!Speaker || !Speaker->IsAlive() || Speaker->GetSide() != ERiverfrontSide::Allied || Now < NextVoiceLineAt || Now < MortarRadioTail)
     {
         return;
     }
     USoundBase* Voice = bVoiceReply ? SquadVoiceReplies[VoicePair].Get() : SquadVoiceCalls[VoicePair].Get();
     const int32 Leader = Speaker->GetTeamLeader(bVoiceReply ? ERiverfrontTeam::Bravo : ERiverfrontTeam::Alpha);
     UGameplayStatics::PlaySoundAtLocation(this, Voice, Speaker->SpeakerPosition(Leader), 0.95f, 1.0f, 0.0f, WeaponAttenuation);
+    MeleeVoiceBusyUntil = FMath::Max(MeleeVoiceBusyUntil, VoiceClock + FMath::Max(0.85, static_cast<double>(Voice->GetDuration())) + 0.30);
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SQUAD_VOICE squad=%s speaker=%s cue=%s"),
         *Speaker->GetCallsign(), bVoiceReply ? TEXT("BRAVO") : TEXT("ALPHA"), *Voice->GetName());
     if (bVoiceReply)
@@ -523,15 +634,37 @@ void ARiverfrontController::EmitShot(ARiverfrontUnit& Attacker, const ARiverfron
     const ERiverfrontSquadWeapon Weapon = (bArmor || bBlackHawk || bSupport) ? ERiverfrontSquadWeapon::M4A1 : Attacker.GetSoldierSpec(SoldierIndex).Weapon;
     const bool bAutomatic = bBlackHawk || bSupport || Weapon == ERiverfrontSquadWeapon::M249SAW || Weapon == ERiverfrontSquadWeapon::PKM;
     const bool bCarbine = !bArmor && !bBlackHawk && !bSupport && Weapon == ERiverfrontSquadWeapon::M4A1;
-    const FVector Muzzle = Attacker.FireVisual(SoldierIndex, Target, Now);
 
-    // Scatter rifle/MG impacts naturally across enemy cover faces, wall crests, and ground around cover (NEVER floating in mid-air!)
-    FVector RawAim = Target.CombatAimPoint();
+    // For infantry shooting infantry: NEVER fire at an enemy locked in melee or danger-close to friendlies!
+    int32 SafeEnemyIdx = INDEX_NONE;
+    if (Attacker.IsInfantry() && Target.IsInfantry())
+    {
+        if (Attacker.IsSoldierDown(SoldierIndex) || Attacker.IsSoldierInMelee(SoldierIndex))
+        {
+            return;
+        }
+        SafeEnemyIdx = Target.FindSafeFireTargetSoldier(Attacker.GetSoldierWorldPos2D(SoldierIndex), Attacker);
+        if (SafeEnemyIdx == INDEX_NONE)
+        {
+            return; // Hold rifle fire — do not shoot blindly into friendly hand-to-hand combat!
+        }
+    }
+
+    const FVector Muzzle = (SafeEnemyIdx != INDEX_NONE)
+        ? Attacker.FireVisualAtPoint(SoldierIndex, Target.GetSoldierWorldPos2D(SafeEnemyIdx), Now)
+        : Attacker.FireVisual(SoldierIndex, Target, Now);
+
+    // Aim directly at the safe unengaged enemy soldier when available, scaling spread down proportionally at point-blank range!
+    FVector RawAim = (SafeEnemyIdx != INDEX_NONE)
+        ? Target.SoldierDisplayPosition(SafeEnemyIdx)
+        : Target.CombatAimPoint();
     if (!bArmor)
     {
-        const FVector2D ShotDir2D = (Target.GetGroundPosition() - Attacker.GetGroundPosition()).GetSafeNormal();
+        const FVector2D TargetPt2D = (SafeEnemyIdx != INDEX_NONE) ? Target.GetSoldierWorldPos2D(SafeEnemyIdx) : Target.GetGroundPosition();
+        const FVector2D ShooterPt2D = Attacker.IsInfantry() ? Attacker.GetSoldierWorldPos2D(SoldierIndex) : Attacker.GetGroundPosition();
+        const FVector2D ShotDir2D = (TargetPt2D - ShooterPt2D).GetSafeNormal();
         const FVector2D Lateral2D(-ShotDir2D.Y, ShotDir2D.X);
-        const bool bTargetCovered = Environment && Environment->IsInDirectionalCover(Target.GetGroundPosition(), Attacker.GetGroundPosition());
+        const bool bTargetCovered = Environment && Environment->IsInDirectionalCover(TargetPt2D, ShooterPt2D);
         double StanceSpread = 1.0;
         if (Attacker.IsOpforInfantry())
         {
@@ -539,10 +672,13 @@ void ARiverfrontController::EmitShot(ARiverfrontUnit& Attacker, const ARiverfron
             if (FireStance == ERiverfrontFireStance::OverheadBlindFire) StanceSpread = 1.75;
             else if (FireStance == ERiverfrontFireStance::HipFire) StanceSpread = 1.35;
         }
-        const double LatSpread = FMath::FRandRange(-240.0, 240.0) * StanceSpread;
-        const double DepthSpread = (bTargetCovered ? FMath::FRandRange(-120.0, 140.0) : FMath::FRandRange(-160.0, 200.0)) * StanceSpread;
-        // Aim at chest/wall-face height (45-108 cm) or down into the dirt around their boots so bullets physically strike cover & ground!
-        const double HeightOffset = (FMath::FRand() < 0.42f) ? FMath::FRandRange(-96.0, -45.0) : FMath::FRandRange(-36.0, 16.0);
+        // Tighten dispersion cleanly at close/point-blank range so rounds actually strike the target instead of spraying +/-2.4m wide!
+        const double DistScale = FMath::Clamp(FVector2D::Distance(ShooterPt2D, TargetPt2D) / 14.0, 0.14, 1.0);
+        const double LatSpread = FMath::FRandRange(-210.0, 210.0) * StanceSpread * DistScale;
+        const double DepthSpread = (bTargetCovered ? FMath::FRandRange(-100.0, 120.0) : FMath::FRandRange(-130.0, 160.0)) * StanceSpread * DistScale;
+        const double HeightOffset = (SafeEnemyIdx != INDEX_NONE && DistScale < 0.45)
+            ? FMath::FRandRange(-24.0, 14.0)
+            : ((FMath::FRand() < 0.42f) ? FMath::FRandRange(-96.0, -45.0) : FMath::FRandRange(-36.0, 16.0));
         RawAim += FVector(ShotDir2D.X * DepthSpread + Lateral2D.X * LatSpread,
             ShotDir2D.Y * DepthSpread + Lateral2D.Y * LatSpread,
             HeightOffset);
@@ -658,7 +794,7 @@ void ARiverfrontController::EmitShot(ARiverfrontUnit& Attacker, const ARiverfron
             : (bAutomatic ? 0.55f
             : (bOpforRifle ? 0.58f : 0.56f))))));
         UGameplayStatics::PlaySoundAtLocation(this, Sound, Muzzle, Volume, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance || bCaptureProgressDemo)
+        if (bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof || IsCQCShowcaseCapture())
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *Sound->GetName(), Volume, Pitch);
@@ -778,7 +914,7 @@ void ARiverfrontController::EmitSuppressiveShot(ARiverfrontUnit& Attacker, FVect
         const float Pitch = FMath::FRandRange(0.97f, 1.03f);
         const float Volume = bPKM ? 0.58f : (bAutomatic ? 0.55f : (bOpforRifle ? 0.56f : 0.54f));
         UGameplayStatics::PlaySoundAtLocation(this, Sound, Muzzle, Volume, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance || bCaptureProgressDemo)
+        if (bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof || IsCQCShowcaseCapture())
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *Sound->GetName(), Volume, Pitch);
@@ -802,23 +938,31 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
     }
     else if (bMounted)
     {
-        // Mk 19 40 mm AGL dispersion profile (tactical metres):
-        //   <= 1000 m: high precision point-target fire
-        //   1000..1500 m: widening dispersion (harder to hit point targets)
-        //   1500..2000 m: wide area suppression
-        if (TacticalDistM <= 1000.0)
+        // Mk 19 40 mm AGL graduated dispersion profile (tactical metres, 1 world unit = 2 tactical m):
+        //   <= 80 m:  crisp direct-fire accuracy (0.40..1.75 m)
+        //   80..220 m: quadratic growth into a tactical 40 mm beaten zone (2.1..5.8 m by 220 m)
+        //   220..420 m: steep long-range scatter on the 520x520 m board (4.8..13.5 m by 420 m)
+        //   > 420 m:  wide area-suppression scatter (8.0..20.0 m)
+        if (TacticalDistM <= 80.0)
         {
-            Offset = FMath::FRandRange(35.0f, 165.0f);
+            Offset = FMath::FRandRange(40.0f, 175.0f);
         }
-        else if (TacticalDistM <= 1500.0)
+        else if (TacticalDistM <= 220.0)
         {
-            const float T = static_cast<float>((TacticalDistM - 1000.0) / 500.0);
-            Offset = FMath::FRandRange(FMath::Lerp(60.0f, 240.0f, T), FMath::Lerp(190.0f, 760.0f, T));
+            const float T = static_cast<float>((TacticalDistM - 80.0) / 140.0);
+            const float Grad = T * 0.42f + T * T * 0.58f;
+            Offset = FMath::FRandRange(FMath::Lerp(55.0f, 210.0f, Grad), FMath::Lerp(190.0f, 580.0f, Grad));
+        }
+        else if (TacticalDistM <= 420.0)
+        {
+            const float T = static_cast<float>((TacticalDistM - 220.0) / 200.0);
+            const float Grad = T * 0.35f + T * T * 0.65f;
+            Offset = FMath::FRandRange(FMath::Lerp(220.0f, 480.0f, Grad), FMath::Lerp(580.0f, 1350.0f, Grad));
         }
         else
         {
-            const float T = FMath::Clamp(static_cast<float>((TacticalDistM - 1500.0) / 500.0), 0.0f, 1.0f);
-            Offset = FMath::FRandRange(FMath::Lerp(320.0f, 650.0f, T), FMath::Lerp(880.0f, 1650.0f, T));
+            const float T = FMath::Clamp(static_cast<float>((TacticalDistM - 420.0) / 280.0), 0.0f, 1.0f);
+            Offset = FMath::FRandRange(FMath::Lerp(500.0f, 820.0f, T), FMath::Lerp(1350.0f, 2000.0f, T));
         }
     }
     else
@@ -837,7 +981,20 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
             Offset = FMath::FRandRange(FMath::Lerp(80.0f, 340.0f, Spread), FMath::Lerp(210.0f, 1020.0f, Spread));
         }
     }
-    const FVector2D Ground = Target.GetGroundPosition() + (Offset / 100.0) * FVector2D(FMath::Cos(Angle), FMath::Sin(Angle));
+    FVector2D Scatter2D = (Offset / 100.0) * FVector2D(FMath::Cos(Angle), FMath::Sin(Angle));
+    if (bMounted)
+    {
+        // High-angle 40 mm AGL trajectories produce a range-elongated ballistic beaten zone (1.28x along line of fire, 0.84x lateral)
+        const FVector2D FireDir = (Target.GetGroundPosition() - Attacker.GetGroundPosition()).GetSafeNormal();
+        if (!FireDir.IsNearlyZero())
+        {
+            const FVector2D FireRight(-FireDir.Y, FireDir.X);
+            const double Along = FVector2D::DotProduct(Scatter2D, FireDir) * 1.28;
+            const double Cross = FVector2D::DotProduct(Scatter2D, FireRight) * 0.84;
+            Scatter2D = FireDir * Along + FireRight * Cross;
+        }
+    }
+    const FVector2D Ground = Target.GetGroundPosition() + Scatter2D;
     const FVector Impact(Ground.X * 100.0, Ground.Y * 100.0, Environment->SurfaceZ(Ground) * 100.0 + 4.0);
 
     if (bRPG)
@@ -893,15 +1050,18 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
         return;
     }
 
-    ShotEffects.Add({Muzzle, Impact, Now, Attacker.GetSide(), ERiverfrontShotKind::Grenade});
-    PendingGrenades.Add({&Attacker, &Target, Impact, Now + RiverfrontGrenadeFlight, Damage});
+    const double GrenadeFlightTime = bMounted
+        ? FMath::Clamp(0.55 + TacticalDistM / 220.0, 0.55, 2.30)
+        : RiverfrontGrenadeFlight;
+    ShotEffects.Add({Muzzle, Impact, Now, Attacker.GetSide(), ERiverfrontShotKind::Grenade, GrenadeFlightTime});
+    PendingGrenades.Add({&Attacker, &Target, Impact, Now + GrenadeFlightTime, Damage});
     USoundBase* LaunchSound = bMounted ? MountedGrenadeLaunchSound.Get() : GrenadeLaunchSound.Get();
     if (LaunchSound)
     {
         const float Pitch = bMounted ? FMath::FRandRange(0.97f, 1.03f) : 1.0f;
         const float LaunchVol = bMounted ? 0.62f : 0.66f;
         UGameplayStatics::PlaySoundAtLocation(this, LaunchSound, Muzzle, LaunchVol, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance || bCaptureProgressDemo)
+        if (bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof)
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *LaunchSound->GetName(), LaunchVol, Pitch);
@@ -909,8 +1069,8 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
     }
     const TCHAR* Team = bMounted ? TEXT("MOUNT") :
         (Attacker.GetSoldierSpec(SoldierIndex).Team == ERiverfrontTeam::Alpha ? TEXT("ALPHA") : TEXT("BRAVO"));
-    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_GRENADE_LAUNCH squad=%s team=%s target=%s time=%.3f near=%d x=%.2f y=%.2f"),
-        *Attacker.GetCallsign(), Team, *Target.GetCallsign(), Now, bAimNearTarget, Ground.X, Ground.Y);
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_GRENADE_LAUNCH squad=%s team=%s target=%s dist=%.0fm scatter=%.2fm time=%.3f near=%d x=%.2f y=%.2f"),
+        *Attacker.GetCallsign(), Team, *Target.GetCallsign(), TacticalDistM, Scatter2D.Size(), Now, bAimNearTarget, Ground.X, Ground.Y);
 }
 
 void ARiverfrontController::LaunchHandGrenade(ARiverfrontUnit& Attacker, const FVector& ReleasePos, FVector2D TargetGround,
@@ -982,13 +1142,16 @@ void ARiverfrontController::LaunchHandGrenade(ARiverfrontUnit& Attacker, const F
     Pending.ThrowDir = ThrowDir;
     PendingGrenades.Add(Pending);
 
-    // Subtle vocal callout for Allied throws when squad voice channel is quiet
-    if (Attacker.GetSide() == ERiverfrontSide::Allied && !SquadVoiceCalls.IsEmpty() && !SpeakingSquad.IsValid() && Now >= MortarRadioTail)
+    // Subtle vocal callout for Allied throws when squad voice & melee voice channels are quiet
+    const double VoiceClock = IsCQCShowcaseCapture() ? CaptureTime : FPlatformTime::Seconds();
+    if (Attacker.GetSide() == ERiverfrontSide::Allied && ActiveMeleeDuels.IsEmpty()
+        && VoiceClock >= MeleeVoiceBusyUntil && !SquadVoiceCalls.IsEmpty() && !SpeakingSquad.IsValid() && Now >= MortarRadioTail)
     {
         USoundBase* Callout = SquadVoiceCalls[FMath::RandHelper(SquadVoiceCalls.Num())];
         if (Callout)
         {
             UGameplayStatics::PlaySoundAtLocation(this, Callout, ReleasePos, 0.85f, 1.04f, 0.0f, WeaponAttenuation);
+            MeleeVoiceBusyUntil = FMath::Max(MeleeVoiceBusyUntil, VoiceClock + FMath::Max(0.85, static_cast<double>(Callout->GetDuration())) + 0.30);
         }
     }
 
@@ -1072,6 +1235,222 @@ void ARiverfrontController::LaunchAT4(ARiverfrontUnit& Attacker, const FVector& 
         TargetUnit ? *TargetUnit->GetCallsign() : TEXT("GROUND"), Attacker.GetAT4Count());
 }
 
+void ARiverfrontController::LaunchApacheHellfire(ARiverfrontUnit& Apache, ARiverfrontUnit& Target, double Now)
+{
+    if (!Environment || !Apache.CanFireApacheHellfire(Now))
+    {
+        return;
+    }
+    Apache.ConsumeApacheHellfire(Now);
+    const bool bStarboard = Apache.NextApachePylonStarboard();
+    const FVector LaunchPos = Apache.GetApacheWeaponLaunchPos(true, bStarboard);
+    // Laser-guided AGM-114 Hellfire: surgical accuracy (~0.25..0.75 m)
+    const double Ang = FMath::FRandRange(0.0f, 2.0f * UE_PI);
+    const double ErrM = FMath::FRandRange(0.20f, 0.70f);
+    const FVector2D Impact2D = Target.GetGroundPosition() + FVector2D(FMath::Cos(Ang), FMath::Sin(Ang)) * ErrM;
+    const FVector ImpactPos(Impact2D.X * 100.0, Impact2D.Y * 100.0, Environment->SurfaceZ(Impact2D) * 100.0 + 45.0);
+
+    const FVector ShotDir = (ImpactPos - LaunchPos).IsNearlyZero() ? Apache.GetActorForwardVector() : (ImpactPos - LaunchPos).GetSafeNormal();
+    const double DistCm = FVector::Distance(LaunchPos, ImpactPos);
+    const double FlightTime = FMath::Clamp(DistCm / 6600.0, 0.30, 1.25);
+
+    // Real authored 3D AGM-114 Hellfire missile with sustained propulsion flame, dense smoke plume,
+    // AND fiery front-and-rear pylon launch blast!
+    if (ARiverfrontRPGRocket* Missile = GetWorld()->SpawnActor<ARiverfrontRPGRocket>(LaunchPos + ShotDir * 30.0, ShotDir.Rotation()))
+    {
+        Missile->LaunchHellfire(LaunchPos + ShotDir * 30.0, ImpactPos, FlightTime);
+    }
+    if (ARiverfrontGrenadeImpact* Backblast = GetWorld()->SpawnActorDeferred<ARiverfrontGrenadeImpact>(
+            ARiverfrontGrenadeImpact::StaticClass(), FTransform(LaunchPos - ShotDir * 95.0)))
+    {
+        Backblast->SetStyle(ERiverfrontImpactStyle::AT4Backblast);
+        Backblast->SetDirection(-ShotDir);
+        UGameplayStatics::FinishSpawningActor(Backblast, FTransform(LaunchPos - ShotDir * 95.0));
+        Backblast->SetActorScale3D(FVector(1.35f));
+    }
+    if (ARiverfrontGrenadeImpact* MuzzlePuff = GetWorld()->SpawnActorDeferred<ARiverfrontGrenadeImpact>(
+            ARiverfrontGrenadeImpact::StaticClass(), FTransform(LaunchPos + ShotDir * 55.0)))
+    {
+        MuzzlePuff->SetStyle(ERiverfrontImpactStyle::AT4MuzzlePuff);
+        MuzzlePuff->SetDirection(ShotDir);
+        UGameplayStatics::FinishSpawningActor(MuzzlePuff, FTransform(LaunchPos + ShotDir * 55.0));
+        MuzzlePuff->SetActorScale3D(FVector(1.25f));
+    }
+    if (!AT4LaunchSounds.IsEmpty())
+    {
+        LastAT4LaunchSound = (LastAT4LaunchSound + 1) % AT4LaunchSounds.Num();
+        if (USoundBase* Snd = AT4LaunchSounds[LastAT4LaunchSound])
+        {
+            UGameplayStatics::PlaySoundAtLocation(this, Snd, LaunchPos, 1.24f, 0.88f, 0.0f, WeaponAttenuation);
+            if (bCaptureCASQRFProof || bCaptureProgressDemo)
+            {
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=1.24 pitch=0.88"),
+                    FrameIndex, CaptureTime, *Snd->GetName());
+            }
+        }
+    }
+    else
+    {
+        PlaySpatialTake(RPGLaunchSounds, LastRPGLaunchSound, LaunchPos, 1.05f, WeaponAttenuation);
+    }
+    TriggerCameraShake(LaunchPos, 0.34f);
+
+    ShotEffects.Add({LaunchPos, ImpactPos, Now, Apache.GetSide(), ERiverfrontShotKind::Hellfire, FlightTime});
+    FRiverfrontPendingGrenade Pending;
+    Pending.Attacker = &Apache;
+    Pending.Target = &Target;
+    Pending.Impact = ImpactPos;
+    Pending.ArrivesAt = Now + FlightTime;
+    Pending.Damage = 95;
+    Pending.Kind = ERiverfrontShotKind::Hellfire;
+    PendingGrenades.Add(Pending);
+
+    const double NoseDeg = Apache.GetTargetAngleOffNoseDeg(Target.GetGroundPosition());
+    const double Range2D = FVector2D::Distance(Apache.GetGroundPosition(), Target.GetGroundPosition());
+    Notice = FString::Printf(TEXT("%s: RIFLE! AGM-114 Hellfire away on %s! (%d left)"),
+        *Apache.GetCallsign(), *Target.GetCallsign(), Apache.GetApacheHellfireAmmo());
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_APACHE_HELLFIRE bird=%s target=%s nose_deg=%.1f dist=%.1f alt=%.1fm remaining=%d flight=%.2fs"),
+        *Apache.GetCallsign(), *Target.GetCallsign(), NoseDeg, Range2D, Apache.GetApacheAltitude(), Apache.GetApacheHellfireAmmo(), FlightTime);
+}
+
+void ARiverfrontController::LaunchApacheHydraSalvo(ARiverfrontUnit& Apache, ARiverfrontUnit& Target, FVector2D AimCenter, double Now)
+{
+    if (!Environment || !Apache.CanFireApacheHydra(Now))
+    {
+        return;
+    }
+    constexpr int32 SalvoCount = 4;
+    Apache.ConsumeApacheHydra(SalvoCount, Now);
+    FireSingleApacheHydraRocket(Apache, &Target, AimCenter, Now);
+    for (int32 i = 1; i < SalvoCount; ++i)
+    {
+        PendingApacheRockets.Add({&Apache, &Target, AimCenter, Now + i * 0.14});
+    }
+    const double NoseDeg = Apache.GetTargetAngleOffNoseDeg(AimCenter);
+    const double Range2D = FVector2D::Distance(Apache.GetGroundPosition(), AimCenter);
+    Notice = FString::Printf(TEXT("%s: ROCKETS AWAY! Hydra-70 salvo on %s! (%d left)"),
+        *Apache.GetCallsign(), *Target.GetCallsign(), Apache.GetApacheHydraAmmo());
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_APACHE_HYDRA_SALVO bird=%s target=%s nose_deg=%.1f dist=%.1f alt=%.1fm count=%d remaining=%d"),
+        *Apache.GetCallsign(), *Target.GetCallsign(), NoseDeg, Range2D, Apache.GetApacheAltitude(), SalvoCount, Apache.GetApacheHydraAmmo());
+}
+
+void ARiverfrontController::FireSingleApacheHydraRocket(ARiverfrontUnit& Apache, ARiverfrontUnit* Target, FVector2D AimCenter, double Now)
+{
+    if (!Environment)
+    {
+        return;
+    }
+    const bool bStarboard = Apache.NextApachePylonStarboard();
+    const FVector LaunchPos = Apache.GetApacheWeaponLaunchPos(false, bStarboard);
+    // Unguided 2.75" Hydra-70 rocket pod area saturation spread (2.2..6.2 m)
+    const double Ang = FMath::FRandRange(0.0f, 2.0f * UE_PI);
+    const double SpreadM = FMath::FRandRange(2.0f, 6.0f);
+    const FVector2D Impact2D = AimCenter + FVector2D(FMath::Cos(Ang), FMath::Sin(Ang)) * SpreadM;
+    const FVector ImpactPos(Impact2D.X * 100.0, Impact2D.Y * 100.0, Environment->SurfaceZ(Impact2D) * 100.0 + 18.0);
+
+    const FVector ShotDir = (ImpactPos - LaunchPos).IsNearlyZero() ? Apache.GetActorForwardVector() : (ImpactPos - LaunchPos).GetSafeNormal();
+    const double DistCm = FVector::Distance(LaunchPos, ImpactPos);
+    const double FlightTime = FMath::Clamp(DistCm / 5400.0, 0.30, 1.15);
+
+    // Real authored 3D Hydra-70 2.75" rocket with sustained propulsion flame, continuous smoke plume,
+    // AND scaled front-and-rear M261 rocket-pod fire & smoke blast!
+    if (ARiverfrontRPGRocket* Rocket = GetWorld()->SpawnActor<ARiverfrontRPGRocket>(LaunchPos + ShotDir * 22.0, ShotDir.Rotation()))
+    {
+        Rocket->LaunchHydra(LaunchPos + ShotDir * 22.0, ImpactPos, FlightTime);
+    }
+    if (ARiverfrontGrenadeImpact* PodBackblast = GetWorld()->SpawnActorDeferred<ARiverfrontGrenadeImpact>(
+            ARiverfrontGrenadeImpact::StaticClass(), FTransform(LaunchPos - ShotDir * 85.0)))
+    {
+        PodBackblast->SetStyle(ERiverfrontImpactStyle::AT4Backblast);
+        PodBackblast->SetDirection(-ShotDir);
+        UGameplayStatics::FinishSpawningActor(PodBackblast, FTransform(LaunchPos - ShotDir * 85.0));
+        PodBackblast->SetActorScale3D(FVector(0.78f));
+    }
+    if (ARiverfrontGrenadeImpact* PodPuff = GetWorld()->SpawnActorDeferred<ARiverfrontGrenadeImpact>(
+            ARiverfrontGrenadeImpact::StaticClass(), FTransform(LaunchPos + ShotDir * 42.0)))
+    {
+        PodPuff->SetStyle(ERiverfrontImpactStyle::AT4MuzzlePuff);
+        PodPuff->SetDirection(ShotDir);
+        UGameplayStatics::FinishSpawningActor(PodPuff, FTransform(LaunchPos + ShotDir * 42.0));
+        PodPuff->SetActorScale3D(FVector(0.80f));
+    }
+    if (!AT4LaunchSounds.IsEmpty())
+    {
+        LastAT4LaunchSound = (LastAT4LaunchSound + 1) % AT4LaunchSounds.Num();
+        if (USoundBase* Snd = AT4LaunchSounds[LastAT4LaunchSound])
+        {
+            const float HydraPitch = FMath::FRandRange(1.18f, 1.28f);
+            UGameplayStatics::PlaySoundAtLocation(this, Snd, LaunchPos, 0.80f, HydraPitch, 0.0f, WeaponAttenuation);
+            if (bCaptureCASQRFProof || bCaptureProgressDemo)
+            {
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=0.80 pitch=%.2f"),
+                    FrameIndex, CaptureTime, *Snd->GetName(), HydraPitch);
+            }
+        }
+    }
+    else
+    {
+        PlaySpatialTake(RPGLaunchSounds, LastRPGLaunchSound, LaunchPos, 0.85f, WeaponAttenuation);
+    }
+
+    ShotEffects.Add({LaunchPos, ImpactPos, Now, Apache.GetSide(), ERiverfrontShotKind::HydraRocket, FlightTime});
+    FRiverfrontPendingGrenade Pending;
+    Pending.Attacker = &Apache;
+    Pending.Target = Target;
+    Pending.Impact = ImpactPos;
+    Pending.ArrivesAt = Now + FlightTime;
+    Pending.Damage = 26;
+    Pending.Kind = ERiverfrontShotKind::HydraRocket;
+    PendingGrenades.Add(Pending);
+}
+
+void ARiverfrontController::DispenseApacheFlareSalvo(ARiverfrontUnit& Apache, int32 Count, double Now)
+{
+    if (!Apache.IsAlive() || Count <= 0)
+    {
+        return;
+    }
+    const int32 Clamped = FMath::Clamp(Count, 1, 8);
+    SpawnSingleApacheFlare(Apache, false, Now);
+    for (int32 i = 1; i < Clamped; ++i)
+    {
+        PendingApacheFlares.Add({&Apache, (i % 2) == 1, Now + i * 0.20});
+    }
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_APACHE_FLARES bird=%s count=%d alt=%.1fm"),
+        *Apache.GetCallsign(), Clamped, Apache.GetApacheAltitude());
+}
+
+void ARiverfrontController::SpawnSingleApacheFlare(ARiverfrontUnit& Apache, bool bStarboard, double Now)
+{
+    (void)Now;
+    const FVector LaunchPos = Apache.GetApacheFlareDispenserPos(bStarboard);
+    const FVector Fwd = Apache.GetActorForwardVector();
+    const FVector Right = Apache.GetActorRightVector();
+    const double SideSign = bStarboard ? 1.0 : -1.0;
+    // Inherit partial Apache forward momentum + crisp outward/rearward/downward M130 squib ejection impulse!
+    const FVector Vel = Fwd * (Apache.GetApacheSpeed() * 52.0 - FMath::FRandRange(280.0f, 440.0f))
+        + Right * (SideSign * FMath::FRandRange(520.0f, 780.0f))
+        + FVector(0.0, 0.0, FMath::FRandRange(-260.0f, -90.0f));
+    if (ARiverfrontCountermeasureFlare* Flare = GetWorld()->SpawnActor<ARiverfrontCountermeasureFlare>(LaunchPos, FRotator::ZeroRotator))
+    {
+        Flare->Launch(LaunchPos, Vel, FMath::FRandRange(3.2f, 4.1f));
+    }
+    if (!FlarePopSounds.IsEmpty())
+    {
+        LastFlarePopSound = (LastFlarePopSound + 1) % FlarePopSounds.Num();
+        if (USoundBase* Snd = FlarePopSounds[LastFlarePopSound])
+        {
+            const float Pitch = FMath::FRandRange(0.94f, 1.08f);
+            UGameplayStatics::PlaySoundAtLocation(this, Snd, LaunchPos, 0.72f, Pitch, 0.0f, WeaponAttenuation);
+            if (bCaptureCASQRFProof || bCaptureProgressDemo)
+            {
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=0.72 pitch=%.2f"),
+                    FrameIndex, CaptureTime, *Snd->GetName(), Pitch);
+            }
+        }
+    }
+}
+
 USoundBase* ARiverfrontController::PlaySpatialTake(const TArray<TObjectPtr<USoundBase>>& Bank, int32& Last,
     const FVector& Position, float Volume, USoundAttenuation* Attenuation)
 {
@@ -1083,7 +1462,7 @@ USoundBase* ARiverfrontController::PlaySpatialTake(const TArray<TObjectPtr<USoun
                                                 : FMath::RandHelper(Bank.Num());
     USoundBase* Sound = Bank[Last];
     UGameplayStatics::PlaySoundAtLocation(this, Sound, Position, Volume, 1.0f, 0.0f, Attenuation);
-    if ((bCaptureOrdnance || bCaptureProgressDemo) && Sound)
+    if ((bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof || IsCQCShowcaseCapture()) && Sound)
     {
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=1.00"),
             FrameIndex, CaptureTime, *Sound->GetName(), Volume);
@@ -1297,6 +1676,92 @@ void ARiverfrontController::ResolveGrenadeImpacts(double Now)
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AT4_IMPACT affected=%d time=%.3f cue=%s"), Affected, Now, *GetNameSafe(AT4Cue));
             return true;
         }
+        if (Grenade.Kind == ERiverfrontShotKind::Hellfire || Grenade.Kind == ERiverfrontShotKind::HydraRocket)
+        {
+            const bool bHellfire = (Grenade.Kind == ERiverfrontShotKind::Hellfire);
+            if (ARiverfrontGrenadeImpact* Blast = GetWorld()->SpawnActorDeferred<ARiverfrontGrenadeImpact>(
+                    ARiverfrontGrenadeImpact::StaticClass(), FTransform(Grenade.Impact)))
+            {
+                Blast->SetStyle(bHellfire ? ERiverfrontImpactStyle::AT4Impact : ERiverfrontImpactStyle::HydraImpact);
+                UGameplayStatics::FinishSpawningActor(Blast, FTransform(Grenade.Impact));
+            }
+            if (!AT4ImpactSounds.IsEmpty())
+            {
+                LastAT4ImpactSound = (LastAT4ImpactSound + 1) % AT4ImpactSounds.Num();
+                if (USoundBase* Snd = AT4ImpactSounds[LastAT4ImpactSound])
+                {
+                    const float ImpVol = bHellfire ? 1.32f : 0.94f;
+                    const float ImpPitch = bHellfire ? 0.90f : FMath::FRandRange(1.12f, 1.22f);
+                    UGameplayStatics::PlaySoundAtLocation(this, Snd, Grenade.Impact, ImpVol, ImpPitch, 0.0f, WeaponAttenuation);
+                    if (bCaptureCASQRFProof || bCaptureProgressDemo)
+                    {
+                        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
+                            FrameIndex, CaptureTime, *Snd->GetName(), ImpVol, ImpPitch);
+                    }
+                }
+            }
+            else
+            {
+                PlaySpatialTake(RPGImpactSounds, LastRPGImpactSound, Grenade.Impact, bHellfire ? 1.22f : 0.96f, WeaponAttenuation);
+            }
+            const FVector2D Impact2D(Grenade.Impact.X / 100.0, Grenade.Impact.Y / 100.0);
+            if (Environment)
+            {
+                Environment->AddBlastCrater(Impact2D, bHellfire ? 3.80f : 2.35f);
+                Environment->ApplyCoverExplosionDamage(Impact2D, bHellfire ? 2.80f : 1.85f, bHellfire ? 3 : 2);
+            }
+            TriggerCameraShake(Grenade.Impact, bHellfire ? 1.35f : 0.65f);
+            int32 Affected = 0;
+            if (!bEncounterEnded)
+            {
+                const double BlastRadM = bHellfire ? 5.8 : 5.2;
+                ARiverfrontUnit* DirectTarget = Grenade.Target.Get();
+                for (ARiverfrontUnit* Unit : Units)
+                {
+                    if (!Unit->IsAlive() || Unit->IsEmbarked() || Unit->IsAircraft())
+                    {
+                        continue;
+                    }
+                    const double CenterDist = FVector2D::Distance(Unit->GetGroundPosition(), Impact2D);
+                    const double SoldierDist = Unit->IsInfantry() ? Unit->NearestLivingSoldierDistanceM(Impact2D) : CenterDist;
+                    const double EffectiveDist = FMath::Min(CenterDist, SoldierDist + 0.75);
+                    const bool bDirectHit = bHellfire && (Unit == DirectTarget && EffectiveDist <= BlastRadM + 2.5);
+                    if (bDirectHit || EffectiveDist <= BlastRadM)
+                    {
+                        int32 HitDmg = Grenade.Damage;
+                        if (bHellfire)
+                        {
+                            if (Unit->IsVehicle() || Unit->IsTechnical() || Unit->IsDShK())
+                            {
+                                HitDmg = bDirectHit ? 105 : 68;
+                            }
+                            else
+                            {
+                                const double Falloff = FMath::Clamp(1.0 - EffectiveDist / (BlastRadM * 1.2), 0.45, 1.0);
+                                HitDmg = FMath::Max(16, FMath::RoundToInt(46.0 * Falloff));
+                            }
+                        }
+                        else
+                        {
+                            const double Falloff = FMath::Clamp(1.0 - EffectiveDist / (BlastRadM * 1.25), 0.40, 1.0);
+                            HitDmg = Unit->IsVehicle() && !Unit->IsTechnical() && !Unit->IsHumvee()
+                                ? FMath::Max(6, FMath::RoundToInt(14.0 * Falloff))
+                                : FMath::Max(10, FMath::RoundToInt(Grenade.Damage * Falloff));
+                        }
+                        ApplyCombatDamage(*Unit, Attacker, HitDmg, true,
+                            bHellfire ? ERiverfrontDamageClass::HeavyAntiArmor : ERiverfrontDamageClass::Explosive40mm);
+                        if (Unit->IsInfantry())
+                        {
+                            Unit->ApplyHeavySuppression(Now, bHellfire ? 5.0 : 4.5);
+                        }
+                        ++Affected;
+                    }
+                }
+            }
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_APACHE_%s_IMPACT affected=%d x=%.1f y=%.1f"),
+                bHellfire ? TEXT("HELLFIRE") : TEXT("HYDRA"), Affected, Impact2D.X, Impact2D.Y);
+            return true;
+        }
         if (ARiverfrontGrenadeImpact* ImpactActor = GetWorld()->SpawnActorDeferred<ARiverfrontGrenadeImpact>(
                 ARiverfrontGrenadeImpact::StaticClass(), FTransform(Grenade.Impact)))
         {
@@ -1425,10 +1890,13 @@ void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
         const bool bMortar = Shot.Kind == ERiverfrontShotKind::Mortar;
         const bool bRPG = Shot.Kind == ERiverfrontShotKind::RPG;
         const bool bAT4 = Shot.Kind == ERiverfrontShotKind::AT4;
+        const bool bHellfire = Shot.Kind == ERiverfrontShotKind::Hellfire;
+        const bool bHydra = Shot.Kind == ERiverfrontShotKind::HydraRocket;
+        const bool bMissile = bHellfire || bHydra;
         const bool bHandGrenade = Shot.Kind == ERiverfrontShotKind::HandGrenade;
         const bool bSmokeGrenade = Shot.Kind == ERiverfrontShotKind::SmokeGrenade;
         const bool bHandThrown = bHandGrenade || bSmokeGrenade;
-        const double Scale = (bRPG || bAT4) ? 1.85 : (bArc ? 1.57 : (bArmor ? 1.0 : (bAutomatic ? 0.76 : 0.56)));
+        const double Scale = (bRPG || bAT4 || bMissile) ? (bHellfire ? 2.15 : 1.85) : (bArc ? 1.57 : (bArmor ? 1.0 : (bAutomatic ? 0.76 : 0.56)));
         FVector2D Muzzle, Impact;
         const bool bMuzzleVisible = Controller.ProjectWorldLocationToScreen(Shot.Muzzle, Muzzle);
         const bool bImpactVisible = Controller.ProjectWorldLocationToScreen(Shot.Impact, Impact);
@@ -1453,7 +1921,9 @@ void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
             Glow(*Canvas, Muzzle, (1.6 + 2.4 * Flash) * MuzzleScale, FLinearColor(1.0f, 0.96f, 0.80f, 0.88f * Flash));
         }
 
-        if (bArc && !bRPG && !bAT4 && Flight < 1.0)
+        // Hellfire & Hydra-70 now render 100% in 3D via authored SM_AGM114_Hellfire / SM_Hydra70_Rocket
+        // with sustained streaming propulsion flames and dense billowing 3D smoke trails (no flat 2D HUD line overlay)!
+        if (bArc && !bRPG && !bAT4 && !bMissile && Flight < 1.0)
         {
             FVector2D Previous = FVector2D::ZeroVector;
             bool bPreviousVisible = false;
@@ -1485,27 +1955,34 @@ void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
                 bPreviousVisible = bVisible;
             }
         }
-        else if (!bArc && Shot.bIsTracer && bMuzzleVisible && bImpactVisible && Flight > 0.04 && Flight < 1.14)
+        else if (!bArc && Shot.bIsTracer && bMuzzleVisible && bImpactVisible && Flight >= 0.0 && Flight < 1.14)
         {
             // Restrained, realistic short military tracer bolt (~12-16% of flight span, tapered faint tail -> crisp hot tip)
-            // NATO 5.56/7.62 M856 warm orange-red vs OPFOR 5.45/7.62 green-amber tracer!
-            const double BoltSpan = bArmor ? 0.25 : (bAutomatic ? 0.19 : 0.15);
-            const double TipT = FMath::Clamp(Flight, 0.0, 1.0);
-            const double TailT = FMath::Clamp(Flight - BoltSpan, 0.0, 1.0);
+            // Point-blank CQC pistol shots (CustomTravel > 0.05) also flash brightly right at the muzzle on impact frame!
+            const bool bPointBlankCQC = (Shot.CustomTravel > 0.05);
+            const double BoltSpan = bPointBlankCQC ? 0.55 : (bArmor ? 0.25 : (bAutomatic ? 0.19 : 0.15));
+            const double TipT = FMath::Clamp(bPointBlankCQC ? FMath::Max(Flight, 0.45) : Flight, 0.0, 1.0);
+            const double TailT = FMath::Clamp(TipT - BoltSpan, 0.0, 1.0);
             const double MidT = FMath::Lerp(TailT, TipT, 0.58);
+            const float FadeEnd = static_cast<float>(FMath::Clamp((1.14 - Flight) / 0.18, 0.0, 1.0));
+            if (bPointBlankCQC && Flight < 0.48)
+            {
+                const float FlashFade = static_cast<float>(FMath::Clamp(1.0 - Flight / 0.48, 0.0, 1.0));
+                Glow(*Canvas, Muzzle, 11.5 * FlashFade * Scale, FLinearColor(1.0f, 0.74f, 0.28f, 0.55f * FlashFade));
+                Glow(*Canvas, Muzzle, 5.2 * FlashFade * Scale, FLinearColor(1.0f, 0.97f, 0.84f, 0.96f * FlashFade));
+            }
             if (TipT > TailT + 0.005)
             {
                 const FVector2D TailPt = FMath::Lerp(Muzzle, Impact, TailT);
                 const FVector2D MidPt = FMath::Lerp(Muzzle, Impact, MidT);
                 const FVector2D TipPt = FMath::Lerp(Muzzle, Impact, TipT);
-                const float FadeEnd = static_cast<float>(FMath::Clamp((1.14 - Flight) / 0.18, 0.0, 1.0));
                 const FLinearColor TailCol = Shot.Side == ERiverfrontSide::Allied
-                    ? FLinearColor(1.0f, 0.60f, 0.24f, 0.32f * FadeEnd)
+                    ? FLinearColor(1.0f, 0.60f, 0.24f, (bPointBlankCQC ? 0.62f : 0.32f) * FadeEnd)
                     : FLinearColor(0.64f, 0.94f, 0.36f, 0.30f * FadeEnd);
                 const FLinearColor HeadCol = Shot.Side == ERiverfrontSide::Allied
-                    ? FLinearColor(1.0f, 0.88f, 0.58f, 0.90f * FadeEnd)
+                    ? FLinearColor(1.0f, 0.92f, 0.66f, (bPointBlankCQC ? 0.98f : 0.90f) * FadeEnd)
                     : FLinearColor(0.86f, 1.0f, 0.64f, 0.86f * FadeEnd);
-                const float BaseThick = bArmor ? 2.2f : (bAutomatic ? 1.55f : 1.30f);
+                const float BaseThick = bPointBlankCQC ? 2.25f : (bArmor ? 2.2f : (bAutomatic ? 1.55f : 1.30f));
                 DrawLine(TailPt.X, TailPt.Y, MidPt.X, MidPt.Y, TailCol, BaseThick * 0.85f);
                 DrawLine(MidPt.X, MidPt.Y, TipPt.X, TipPt.Y, HeadCol, BaseThick);
             }
@@ -1524,7 +2001,7 @@ void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
 
     // Draw subtle pulsing ground fuse/ignition ring + tag for live bouncing/rolling hand & smoke grenades
     // (Suppressed during HUD-free cinematic showcase capture so zero UI rings or labels appear!)
-    if (!Controller.IsProgressDemoCapture())
+    if (!Controller.IsProgressDemoCapture() && !Controller.IsCQCShowcaseCapture() && !Controller.IsCASQRFProofCapture())
     for (const FRiverfrontPendingGrenade& Grenade : Controller.GetPendingGrenades())
     {
         const bool bIsFrag = Grenade.Kind == ERiverfrontShotKind::HandGrenade;

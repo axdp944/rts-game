@@ -132,6 +132,17 @@ FBox2D FoxholeButtonBounds(double ViewHeight)
     return FBox2D(FVector2D(320.0, ViewHeight - 70.0), FVector2D(416.0, ViewHeight - 49.0));
 }
 
+FBox2D CommanderSupportButtonBounds(double ViewWidth, int32 Index, double TopY = 36.0)
+{
+    constexpr double StripW = 640.0;
+    constexpr double Pad = 10.0;
+    constexpr double Gap = 6.0;
+    const double StripX = (ViewWidth - StripW) * 0.5;
+    const double BtnW = (StripW - Pad * 2.0 - Gap * 3.0) / 4.0;
+    const double X0 = StripX + Pad + Index * (BtnW + Gap);
+    return FBox2D(FVector2D(X0, TopY), FVector2D(X0 + BtnW, TopY + 23.0));
+}
+
 FString FormatTime(double Seconds)
 {
     const int32 Rounded = FMath::CeilToInt(FMath::Max(0.0, Seconds));
@@ -227,21 +238,24 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
     }
     else if (IsAfghanVillageMode())
     {
+        const bool bLegacyVehicleCapture = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontHumveeProof"))
+            || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontSupportUnitsProof"));
         const struct FPlacements
         {
             const TCHAR* Name;
             FVector2D Position;
             ERiverfrontUnitType Type;
             ERiverfrontSide Side = ERiverfrontSide::Allied;
+            bool bOnlyLegacyProof = false;
         } Placements[] = {
             {TEXT("ALPHA"), {-86.0, 2.0}, ERiverfrontUnitType::Infantry},
             {TEXT("BRAVO"), {-56.5, -4.5}, ERiverfrontUnitType::Infantry},
             {TEXT("CHARLIE"), {-94.0, -14.0}, ERiverfrontUnitType::Infantry},
-            {TEXT("JACKAL 1"), {-108.0, 0.0}, ERiverfrontUnitType::Humvee},
+            {TEXT("JACKAL 1"), {-108.0, 0.0}, ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, true},
             {TEXT("ROVER 1"), {-114.0, -8.0}, ERiverfrontUnitType::Armor},
             {TEXT("MORTAR 1"), {-118.0, 14.0}, ERiverfrontUnitType::Mortar},
             {TEXT("CHALK 1"), {-124.0, -24.0}, ERiverfrontUnitType::BlackHawk},
-            {TEXT("VIPER 1"), {-126.0, 24.0}, ERiverfrontUnitType::Apache},
+            {TEXT("VIPER 1"), {-126.0, 24.0}, ERiverfrontUnitType::Apache, ERiverfrontSide::Allied, true},
             {TEXT("CINDER"), {40.0, 2.0}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
             {TEXT("FLINT"), {48.0, 14.0}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
             {TEXT("EMBER"), {34.0, -44.0}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
@@ -251,6 +265,10 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         };
         for (const FPlacements& Placement : Placements)
         {
+            if (Placement.bOnlyLegacyProof && !bLegacyVehicleCapture)
+            {
+                continue; // QRF (Humvee) & CAS (Apache) are off-board AI Theatre Assets that enter/exit dynamically!
+            }
             ARiverfrontUnit* Unit = GetWorld()->SpawnActor<ARiverfrontUnit>();
             Unit->Initialize(Environment, Placement.Name, Placement.Position, Placement.Type, Placement.Side);
             Units.Add(Unit);
@@ -264,12 +282,15 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
     }
     else
     {
+        const bool bLegacyVehicleCapture = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontHumveeProof"))
+            || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontSupportUnitsProof"));
         const struct FPlacements
         {
             const TCHAR* Name;
             FVector2D Position;
             ERiverfrontUnitType Type;
             ERiverfrontSide Side = ERiverfrontSide::Allied;
+            bool bOnlyLegacyProof = false;
         } Placements[] = {
             {TEXT("ALPHA"), {-57, -16}, ERiverfrontUnitType::Infantry},
             {TEXT("BRAVO"), {-29, -2}, ERiverfrontUnitType::Infantry},
@@ -279,14 +300,18 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
             {TEXT("CINDER"), {-2, 7.8}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
             {TEXT("FLINT"), {24, -34}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
             {TEXT("LANCER"), {60, -12}, ERiverfrontUnitType::Armor, ERiverfrontSide::Opfor},
-            {TEXT("JACKAL 1"), {-13, -11}, ERiverfrontUnitType::Humvee},
+            {TEXT("JACKAL 1"), {-13, -11}, ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, true},
             {TEXT("MORTAR 1"), {-25, -33}, ERiverfrontUnitType::Mortar},
             {TEXT("CHALK 1"), {-34, -17}, ERiverfrontUnitType::BlackHawk},
-            {TEXT("VIPER 1"), {-48, -25}, ERiverfrontUnitType::Apache},
+            {TEXT("VIPER 1"), {-48, -25}, ERiverfrontUnitType::Apache, ERiverfrontSide::Allied, true},
             {TEXT("DSHK 1"), {34, -12}, ERiverfrontUnitType::DShK, ERiverfrontSide::Opfor},
         };
         for (const FPlacements& Placement : Placements)
         {
+            if (Placement.bOnlyLegacyProof && !bLegacyVehicleCapture)
+            {
+                continue; // QRF (Humvee) & CAS (Apache) are off-board AI Theatre Assets that enter/exit dynamically!
+            }
             ARiverfrontUnit* Unit = GetWorld()->SpawnActor<ARiverfrontUnit>();
             Unit->Initialize(Environment, Placement.Name, Placement.Position, Placement.Type, Placement.Side);
             Units.Add(Unit);
@@ -300,6 +325,7 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
     }
     LoadWeaponAudio();
     LoadMortarRadio();
+    LoadApacheRadio();
     BulletPuffSystem = GetWorld()->SpawnActor<ARiverfrontBulletPuffSystem>(FVector::ZeroVector, FRotator::ZeroRotator);
     if (BulletPuffSystem)
     {
@@ -343,6 +369,10 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         bCaptureVillage = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontVillageProof"));
         bCaptureCoverDemo = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontCoverDemo"));
         bCaptureProgressDemo = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontProgressDemo"));
+        bCaptureCQCShowcase = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontCQCShowcase"));
+        bCaptureRescueProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontRescueProof"));
+        bCaptureAccountabilityProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontAccountabilityProof"));
+        bCaptureCASQRFProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontCASQRFProof"));
         Shipment.TotalTravelTime = 6.5;
         Shipment.TimeRemaining = Shipment.TotalTravelTime;
     }
@@ -371,6 +401,10 @@ void ARiverfrontController::SetupInputComponent()
     InputComponent->BindKey(EKeys::T, IE_Pressed, this, &ARiverfrontController::ToggleAT4OrderMode);
     InputComponent->BindKey(EKeys::H, IE_Pressed, this, &ARiverfrontController::OrderSelectedBuddyAid);
     InputComponent->BindKey(EKeys::K, IE_Pressed, this, &ARiverfrontController::OrderSelectedDigFoxhole);
+    InputComponent->BindKey(EKeys::Z, IE_Pressed, this, &ARiverfrontController::CallCasevacSupport);
+    InputComponent->BindKey(EKeys::N, IE_Pressed, this, &ARiverfrontController::CallQRFSupport);
+    InputComponent->BindKey(EKeys::J, IE_Pressed, this, &ARiverfrontController::ToggleCASZoneOrderMode);
+    InputComponent->BindKey(EKeys::P, IE_Pressed, this, &ARiverfrontController::ToggleExtractIntent);
     InputComponent->BindKey(EKeys::R, IE_Pressed, this, &ARiverfrontController::RestartEncounter);
     InputComponent->BindKey(EKeys::F, IE_Pressed, this, &ARiverfrontController::FocusSelected);
     InputComponent->BindKey(EKeys::Tab, IE_Pressed, this, &ARiverfrontController::ToggleOperationalMap);
@@ -417,6 +451,389 @@ void ARiverfrontController::ToggleOperationalMap()
         return;
     }
     bOperational = !bOperational;
+}
+
+void ARiverfrontController::GetUSAccountabilityTotals(int32& OutWIA, int32& OutEvac, int32& OutKIA, int32& OutCaptured, bool& OutBodyBeingSeized) const
+{
+    OutWIA = 0;
+    OutEvac = 0;
+    OutKIA = 0;
+    OutCaptured = 0;
+    OutBodyBeingSeized = !ActiveBodyCaptures.IsEmpty();
+    for (const ARiverfrontUnit* U : Units)
+    {
+        if (!U || U->GetSide() != ERiverfrontSide::Allied || !U->IsInfantry())
+        {
+            continue;
+        }
+        OutWIA += U->GetAwaitingEvacCount();
+        OutEvac += U->GetEvacuatedCount();
+        OutKIA += U->GetUnrecoveredKIACount();
+        OutCaptured += U->GetCapturedCount();
+    }
+}
+
+bool ARiverfrontController::HasAvailableCasevac() const
+{
+    for (const ARiverfrontUnit* U : Units)
+    {
+        if (U && U->IsAlive() && U->GetSide() == ERiverfrontSide::Allied && U->IsBlackHawk() && !U->IsOnCasevacMission())
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ARiverfrontController::HasAvailableQRF() const
+{
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    return !QRFMission.bIsActive() && Now >= QRFMission.CooldownUntil;
+}
+
+bool ARiverfrontController::HasAvailableCAS() const
+{
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    return !CASMission.bIsActive() && Now >= CASMission.CooldownUntil;
+}
+
+void ARiverfrontController::ToggleExtractIntent()
+{
+    if (!Selected || !Selected->IsAlive() || !Selected->IsInfantry() || Selected->GetSide() != ERiverfrontSide::Allied)
+    {
+        Notice = TEXT("Select a US infantry squad to toggle Buddy-Carry Extract");
+        return;
+    }
+    const ERiverfrontCommanderIntent Next = (Selected->GetCommanderIntent() == ERiverfrontCommanderIntent::Extract)
+        ? ERiverfrontCommanderIntent::Hold : ERiverfrontCommanderIntent::Extract;
+    SetSelectedCommanderIntent(Next);
+}
+
+void ARiverfrontController::SetSelectedCommanderIntent(ERiverfrontCommanderIntent Intent)
+{
+    if (!Selected || !Selected->IsAlive() || !Selected->IsInfantry() || Selected->GetSide() != ERiverfrontSide::Allied)
+    {
+        return;
+    }
+    Selected->SetCommanderIntent(Intent);
+    const TCHAR* Label = Intent == ERiverfrontCommanderIntent::Advance ? TEXT("ADVANCE")
+        : (Intent == ERiverfrontCommanderIntent::Hold ? TEXT("HOLD / OVERWATCH") : TEXT("EXTRACT / PEEL BACK"));
+    Notice = FString::Printf(TEXT("%s intent: %s"), *Selected->GetCallsign(), Label);
+}
+
+void ARiverfrontController::CallCasevacSupport()
+{
+    ARiverfrontUnit* TargetSq = (Selected && Selected->GetSide() == ERiverfrontSide::Allied && Selected->IsInfantry() && Selected->HasUnrecoveredCasualties())
+        ? Selected.Get() : nullptr;
+    if (!TargetSq)
+    {
+        for (ARiverfrontUnit* U : Units)
+        {
+            if (U && U->GetSide() == ERiverfrontSide::Allied && U->IsInfantry() && U->HasUnrecoveredCasualties())
+            {
+                TargetSq = U;
+                break;
+            }
+        }
+    }
+    if (!TargetSq)
+    {
+        Notice = TEXT("No US casualties awaiting CASEVAC");
+        return;
+    }
+    // Prevent duplicate Dustoff spawns if a Black Hawk is already inbound/extracting this squad (or already on an active CASEVAC run)!
+    for (ARiverfrontUnit* U : Units)
+    {
+        if (U && U->IsAlive() && U->GetSide() == ERiverfrontSide::Allied && U->IsBlackHawk() && U->GetCasevacTargetSquad() == TargetSq)
+        {
+            Notice = FString::Printf(TEXT("%s is already inbound for %s CASEVAC!"), *U->GetCallsign(), *TargetSq->GetCallsign());
+            return;
+        }
+    }
+    for (ARiverfrontUnit* U : Units)
+    {
+        if (U && U->IsAlive() && U->GetSide() == ERiverfrontSide::Allied && U->IsBlackHawk() && !U->IsOnCasevacMission() && U->OrderCasevac(*TargetSq))
+        {
+            Notice = FString::Printf(TEXT("DUSTOFF INBOUND: %s dispatched for %s CASEVAC!"), *U->GetCallsign(), *TargetSq->GetCallsign());
+            return;
+        }
+    }
+    for (ARiverfrontUnit* U : Units)
+    {
+        if (U && U->IsAlive() && U->GetSide() == ERiverfrontSide::Allied && U->IsBlackHawk() && U->IsOnCasevacMission())
+        {
+            Notice = FString::Printf(TEXT("%s is already on a CASEVAC mission!"), *U->GetCallsign());
+            return;
+        }
+    }
+    // If all existing birds are busy or none is on the map (e.g., Sandbox or lost bird), dispatch an off-map Dustoff UH-60!
+    if (Environment)
+    {
+        const FBox2D Bounds = Environment->GetPlayableBounds();
+        const FVector2D Perim = TargetSq->IsInCasualtyPerimeter() ? TargetSq->GetCasualtyPerimeterCenter() : TargetSq->GetGroundPosition();
+        const FVector2D SpawnPos(Bounds.Min.X + 6.0, FMath::Clamp(Perim.Y, Bounds.Min.Y + 8.0, Bounds.Max.Y - 8.0));
+        if (ARiverfrontUnit* Dustoff = GetWorld()->SpawnActor<ARiverfrontUnit>())
+        {
+            Dustoff->Initialize(Environment, TEXT("DUSTOFF 1"), SpawnPos, ERiverfrontUnitType::BlackHawk, ERiverfrontSide::Allied);
+            Units.Add(Dustoff);
+            if (Dustoff->OrderCasevac(*TargetSq))
+            {
+                Notice = FString::Printf(TEXT("OFF-MAP DUSTOFF INBOUND: DUSTOFF 1 dispatched for %s CASEVAC!"), *TargetSq->GetCallsign());
+                return;
+            }
+        }
+    }
+    Notice = TEXT("No UH-60 Black Hawk available for CASEVAC");
+}
+
+void ARiverfrontController::CallQRFSupport()
+{
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    if (QRFMission.bIsActive())
+    {
+        Notice = TEXT("AI QRF element is already deployed on-station!");
+        return;
+    }
+    if (Now < QRFMission.CooldownUntil)
+    {
+        Notice = FString::Printf(TEXT("QRF rearming off-board (%.0fs remaining)"), FMath::CeilToDouble(QRFMission.CooldownUntil - Now));
+        return;
+    }
+    if (!Environment)
+    {
+        return;
+    }
+
+    // Prioritize any US infantry squad with unrecovered casualties; otherwise reinforce selected/active US infantry!
+    ARiverfrontUnit* TargetSq = (Selected && Selected->GetSide() == ERiverfrontSide::Allied && Selected->IsInfantry() && Selected->HasUnrecoveredCasualties())
+        ? Selected.Get() : nullptr;
+    if (!TargetSq)
+    {
+        for (ARiverfrontUnit* U : Units)
+        {
+            if (U && U->GetSide() == ERiverfrontSide::Allied && U->IsInfantry() && U->HasUnrecoveredCasualties())
+            {
+                TargetSq = U;
+                break;
+            }
+        }
+    }
+    if (!TargetSq)
+    {
+        TargetSq = (Selected && Selected->IsAlive() && Selected->GetSide() == ERiverfrontSide::Allied && Selected->IsInfantry())
+            ? Selected.Get() : nullptr;
+    }
+    if (!TargetSq)
+    {
+        for (ARiverfrontUnit* U : Units)
+        {
+            if (U && U->IsAlive() && U->GetSide() == ERiverfrontSide::Allied && U->IsInfantry())
+            {
+                TargetSq = U;
+                break;
+            }
+        }
+    }
+    const FBox2D Bounds = Environment->GetPlayableBounds();
+    const FVector2D Rally = TargetSq
+        ? (TargetSq->IsInCasualtyPerimeter() ? TargetSq->GetCasualtyPerimeterCenter() : TargetSq->GetGroundPosition())
+        : Focus;
+    const FVector2D EntryBase(Bounds.Min.X + 3.0, FMath::Clamp(Rally.Y, Bounds.Min.Y + 10.0, Bounds.Max.Y - 10.0));
+
+    QRFMission = FRiverfrontQRFMission();
+    QRFMission.Phase = ERiverfrontQRFPhase::Ingress;
+    QRFMission.TargetSquad = TargetSq;
+    QRFMission.RallyCenter = Rally;
+    QRFMission.EgressPoint = EntryBase;
+    QRFMission.StartedAt = Now;
+    QRFMission.OnStationUntil = Now + 45.0;
+
+    // Spawn AI-controlled QRF 1 (Mk 19 Humvee) + QRF 2 (Armor escort on large maps) off the friendly west edge!
+    const bool bLargeBoard = (Bounds.GetSize().X >= 140.0);
+    const int32 VehCount = bLargeBoard ? 2 : 1;
+    for (int32 i = 0; i < VehCount; ++i)
+    {
+        FVector2D SpawnPos = EntryBase + FVector2D(0.0, i == 0 ? -3.0 : 5.0);
+        SpawnPos.Y = FMath::Clamp(SpawnPos.Y, Bounds.Min.Y + 5.0, Bounds.Max.Y - 5.0);
+        if (!Environment->CanMoveTo(SpawnPos, 1.35f))
+        {
+            static constexpr double ProbeY[] = {0.0, 6.0, -6.0, 12.0, -12.0, 18.0, -18.0};
+            static constexpr double ProbeX[] = {3.0, 8.0, 14.0};
+            bool bFound = false;
+            for (double dx : ProbeX)
+            {
+                for (double dy : ProbeY)
+                {
+                    const FVector2D Cand(Bounds.Min.X + dx, FMath::Clamp(EntryBase.Y + dy, Bounds.Min.Y + 5.0, Bounds.Max.Y - 5.0));
+                    if (Environment->CanMoveTo(Cand, 1.35f))
+                    {
+                        SpawnPos = Cand;
+                        bFound = true;
+                        break;
+                    }
+                }
+                if (bFound) break;
+            }
+        }
+        const ERiverfrontUnitType VType = (i == 0) ? ERiverfrontUnitType::Humvee : ERiverfrontUnitType::Armor;
+        const FString Name = (i == 0) ? TEXT("QRF 1") : TEXT("QRF 2");
+        if (ARiverfrontUnit* Veh = GetWorld()->SpawnActor<ARiverfrontUnit>())
+        {
+            Veh->Initialize(Environment, Name, SpawnPos, VType, ERiverfrontSide::Allied);
+            Veh->SetAIControlledAsset(true);
+            Units.Add(Veh);
+            QRFMission.Vehicles.Add(Veh);
+            const FVector2D Approach = Rally + FVector2D(-9.0, i == 0 ? -4.0 : 5.0);
+            Veh->OrderMove(Environment->CanMoveTo(Approach, 1.35f) ? Approach : Rally);
+        }
+    }
+    Notice = FString::Printf(TEXT("AI QRF DISPATCHED: %s entering from off-board to relieve %s!"),
+        VehCount > 1 ? TEXT("QRF 1 & QRF 2") : TEXT("QRF 1"),
+        TargetSq ? *TargetSq->GetCallsign() : TEXT("sector"));
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_QRF_DISPATCHED count=%d squad=%s rally=(%.1f,%.1f)"),
+        QRFMission.Vehicles.Num(), TargetSq ? *TargetSq->GetCallsign() : TEXT("SECTOR"), Rally.X, Rally.Y);
+}
+
+void ARiverfrontController::ToggleCASZoneOrderMode()
+{
+    if (bOperational || bEncounterEnded)
+    {
+        return;
+    }
+    if (bCASZoneOrderMode)
+    {
+        bCASZoneOrderMode = false;
+        Notice.Reset();
+        return;
+    }
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    if (CASMission.bIsActive())
+    {
+        Notice = TEXT("VIPER 1 is already flying an active CAS sortie!");
+        return;
+    }
+    if (Now < CASMission.CooldownUntil)
+    {
+        Notice = FString::Printf(TEXT("CAS rearming off-board (%.0fs remaining)"), FMath::CeilToDouble(CASMission.CooldownUntil - Now));
+        return;
+    }
+    // Require at least one living US infantry squad on the ground to act as JTAC!
+    bool bHasJTAC = false;
+    for (const ARiverfrontUnit* U : Units)
+    {
+        if (U && U->IsAlive() && !U->IsEmbarked() && U->GetSide() == ERiverfrontSide::Allied && U->IsInfantry())
+        {
+            bHasJTAC = true;
+            break;
+        }
+    }
+    if (!bHasJTAC)
+    {
+        Notice = TEXT("No US infantry JTAC on ground to designate CAS Engagement Zone!");
+        return;
+    }
+    bBoundOrderMode = false;
+    bFragOrderMode = false;
+    bSmokeOrderMode = false;
+    bSuppressOrderMode = false;
+    bAT4OrderMode = false;
+    bCASZoneOrderMode = true;
+    Notice = TEXT("JTAC CAS: Left-click to designate 52m Engagement Zone for VIPER 1 (RMB cancel)");
+}
+
+bool ARiverfrontController::DesignateCASZone(FVector2D ZoneCenter)
+{
+    bCASZoneOrderMode = false;
+    if (!Environment)
+    {
+        return false;
+    }
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    if (CASMission.bIsActive() || Now < CASMission.CooldownUntil)
+    {
+        return false;
+    }
+    // Pick nearest living US infantry squad as JTAC
+    ARiverfrontUnit* JTAC = nullptr;
+    double BestD = 1e9;
+    for (ARiverfrontUnit* U : Units)
+    {
+        if (U && U->IsAlive() && !U->IsEmbarked() && U->GetSide() == ERiverfrontSide::Allied && U->IsInfantry())
+        {
+            const double D = FVector2D::Distance(U->GetGroundPosition(), ZoneCenter);
+            if (D < BestD) { BestD = D; JTAC = U; }
+        }
+    }
+    if (!JTAC)
+    {
+        Notice = TEXT("No US infantry JTAC available to call CAS");
+        return false;
+    }
+
+    const FBox2D Bounds = Environment->GetPlayableBounds();
+    const FVector2D SpawnPos(Bounds.Min.X - 10.0, FMath::Clamp(ZoneCenter.Y + 18.0, Bounds.Min.Y + 8.0, Bounds.Max.Y - 8.0));
+    ARiverfrontUnit* Apache = GetWorld()->SpawnActor<ARiverfrontUnit>();
+    if (!Apache)
+    {
+        return false;
+    }
+    Apache->Initialize(Environment, TEXT("VIPER 1"), SpawnPos, ERiverfrontUnitType::Apache, ERiverfrontSide::Allied);
+    Apache->SetAIControlledAsset(true);
+    const FVector2D ToZone = (ZoneCenter - SpawnPos).GetSafeNormal();
+    if (!ToZone.IsNearlyZero())
+    {
+        Apache->SetActorRotation(FVector(ToZone.X, ToZone.Y, 0.0).Rotation());
+    }
+    Apache->SetApacheFlightProfile(36.0, 0.0, false, true, 22.0, 22.0, false);
+    Units.Add(Apache);
+
+    const FVector2D FromZone = (SpawnPos - ZoneCenter).GetSafeNormal();
+    CASMission = FRiverfrontCASMission();
+    CASMission.Phase = ERiverfrontCASPhase::Ingress;
+    CASMission.Apache = Apache;
+    CASMission.JTACSquad = JTAC;
+    CASMission.ZoneCenter = ZoneCenter;
+    CASMission.ZoneRadius = 26.0;
+    CASMission.OrbitAngleRad = FMath::Atan2(FromZone.Y, FromZone.X);
+    CASMission.OrbitDir = FMath::RandBool() ? 1.0 : -1.0;
+    CASMission.StartedAt = Now;
+    CASMission.OnStationUntil = Now + 70.0;
+
+    Apache->SetDirectFlightWaypoint(ZoneCenter + FromZone * 115.0);
+    Notice = FString::Printf(TEXT("%s JTAC: VIPER 1 cleared hot on Killbox (%.0f, %.0f) — ingressing from off-board!"),
+        *JTAC->GetCallsign(), ZoneCenter.X, ZoneCenter.Y);
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_CAS_ZONE_DESIGNATED jtac=%s bird=VIPER 1 x=%.1f y=%.1f radius=%.1f"),
+        *JTAC->GetCallsign(), ZoneCenter.X, ZoneCenter.Y, CASMission.ZoneRadius);
+    return true;
+}
+
+void ARiverfrontController::CallCASSupport()
+{
+    // Automatic hot-spot designation helper (used by automated proofs or quick dispatch):
+    // Picks the hottest enemy cluster near a casualty perimeter and designates a JTAC CAS Engagement Zone!
+    FVector2D FocusArea = (Selected && Selected->IsAlive()) ? Selected->GetGroundPosition() : Focus;
+    for (ARiverfrontUnit* U : Units)
+    {
+        if (U && U->GetSide() == ERiverfrontSide::Allied && U->IsInfantry() && U->HasUnrecoveredCasualties())
+        {
+            FocusArea = U->IsInCasualtyPerimeter() ? U->GetCasualtyPerimeterCenter() : U->GetGroundPosition();
+            break;
+        }
+    }
+    ARiverfrontUnit* Threat = nullptr;
+    double BestD = 1e9;
+    for (ARiverfrontUnit* U : Units)
+    {
+        if (U && U->IsAlive() && !U->IsEmbarked() && U->GetSide() == ERiverfrontSide::Opfor)
+        {
+            const double D = FVector2D::Distance(FocusArea, U->GetGroundPosition());
+            if (D < BestD) { BestD = D; Threat = U; }
+        }
+    }
+    if (Threat)
+    {
+        DesignateCASZone(Threat->GetGroundPosition());
+    }
 }
 
 ARiverfrontUnit* ARiverfrontController::FindUnitAtCursor() const
@@ -644,6 +1061,46 @@ void ARiverfrontController::SelectUnit()
         SwitchMap();
         return;
     }
+    // Top-center clickable Commander Support Buttons ([Z] CASEVAC, [N] QRF, [J] CAS ZONE, [P] EXTRACT) — ALWAYS available in tactical play!
+    if (!bOperational)
+    {
+        int32 AcctWIA = 0, AcctEvac = 0, AcctKIA = 0, AcctCap = 0;
+        bool bBodySeized = false;
+        GetUSAccountabilityTotals(AcctWIA, AcctEvac, AcctKIA, AcctCap, bBodySeized);
+        const bool bHasLedger = (AcctWIA > 0 || AcctEvac > 0 || AcctKIA > 0 || AcctCap > 0 || bBodySeized);
+        const double SupportTopY = bHasLedger ? 36.0 : 16.0;
+        FVector2D Mouse;
+        int32 Width = 0, Height = 0;
+        GetViewportSize(Width, Height);
+        if (GetMousePosition(Mouse.X, Mouse.Y))
+        {
+            for (int32 b = 0; b < 4; ++b)
+            {
+                if (CommanderSupportButtonBounds(Width, b, SupportTopY).IsInsideOrOn(Mouse))
+                {
+                    if (b == 0) CallCasevacSupport();
+                    else if (b == 1) CallQRFSupport();
+                    else if (b == 2) ToggleCASZoneOrderMode();
+                    else ToggleExtractIntent();
+                    return;
+                }
+            }
+        }
+    }
+    if (bCASZoneOrderMode)
+    {
+        FVector2D Ground;
+        if (GetGroundPointAtCursor(Ground) && (!Environment || Environment->GetPlayableBounds().IsInside(Ground)))
+        {
+            DesignateCASZone(Ground);
+        }
+        else
+        {
+            bCASZoneOrderMode = false;
+            Notice.Reset();
+        }
+        return;
+    }
     if (bOperational)
     {
         return;
@@ -839,6 +1296,11 @@ void ARiverfrontController::SelectUnit()
         }
     }
     ARiverfrontUnit* Unit = FindUnitAtCursor();
+    if (Unit && Unit->IsAIControlledAsset())
+    {
+        Notice = FString::Printf(TEXT("%s is AI-controlled theatre support (no manual micro)"), *Unit->GetCallsign());
+        return;
+    }
     if (!Unit || Unit->GetSide() == ERiverfrontSide::Allied || IsSandboxMode())
     {
         Selected = Unit;
@@ -847,6 +1309,7 @@ void ARiverfrontController::SelectUnit()
         bBoundOrderMode = false;
         bSuppressOrderMode = false;
         bAT4OrderMode = false;
+        bCASZoneOrderMode = false;
         Notice.Reset();
     }
 }
@@ -860,6 +1323,12 @@ void ARiverfrontController::OrderAtCursor()
     if (IsSandboxMode() && (bSandboxPlacing || bSandboxPlacingWall || bSandboxPlacingConcealment))
     {
         CancelSandboxPlacement();
+        return;
+    }
+    if (bCASZoneOrderMode)
+    {
+        bCASZoneOrderMode = false;
+        Notice.Reset();
         return;
     }
     if (bSmokeOrderMode)
@@ -928,6 +1397,23 @@ void ARiverfrontController::OrderAtCursor()
         }
         return;
     }
+    if (Selected->IsBlackHawk() && Unit && Unit->GetSide() == ERiverfrontSide::Allied && Unit->IsInfantry() && Unit->HasUnrecoveredCasualties())
+    {
+        if (Selected->OrderCasevac(*Unit))
+        {
+            Notice = FString::Printf(TEXT("DUSTOFF INBOUND: %s dispatched for %s CASEVAC!"), *Selected->GetCallsign(), *Unit->GetCallsign());
+        }
+        return;
+    }
+    if ((Selected->IsHumvee() || (Selected->IsVehicle() && !Selected->IsAircraft() && !Selected->IsTechnical()))
+        && Unit && Unit->GetSide() == ERiverfrontSide::Allied && Unit->IsInfantry() && Unit->HasUnrecoveredCasualties())
+    {
+        if (Selected->OrderQRFRescue(*Unit))
+        {
+            Notice = FString::Printf(TEXT("QRF ROLLING: %s rushing to relieve %s!"), *Selected->GetCallsign(), *Unit->GetCallsign());
+        }
+        return;
+    }
     if (Selected->IsInfantry() && Unit && Unit->CanEmbark(*Selected))
     {
         if (Unit->OrderEmbark(*Selected))
@@ -969,6 +1455,7 @@ void ARiverfrontController::ToggleBoundOrderMode()
     bSmokeOrderMode = false;
     bSuppressOrderMode = false;
     bAT4OrderMode = false;
+    bCASZoneOrderMode = false;
     bBoundOrderMode = !bBoundOrderMode;
     Notice = bBoundOrderMode
         ? FString::Printf(TEXT("Bounding Overwatch armed for %s — click ground destination (Esc cancels)"), *Selected->GetCallsign())
@@ -1024,6 +1511,7 @@ void ARiverfrontController::ToggleFragOrderMode()
     bSmokeOrderMode = false;
     bSuppressOrderMode = false;
     bAT4OrderMode = false;
+    bCASZoneOrderMode = false;
     bFragOrderMode = true;
     Notice = FString::Printf(TEXT("Frag Target Mode (%d left) — click ground within %.0fm (Esc cancels)"),
         Selected->GetHandGrenadeCount(), RiverfrontHandGrenadeMaxRange);
@@ -1087,6 +1575,7 @@ void ARiverfrontController::ToggleSmokeOrderMode()
     bFragOrderMode = false;
     bSuppressOrderMode = false;
     bAT4OrderMode = false;
+    bCASZoneOrderMode = false;
     bSmokeOrderMode = true;
     Notice = FString::Printf(TEXT("M18 Smoke Target Mode (%d left) — click ground within %.0fm (RMB/Esc cancels)"),
         Selected->GetSmokeGrenadeCount(), RiverfrontSmokeGrenadeMaxRange);
@@ -1161,6 +1650,7 @@ void ARiverfrontController::ToggleSuppressOrderMode()
     bFragOrderMode = false;
     bSmokeOrderMode = false;
     bAT4OrderMode = false;
+    bCASZoneOrderMode = false;
     bSuppressOrderMode = true;
     Notice = FString::Printf(TEXT("Suppressive Fire Mode (%.0fm range, %.1fm zone) — click enemy or cover sector (RMB/Esc cancels)"),
         RiverfrontSuppressMaxRange, RiverfrontSuppressRadius);
@@ -1227,6 +1717,7 @@ void ARiverfrontController::ToggleAT4OrderMode()
     bFragOrderMode = false;
     bSmokeOrderMode = false;
     bSuppressOrderMode = false;
+    bCASZoneOrderMode = false;
     bAT4OrderMode = true;
     Notice = FString::Printf(TEXT("M136 AT4 84mm HEAT (%.0f-%.0fm range, 1 shot) — click enemy armor or cover (RMB/Esc cancels)"),
         RiverfrontAT4MinRange, RiverfrontAT4MaxRange);
@@ -1442,7 +1933,10 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
     }
     TickCombat();
     RunCapture(DeltaSeconds);
-    UpdateCamera(DeltaSeconds);
+    if (!(bCaptureCASQRFProof && bCASChaseCamInit && CASMission.Apache.IsValid() && CASMission.Apache->IsAlive()))
+    {
+        UpdateCamera(DeltaSeconds);
+    }
 
     FVector2D HoverCenter, HoverAlong, HoverNormal;
     double HoverLen = 0.0;
@@ -1635,6 +2129,504 @@ void ARiverfrontController::RunVillageCapture()
     }
 }
 
+void ARiverfrontController::RunCQCShowcaseCapture()
+{
+    if (CaptureStage == 0)
+    {
+        if (IsSandboxMode() && Environment)
+        {
+            // Clean natural Sandbox battlefield: hide grid, place sandbag cover + trees/brush/tall grass
+            Environment->SetSandboxGridVisible(false);
+            Environment->ClearSandboxWalls();
+            ClearAllSandboxUnits();
+
+            // 1 US sandbag emplacement facing East (+X) for a crisp, readable 1v1 squad overrun
+            Environment->AddSandboxCover(FVector2D(-4.5, 0.0), true, ERiverfrontCoverType::SandbagEmplacement, 1);
+
+            // Realistic trees (WoodlandCopse) in background, dense brush & tall grass framing the fight (clear camera arc!)
+            Environment->AddSandboxConcealment(FVector2D(-20.0, -18.0), true,  ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D( 16.0, -17.0), false, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D( 18.0,  15.0), true,  ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(  0.0, -14.0), false, ERiverfrontConcealmentType::DenseBrush);
+            Environment->AddSandboxConcealment(FVector2D(  4.5,  11.5), true,  ERiverfrontConcealmentType::DenseBrush);
+            Environment->AddSandboxConcealment(FVector2D(  1.5,  -3.5), true,  ERiverfrontConcealmentType::TallGrass);
+            Environment->AddSandboxConcealment(FVector2D(  6.5,   3.0), false, ERiverfrontConcealmentType::TallGrass);
+            Environment->AddSandboxConcealment(FVector2D( -9.5,  -5.0), false, ERiverfrontConcealmentType::TallGrass);
+
+            // Clean 1v1: 1 US Infantry squad behind sandbag cover vs 1 Taliban Infantry squad overrunning them
+            ARiverfrontUnit* US1 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-6.4, 0.0));
+            ARiverfrontUnit* Op1 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor,  FVector2D( 3.2, 0.0));
+
+            const double Now = GetWorld()->GetTimeSeconds();
+            bSandboxAIEnabled = true;
+            bOppositionAlerted = true;
+            Selected = US1;
+
+            if (Op1)
+            {
+                Op1->SetOpforPosture(ERiverfrontOpforPosture::ChargePosition, Now);
+                Op1->SetNextAITickAt(Now + 30.0);
+                Op1->SetNextAIFragCheckAt(Now + 30.0);
+                Op1->OrderMove(FVector2D(-6.6, 0.0));
+            }
+            if (US1 && Op1) US1->OrderAttack(*Op1);
+
+            Focus = FVector2D(-3.2, 0.0);
+            bLowAngle = true;
+            Zoom = 0.092;
+            CameraYawOffset = -24.0;
+            UpdateCamera(0.0f, true);
+        }
+        NextFrameCapture = 0.0;
+        CaptureStage = 1;
+        return;
+    }
+
+    // Smooth cinematic camera: track active melee duel closely & slowly orbit
+    const float CurDil = FMath::Max(0.10f, UGameplayStatics::GetGlobalTimeDilation(GetWorld()));
+    const float RealDt = FMath::Clamp(GetWorld()->GetDeltaSeconds() / CurDil, 0.001f, 0.1f);
+    FVector2D DesiredFocus = Focus;
+    double DesiredZoom = 0.095;
+    if (!ActiveMeleeDuels.IsEmpty())
+    {
+        // Frame the active 2v1 rescue duel if one is happening, otherwise the active 1v1 duel, cleanly up close!
+        int32 TrackIdx = 0;
+        for (int32 k = 0; k < ActiveMeleeDuels.Num(); ++k)
+        {
+            if (ActiveMeleeDuels[k].RescuerSoldier != INDEX_NONE)
+            {
+                TrackIdx = k;
+                break;
+            }
+        }
+        DesiredFocus = ActiveMeleeDuels[TrackIdx].CenterPos;
+        DesiredZoom = 0.062;
+    }
+    else
+    {
+        DesiredFocus = FVector2D(-4.5, 0.0);
+    }
+    Focus = FMath::Vector2DInterpTo(Focus, DesiredFocus, RealDt, 2.2f);
+    Zoom = FMath::FInterpTo(Zoom, DesiredZoom, RealDt, 1.8);
+    CameraYawOffset += RealDt * 2.8;
+    UpdateCamera(RealDt, false);
+
+    if (CaptureTime >= NextFrameCapture && !FScreenshotRequest::IsScreenshotRequested())
+    {
+        Capture(FString::Printf(TEXT("cqc-%04d"), FrameIndex++));
+        NextFrameCapture = CaptureTime + 0.05; // 20 fps real-time so 0.5x slow-mo reads smoothly!
+    }
+    if (CaptureTime >= 16.0)
+    {
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_CQC_SHOWCASE_DONE frames=%d t=%.2f"), FrameIndex, CaptureTime);
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        CaptureStage = 99;
+    }
+}
+
+void ARiverfrontController::RunRescueProofCapture()
+{
+    // Close-up controlled proof of all 3 US 2-on-1 rescues (M9 Sidearm Headshot, KA-BAR Backstab, Buttstock Skull Smash)
+    // AND verifies nearby US riflemen hold rifle fire instead of shooting into friendly melee!
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (CaptureStage == 0)
+    {
+        if (IsSandboxMode() && Environment)
+        {
+            Environment->SetSandboxGridVisible(false);
+            Environment->ClearSandboxWalls();
+            ClearAllSandboxUnits();
+            Environment->AddSandboxCover(FVector2D(-5.0, 0.0), true, ERiverfrontCoverType::SandbagEmplacement, 1);
+            Environment->AddSandboxConcealment(FVector2D(-16.0, -14.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(14.0, -14.0), false, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(3.5, 5.5), true, ERiverfrontConcealmentType::TallGrass);
+
+            ARiverfrontUnit* US1 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-0.8, 0.0));
+            ARiverfrontUnit* Op1 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(0.4, 0.0));
+            bSandboxAIEnabled = true;
+            bOppositionAlerted = true;
+            Selected = US1;
+            if (Op1)
+            {
+                Op1->SetNextAITickAt(Now + 60.0);
+                Op1->SetNextAIFragCheckAt(Now + 60.0);
+            }
+            if (US1 && Op1)
+            {
+                US1->OrderAttack(*Op1);
+                // Stage 1: close-up M9 Sidearm Execution anchored right at US1[0]'s live position for immediate grapple contact!
+                const FVector2D VicPos = US1->GetSoldierWorldPos2D(0);
+                const FVector2D Mid = VicPos + FVector2D(0.18, 0.0);
+                const FVector2D SpotUS = Mid + FVector2D(-0.18, 0.0);
+                const FVector2D SpotOp = Mid + FVector2D(0.18, 0.0);
+                US1->StartSoldierMelee(0, ERiverfrontMeleeStyle::GroundGrapple, true, true, SpotUS, 0.0, Now, 6.0);
+                Op1->StartSoldierMelee(0, ERiverfrontMeleeStyle::GroundGrapple, false, false, SpotOp, 180.0, Now, 6.0);
+                US1->SetSoldierMeleeContact(0, true);
+                Op1->SetSoldierMeleeContact(0, true);
+
+                // Kill extra OPFOR soldiers 1..5 so ONLY the 1 active melee attacker exists — proves free US riflemen HOLD rifle fire!
+                for (int32 k = 1; k < Op1->GetSoldierCount(); ++k)
+                {
+                    Op1->EndSoldierMelee(k, true, FVector2D(1.0, 0.0), Now);
+                }
+
+                FRiverfrontMeleeDuel D;
+                D.UnitA = US1; D.SoldierA = 0;
+                D.UnitB = Op1; D.SoldierB = 0;
+                D.RescuerUnit = US1; D.RescuerSoldier = 1;
+                D.Style = ERiverfrontMeleeStyle::GroundGrapple;
+                D.RescueStyle = ERiverfrontMeleeRescueStyle::SidearmExecution;
+                D.bAOnBottom = true;
+                D.bAWins = true;
+                D.CenterPos = Mid;
+                D.StartAt = Now;
+                D.RescueStartAt = Now;
+                D.EndAt = Now + 5.0;
+                ActiveMeleeDuels.Add(D);
+                US1->StartSoldierMeleeRescue(1, ERiverfrontMeleeRescueStyle::SidearmExecution, SpotOp + FVector2D(0.0, -0.52), 90.0, Now, 5.0, true);
+                Focus = Mid;
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_RESCUE_PROOF_STAGE stage=1 style=SidearmExecution"));
+            }
+            bLowAngle = true;
+            Zoom = 0.044;
+            CameraYawOffset = -28.0;
+            UpdateCamera(0.0f, true);
+        }
+        NextFrameCapture = 0.0;
+        CaptureStage = 1;
+        return;
+    }
+
+    // Stage 2 (~4.8s): KA-BAR Backstab rescue! Stage 3 (~9.6s): Buttstock Crush rescue!
+    // Anchor each stage directly at the chosen US soldier's live world position so ground grapple starts in immediate contact!
+    if ((CaptureStage == 1 && CaptureTime >= 4.8 && ActiveMeleeDuels.IsEmpty())
+        || (CaptureStage == 2 && CaptureTime >= 9.6 && ActiveMeleeDuels.IsEmpty()))
+    {
+        ARiverfrontUnit* US1 = nullptr;
+        for (ARiverfrontUnit* U : Units)
+        {
+            if (U && U->IsAlive() && U->IsInfantry() && U->GetSide() == ERiverfrontSide::Allied)
+            {
+                US1 = U;
+                break;
+            }
+        }
+        if (US1)
+        {
+            const int32 VictimS = (CaptureStage == 1) ? 2 : 4;
+            const int32 RescuerS = (CaptureStage == 1) ? 3 : 5;
+            const ERiverfrontMeleeRescueStyle Style = (CaptureStage == 1)
+                ? ERiverfrontMeleeRescueStyle::KBarBackstab
+                : ERiverfrontMeleeRescueStyle::ButtstockCrush;
+            const FVector2D VicPos = US1->GetSoldierWorldPos2D(VictimS);
+            const FVector2D Mid = VicPos + FVector2D(0.18, 0.0);
+            ARiverfrontUnit* FreshOp = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, Mid + FVector2D(0.22, 0.0));
+            if (FreshOp)
+            {
+                FreshOp->SetNextAITickAt(Now + 60.0);
+                FreshOp->SetNextAIFragCheckAt(Now + 60.0);
+                for (int32 k = 1; k < FreshOp->GetSoldierCount(); ++k)
+                {
+                    FreshOp->EndSoldierMelee(k, true, FVector2D(1.0, 0.0), Now);
+                }
+                US1->OrderAttack(*FreshOp);
+                US1->StartSoldierMelee(VictimS, ERiverfrontMeleeStyle::GroundGrapple, true, true, Mid + FVector2D(-0.18, 0.0), 0.0, Now, 6.0);
+                FreshOp->StartSoldierMelee(0, ERiverfrontMeleeStyle::GroundGrapple, false, false, Mid + FVector2D(0.18, 0.0), 180.0, Now, 6.0);
+                US1->SetSoldierMeleeContact(VictimS, true);
+                FreshOp->SetSoldierMeleeContact(0, true);
+
+                FRiverfrontMeleeDuel D;
+                D.UnitA = US1; D.SoldierA = VictimS;
+                D.UnitB = FreshOp; D.SoldierB = 0;
+                D.RescuerUnit = US1; D.RescuerSoldier = RescuerS;
+                D.Style = ERiverfrontMeleeStyle::GroundGrapple;
+                D.RescueStyle = Style;
+                D.bAOnBottom = true;
+                D.bAWins = true;
+                D.CenterPos = Mid;
+                D.StartAt = Now;
+                D.RescueStartAt = Now;
+                D.EndAt = Now + 5.0;
+                ActiveMeleeDuels.Add(D);
+                US1->StartSoldierMeleeRescue(RescuerS, Style, Mid + FVector2D(0.70, 0.0), 180.0, Now, 5.0, true);
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_RESCUE_PROOF_STAGE stage=%d style=%d"), CaptureStage + 1, static_cast<int32>(Style));
+                ++CaptureStage;
+            }
+        }
+    }
+
+    const float CurDil = FMath::Max(0.10f, UGameplayStatics::GetGlobalTimeDilation(GetWorld()));
+    const float RealDt = FMath::Clamp(GetWorld()->GetDeltaSeconds() / CurDil, 0.001f, 0.1f);
+    if (!ActiveMeleeDuels.IsEmpty())
+    {
+        Focus = FMath::Vector2DInterpTo(Focus, ActiveMeleeDuels[0].CenterPos, RealDt, 3.2f);
+    }
+    Zoom = FMath::FInterpTo(Zoom, 0.044, RealDt, 2.5);
+    CameraYawOffset += RealDt * 4.0;
+    UpdateCamera(RealDt, false);
+
+    if (CaptureTime >= NextFrameCapture && !FScreenshotRequest::IsScreenshotRequested())
+    {
+        Capture(FString::Printf(TEXT("cqc-%04d"), FrameIndex++));
+        NextFrameCapture = CaptureTime + 0.05;
+    }
+    if (CaptureTime >= 15.5)
+    {
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_RESCUE_PROOF_DONE frames=%d t=%.2f"), FrameIndex, CaptureTime);
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        CaptureStage = 99;
+    }
+}
+
+void ARiverfrontController::RunAccountabilityProofCapture()
+{
+    // End-to-end strategic proof of Self-Sufficient US Squads, Asymmetric Accountability, Taliban Body-Capture, & Hot-LZ CASEVAC/CAS!
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (CaptureStage == 0)
+    {
+        if (IsSandboxMode() && Environment)
+        {
+            Environment->SetSandboxGridVisible(false);
+            Environment->ClearSandboxWalls();
+            ClearAllSandboxUnits();
+
+            // Natural battlefield with sandbag cover + trees/grass
+            Environment->AddSandboxCover(FVector2D(-5.0, 0.0), true, ERiverfrontCoverType::SandbagEmplacement, 1);
+            Environment->AddSandboxConcealment(FVector2D(-22.0, -16.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(18.0, -14.0), false, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(16.0, 14.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(4.0, -6.5), true, ERiverfrontConcealmentType::TallGrass);
+
+            ARiverfrontUnit* US1 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-7.0, 0.0));
+            ARiverfrontUnit* USForward = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(4.5, 5.5));
+            ARiverfrontUnit* Op1 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(13.5, -2.5));
+            ARiverfrontUnit* Op2 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(10.5, 6.5));
+            bSandboxAIEnabled = true;
+            bOppositionAlerted = true;
+            Selected = US1;
+
+            if (US1 && Op1)
+            {
+                // Intentionally NO manual OrderAttack on US1 — proves self-sufficient US auto-engagement & firing right through smoke!
+                // Stage 1A: Wound US1 behind cover -> ZERO-MICRO autonomous "MAN DOWN!" drill
+                // (auto-smoke curtain + auto-aid -> 90s Golden Hour stabilized + 360° perimeter + lethal rifle/SAW defense)!
+                US1->TakeVolleyDamage(32, Op1, false);
+            }
+            if (USForward && Op2)
+            {
+                // Stage 1B: Overrun forward US recon element -> leaves unguarded fallen US soldiers so Op2 enters
+                // ruthless SEIZE CASUALTY posture and physically drags a fallen US soldier toward OPFOR rear!
+                USForward->TakeVolleyDamage(140, Op2, true);
+            }
+            if (Op1 && US1)
+            {
+                Op1->OrderAttack(*US1);
+            }
+
+            Focus = FVector2D(-1.0, 2.0);
+            bLowAngle = true;
+            Zoom = 0.145;
+            CameraYawOffset = -20.0;
+            UpdateCamera(0.0f, true);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_ACCOUNTABILITY_PROOF_START"));
+        }
+        NextFrameCapture = 0.0;
+        CaptureStage = 1;
+        return;
+    }
+
+    // Stage 2 (~5.8 s): Commander calls off-map CASEVAC + AI CAS Zone (no pre-spawned Apache/Black Hawk!)
+    if (CaptureStage == 1 && CaptureTime >= 5.8)
+    {
+        CallCASSupport();
+        CallCasevacSupport();
+        CaptureStage = 2;
+    }
+
+    // Smooth tactical camera framing Stage 1 (smoke + aid + Taliban body-drag) -> Stage 2 (Apache CAS + Black Hawk Hot-LZ Dustoff)!
+    const float RealDt = FMath::Clamp(GetWorld()->GetDeltaSeconds(), 0.001f, 0.1f);
+    const FVector2D TargetFocus = (CaptureStage >= 2) ? FVector2D(-6.0, -0.5) : FVector2D(-0.5, 2.2);
+    Focus = FMath::Vector2DInterpTo(Focus, TargetFocus, RealDt, 1.3f);
+    Zoom = FMath::FInterpTo(Zoom, (CaptureStage >= 2) ? 0.168 : 0.135, RealDt, 1.2);
+    CameraYawOffset += RealDt * 2.0;
+    UpdateCamera(RealDt, false);
+
+    if (CaptureTime >= NextFrameCapture && !FScreenshotRequest::IsScreenshotRequested())
+    {
+        Capture(FString::Printf(TEXT("acct-%04d"), FrameIndex++));
+        NextFrameCapture = CaptureTime + 0.08;
+    }
+    if (CaptureTime >= 18.5)
+    {
+        int32 WIA = 0, Evac = 0, KIA = 0, Cap = 0;
+        bool bSeizing = false;
+        GetUSAccountabilityTotals(WIA, Evac, KIA, Cap, bSeizing);
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_ACCOUNTABILITY_PROOF_DONE frames=%d t=%.2f wia=%d evac=%d kia=%d captured=%d"),
+            FrameIndex, CaptureTime, WIA, Evac, KIA, Cap);
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        CaptureStage = 99;
+    }
+}
+
+void ARiverfrontController::RunCASQRFProofCapture()
+{
+    // Comprehensive 520x520 m proof of:
+    //  1) Graduated Mk 19 40 mm dispersion across short (60 m) vs mid (220 m) vs long (400 m) distances
+    //  2) Infantry JTAC CAS Zone designation -> off-board AI VIPER 1 flying IN, orbiting dynamically,
+    //     firing AGM-114 Hellfire (armor/Technical), Hydra-70 4-rocket salvos (infantry), and 30mm chain gun -> flying OFF-BOARD
+    //  3) AI-controlled QRF driving IN from off-board, engaging dynamically, extracting wounded -> driving OFF-BOARD
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (CaptureStage == 0)
+    {
+        if (IsSandboxMode() && Environment)
+        {
+            Environment->SetSandboxGridVisible(false);
+            Environment->ClearSandboxWalls();
+            ClearAllSandboxUnits();
+
+            // Rich 520x520 m valley scenery (woodland copses, brush, tall grass, sandbags & wrecks) for unobstructed HUD-free aerial chase footage!
+            Environment->AddSandboxCover(FVector2D(-38.0, 0.0), true, ERiverfrontCoverType::SandbagEmplacement, 1);
+            Environment->AddSandboxCover(FVector2D(56.0, -20.0), false, ERiverfrontCoverType::RubblePile, -1);
+            Environment->AddSandboxCover(FVector2D(86.0, 18.0), true, ERiverfrontCoverType::SandbagEmplacement, -1);
+            Environment->AddSandboxConcealment(FVector2D(58.0, -26.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(76.0, 26.0), false, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(12.0, -34.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(24.0, 32.0), false, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(-80.0, 28.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(-60.0, -30.0), false, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(115.0, -28.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(120.0, 30.0), false, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(42.0, 6.0), true, ERiverfrontConcealmentType::DenseBrush);
+            Environment->AddSandboxConcealment(FVector2D(92.0, -14.0), false, ERiverfrontConcealmentType::TallGrass);
+            Environment->AddSandboxConcealment(FVector2D(30.0, -12.0), true, ERiverfrontConcealmentType::TallGrass);
+            bCASChaseCamInit = false;
+
+            ARiverfrontUnit* USJTAC = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-42.0, 0.0));
+            ARiverfrontUnit* QrfThreat = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(-6.0, -4.0));
+            ARiverfrontUnit* OpArmor = SpawnSandboxUnit(ERiverfrontUnitType::Armor, ERiverfrontSide::Opfor, FVector2D(74.0, -8.0));
+            ARiverfrontUnit* OpTech = SpawnSandboxUnit(ERiverfrontUnitType::Technical, ERiverfrontSide::Opfor, FVector2D(70.0, 12.0));
+            ARiverfrontUnit* OpInf1 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(78.0, -14.0));
+            ARiverfrontUnit* OpInf2 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(80.0, 14.0));
+            ARiverfrontUnit* OpInf3 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(84.0, -2.0));
+            (void)OpInf3;
+
+            // Also spawn a test Mk 19 Humvee at (-175, -62) firing long-range (~400 m tactical) at a far OPFOR target at (+25, -62)
+            ARiverfrontUnit* Mk19Test = SpawnSandboxUnit(ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, FVector2D(-175.0, -62.0));
+            ARiverfrontUnit* FarOp = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(25.0, -62.0));
+            if (Mk19Test && FarOp)
+            {
+                Mk19Test->OrderAttack(*FarOp);
+                for (int32 s = 0; s < 4; ++s)
+                {
+                    LaunchGrenade(*Mk19Test, *FarOp, 0, Now, 6);
+                }
+            }
+            (void)OpArmor;
+            (void)OpTech;
+            (void)OpInf1;
+            (void)OpInf2;
+
+            bSandboxAIEnabled = true;
+            bOppositionAlerted = true;
+            Selected = USJTAC;
+
+            // Wound 1 soldier in USJTAC so AI QRF also has a casualty relief mission!
+            if (USJTAC && QrfThreat)
+            {
+                USJTAC->TakeVolleyDamage(28, QrfThreat, false);
+            }
+            // Immediately designate JTAC CAS Engagement Zone centered on the East OPFOR cluster at (65, 4) + call AI QRF!
+            DesignateCASZone(FVector2D(65.0, 4.0));
+            CallQRFSupport();
+
+            Focus = FVector2D(40.0, 4.0);
+            bLowAngle = false;
+            Zoom = 0.42;
+            CameraYawOffset = -18.0;
+            UpdateCamera(0.0f, true);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_CAS_QRF_PROOF_START"));
+        }
+        NextFrameCapture = 0.0;
+        CaptureStage = 1;
+        return;
+    }
+
+    // Cinematic rear-3/4 aerial chase camera smoothly trailing behind VIPER 1:
+    // Keeps the Apache rock-solid centered in frame while showcasing its speed-coupled nose-down pitch,
+    // stub-wing Hellfire/Hydra launches into the Killbox ahead, falling IR flares, and wide valley scenery!
+    const float RealDt = FMath::Clamp(GetWorld()->GetDeltaSeconds(), 0.001f, 0.1f);
+    if (TacticalCamera && CASMission.Apache.IsValid() && CASMission.Apache->IsAlive())
+    {
+        ARiverfrontUnit* Bird = CASMission.Apache.Get();
+        const FVector Bird3D = Bird->CombatAimPoint();
+        const FVector FwdRaw = Bird->GetActorForwardVector();
+        const FVector2D BirdFwd2D = FVector2D(FwdRaw.X, FwdRaw.Y).GetSafeNormal();
+        if (!bCASChaseCamInit)
+        {
+            CASChaseHeading = BirdFwd2D.IsNearlyZero() ? FVector2D(1.0, 0.0) : BirdFwd2D;
+            const FVector2D Right2D(-CASChaseHeading.Y, CASChaseHeading.X);
+            CASChaseCamPos = Bird3D - FVector(CASChaseHeading.X, CASChaseHeading.Y, 0.0) * 2800.0
+                + FVector(Right2D.X, Right2D.Y, 0.0) * 1150.0 + FVector(0.0, 0.0, 950.0);
+            CASChaseCamLook = Bird3D + FVector(CASChaseHeading.X, CASChaseHeading.Y, 0.0) * 1600.0;
+            bCASChaseCamInit = true;
+        }
+        else if (!BirdFwd2D.IsNearlyZero())
+        {
+            CASChaseHeading = FMath::Vector2DInterpTo(CASChaseHeading, BirdFwd2D, RealDt, 1.85f).GetSafeNormal();
+        }
+        const FVector2D Right2D(-CASChaseHeading.Y, CASChaseHeading.X);
+        const FVector Fwd3D(CASChaseHeading.X, CASChaseHeading.Y, 0.0);
+        const FVector Right3D(Right2D.X, Right2D.Y, 0.0);
+
+        // Rear-3/4 chase offset (~28 m behind, ~12 m side-quarter so nose-down pitch, lateral crab, & pylon blasts read unmistakably)
+        const bool bAttacking = (CASMission.Phase == ERiverfrontCASPhase::OrbitEngage
+            && CASMission.PassPhase == ERiverfrontApachePassPhase::DiveAttack);
+        const FVector DesiredPos = Bird3D - Fwd3D * (bAttacking ? 2750.0 : 2920.0)
+            + Right3D * (bAttacking ? 1150.0 : 1280.0)
+            + FVector(0.0, 0.0, bAttacking ? 840.0 : 900.0);
+
+        // Keep VIPER 1 cleanly centered with generous sky headroom above the vertical tail fin across every phase!
+        FVector DesiredLook = Bird3D + Fwd3D * 1050.0 + FVector(0.0, 0.0, 75.0);
+        if (bAttacking && CASMission.CurrentPassTarget.IsValid() && CASMission.CurrentPassTarget->IsAlive())
+        {
+            const FVector T3D = CASMission.CurrentPassTarget->CombatAimPoint();
+            DesiredLook = FMath::Lerp(Bird3D + Fwd3D * 1050.0 + FVector(0.0, 0.0, 40.0), T3D, 0.30);
+        }
+
+        CASChaseCamPos = FMath::VInterpTo(CASChaseCamPos, DesiredPos, RealDt, 4.2f);
+        CASChaseCamLook = FMath::VInterpTo(CASChaseCamLook, DesiredLook, RealDt, 4.2f);
+        TacticalCamera->SetActorLocationAndRotation(CASChaseCamPos, (CASChaseCamLook - CASChaseCamPos).Rotation());
+        Focus = Bird->GetGroundPosition();
+    }
+    else
+    {
+        Focus = FMath::Vector2DInterpTo(Focus, CASMission.ZoneCenter, RealDt, 2.0f);
+        Zoom = FMath::FInterpTo(Zoom, 0.50, RealDt, 1.4);
+        UpdateCamera(RealDt, false);
+    }
+
+    if (CaptureTime >= NextFrameCapture && !FScreenshotRequest::IsScreenshotRequested())
+    {
+        if (CASMission.Apache.IsValid() && CASMission.Apache->IsAlive() && (FrameIndex % 3 == 0))
+        {
+            const double DistToCam = TacticalCamera
+                ? (FVector::Distance(CASMission.Apache->CombatAimPoint(), TacticalCamera->GetActorLocation()) / 100.0)
+                : 32.0;
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_APACHE_ROTOR t=%.3f dist=%.1f alt=%.1f"),
+                CaptureTime, DistToCam, CASMission.Apache->GetApacheAltitude());
+        }
+        Capture(FString::Printf(TEXT("casqrf-%04d"), FrameIndex++));
+        NextFrameCapture = CaptureTime + 0.099; // Crisp 10 fps real-time synced 1:1 with mixed audio!
+    }
+    if (CaptureTime >= 62.0 || (CaptureTime >= 15.0 && !CASMission.bIsActive() && !QRFMission.bIsActive()))
+    {
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_CAS_QRF_PROOF_DONE frames=%d t=%.2f cas_phase=%d qrf_phase=%d"),
+            FrameIndex, CaptureTime, static_cast<int32>(CASMission.Phase), static_cast<int32>(QRFMission.Phase));
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        CaptureStage = 99;
+    }
+}
+
 void ARiverfrontController::RunCapture(float DeltaSeconds)
 {
     if (CaptureDirectory.IsEmpty())
@@ -1642,7 +2634,26 @@ void ARiverfrontController::RunCapture(float DeltaSeconds)
         return;
     }
 
+    if (bCaptureCQCShowcase || bCaptureRescueProof)
+    {
+        const float CurDil = FMath::Max(0.10f, UGameplayStatics::GetGlobalTimeDilation(GetWorld()));
+        CaptureTime += DeltaSeconds / CurDil;
+        if (bCaptureRescueProof) RunRescueProofCapture();
+        else RunCQCShowcaseCapture();
+        return;
+    }
+
     CaptureTime += DeltaSeconds;
+    if (bCaptureCASQRFProof)
+    {
+        RunCASQRFProofCapture();
+        return;
+    }
+    if (bCaptureAccountabilityProof)
+    {
+        RunAccountabilityProofCapture();
+        return;
+    }
     if (bCaptureProgressDemo)
     {
         RunProgressDemoCapture();
@@ -1906,9 +2917,9 @@ void ARiverfrontHUD::DrawHUD()
     {
         return;
     }
-    if (Controller->IsProgressDemoCapture())
+    if (Controller->IsProgressDemoCapture() || Controller->IsCQCShowcaseCapture() || Controller->IsCASQRFProofCapture())
     {
-        // Pure cinematic HUD-free showcase: render world tracers/arcs only, zero UI panels/markers/text!
+        // Pure HUD-free showcase: render world tracers/arcs only, zero UI panels/bars/text!
         DrawShotEffects(*Controller);
         return;
     }
@@ -1965,6 +2976,22 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         const double HudNow = GetWorld()->GetTimeSeconds();
         if (!Unit->IsAlive())
         {
+            if (Unit->IsInfantry() && Unit->GetSide() == ERiverfrontSide::Allied)
+            {
+                // Even for wiped-out US squads, always draw critical world-space enemy body-seizure alerts!
+                for (int32 S = 0; S < Unit->GetSoldierCount(); ++S)
+                {
+                    if (Unit->IsSoldierBeingDragged(S) && !Unit->IsSoldierEvacuated(S) && !Unit->IsSoldierCaptured(S))
+                    {
+                        FVector2D DragPt;
+                        if (Controller.ProjectWorldLocationToScreen(Unit->SoldierWorldMarker(S), DragPt)
+                            && DragPt.X >= 14 && DragPt.Y >= 14 && DragPt.X <= Canvas->ClipX - 14 && DragPt.Y <= Canvas->ClipY - 14)
+                        {
+                            Text(TEXT("! ENEMY SEIZING US SOLDIER !"), DragPt, FLinearColor(1.0f, 0.16f, 0.14f, 1.0f), 1.05f, true);
+                        }
+                    }
+                }
+            }
             if (Unit->IsTechnical() && Unit->GetTechnicalDamage().bCatastrophicKill
                 && (HudNow - Unit->GetTechnicalDamage().CatastrophicAt) < 4.0
                 && Controller.ProjectWorldLocationToScreen(Unit->MarkerPosition(), Point)
@@ -2047,6 +3074,10 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         {
             Text(TEXT("RELOADING"), Point + FVector2D(0, -38), FLinearColor(0.86f, 0.72f, 0.42f, 1.0f), 0.88f, true);
         }
+        else if (Unit->IsInfantry() && Unit->IsInCasualtyPerimeter())
+        {
+            Text(TEXT("MAN DOWN // PERIMETER"), Point + FVector2D(0, -38), FLinearColor(0.32f, 0.88f, 1.0f, 1.0f), 0.96f, true);
+        }
         else if (Unit->IsInfantry() && Unit->IsAnySoldierInMelee())
         {
             Text(TEXT("HAND-TO-HAND!"), Point + FVector2D(0, -38), FLinearColor(1.0f, 0.24f, 0.22f, 1.0f), 0.98f, true);
@@ -2069,10 +3100,14 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         }
         if (Unit->IsInfantry())
         {
-            // Draw crisp in-world medical cues right above downed incapacitated casualties (+ WND / TREATING...)
+            // Draw crisp in-world medical, CASEVAC Golden Hour, & enemy body-capture alerts right above downed soldiers!
             for (int32 S = 0; S < Unit->GetSoldierCount(); ++S)
             {
-                if (!Unit->IsSoldierIncapacitated(S))
+                if (Unit->IsSoldierEvacuated(S) || Unit->IsSoldierCaptured(S))
+                {
+                    continue;
+                }
+                if (!Unit->IsSoldierIncapacitated(S) && !Unit->IsSoldierBeingDragged(S))
                 {
                     continue;
                 }
@@ -2080,14 +3115,29 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
                 if (Controller.ProjectWorldLocationToScreen(Unit->SoldierWorldMarker(S), WndPt)
                     && WndPt.X >= 14 && WndPt.Y >= 14 && WndPt.X <= Canvas->ClipX - 14 && WndPt.Y <= Canvas->ClipY - 14)
                 {
-                    const bool bBeingAided = Unit->IsRenderingAid() && Unit->GetAidPatientIndex() == S;
-                    const ERiverfrontInjuryType Inj = Unit->GetSoldierInjuryType(S);
-                    const TCHAR* InjTag = Inj == ERiverfrontInjuryType::LimbTourniquet ? TEXT("+ WND [LEG]")
-                        : (Inj == ERiverfrontInjuryType::ChestSeal ? TEXT("+ WND [CHEST]") : TEXT("+ WND [ARM]"));
-                    const FString Tag = bBeingAided
-                        ? FString::Printf(TEXT("+ %s %d%%"), Unit->GetAidProcedureLabel(), FMath::RoundToInt(Unit->GetAidProgress() * 100.0))
-                        : FString(InjTag);
-                    Text(Tag, WndPt, bBeingAided ? Cyan : Warm, 0.86f, true);
+                    if (Unit->IsSoldierBeingDragged(S))
+                    {
+                        Text(TEXT("! ENEMY SEIZING US SOLDIER !"), WndPt, FLinearColor(1.0f, 0.16f, 0.14f, 1.0f), 1.05f, true);
+                    }
+                    else if (Unit->IsSoldierAwaitingEvac(S))
+                    {
+                        const double Rem = Unit->GetSoldierCasualtyTimeRemaining(S, HudNow);
+                        const FString Tag = (Rem >= 0.0)
+                            ? FString::Printf(TEXT("+ STABILIZED // CALL CASEVAC (%.0fs)"), FMath::CeilToDouble(Rem))
+                            : FString(TEXT("+ STABILIZED // AWAITING CASEVAC"));
+                        Text(Tag, WndPt, Cyan, 0.90f, true);
+                    }
+                    else
+                    {
+                        const bool bBeingAided = Unit->IsRenderingAid() && Unit->GetAidPatientIndex() == S;
+                        const ERiverfrontInjuryType Inj = Unit->GetSoldierInjuryType(S);
+                        const TCHAR* InjTag = Inj == ERiverfrontInjuryType::LimbTourniquet ? TEXT("+ WND [LEG]")
+                            : (Inj == ERiverfrontInjuryType::ChestSeal ? TEXT("+ WND [CHEST]") : TEXT("+ WND [ARM]"));
+                        const FString Tag = bBeingAided
+                            ? FString::Printf(TEXT("+ %s %d%%"), Unit->GetAidProcedureLabel(), FMath::RoundToInt(Unit->GetAidProgress() * 100.0))
+                            : FString(InjTag);
+                        Text(Tag, WndPt, bBeingAided ? Cyan : Warm, 0.86f, true);
+                    }
                 }
             }
         }
@@ -2159,28 +3209,179 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         }
     }
 
-    // World-projected brutal CQC swearing, yelling, and screaming barks during hand-to-hand fights
+    // Precompute Top Commander Support & Accountability Strip geometry (ALWAYS shown in tactical play so player can call CAS/QRF anytime!)
+    int32 AcctWIA = 0, AcctEvac = 0, AcctKIA = 0, AcctCap = 0;
+    bool bBodySeized = false;
+    Controller.GetUSAccountabilityTotals(AcctWIA, AcctEvac, AcctKIA, AcctCap, bBodySeized);
+    const bool bHasAcctLedger = (AcctWIA > 0 || AcctEvac > 0 || AcctKIA > 0 || AcctCap > 0 || bBodySeized);
+    const bool bShowAcctStrip = true;
+    const float AcctStripY = 12.0f;
+    const float AcctStripH = bHasAcctLedger ? 54.0f : 32.0f;
+
+    // Cinematic slow-motion vignette, banner & 3D ground spotlight rings highlighting active hand-to-hand fights
     {
-        const double BarkNow = GetWorld()->GetTimeSeconds();
-        for (const FRiverfrontMeleeBark& Bark : Controller.GetMeleeBarks())
+        const float MeleeBlend = Controller.GetMeleeCinematicBlend();
+        if (MeleeBlend > 0.01f)
         {
-            if (BarkNow >= Bark.ExpiresAt)
+            const float W = Canvas->ClipX;
+            const float H = Canvas->ClipY;
+            const double RealTime = FPlatformTime::Seconds();
+            const float Pulse = 0.5f + 0.5f * FMath::Sin(static_cast<float>(RealTime * 7.0));
+
+            // Subtle dark-crimson cinematic vignette bars around viewport edges
+            const float EdgeH = 26.0f * MeleeBlend;
+            const float EdgeW = 16.0f * MeleeBlend;
+            const FLinearColor VignetteDark(0.05f, 0.01f, 0.01f, 0.58f * MeleeBlend);
+            const FLinearColor VignetteGlow(0.75f, 0.10f, 0.08f, (0.14f + 0.10f * Pulse) * MeleeBlend);
+            DrawRect(VignetteDark, 0.0f, 0.0f, W, EdgeH);
+            DrawRect(VignetteDark, 0.0f, H - EdgeH, W, EdgeH);
+            DrawRect(VignetteDark, 0.0f, EdgeH, EdgeW, H - EdgeH * 2.0f);
+            DrawRect(VignetteDark, W - EdgeW, EdgeH, EdgeW, H - EdgeH * 2.0f);
+            DrawRect(VignetteGlow, 0.0f, EdgeH, W, 2.0f);
+            DrawRect(VignetteGlow, 0.0f, H - EdgeH - 2.0f, W, 2.0f);
+
+            // Top-center tactical slow-motion banner (offset below Accountability Strip when active)
+            const float BannerW = 310.0f;
+            const float BannerX = (W - BannerW) * 0.5f;
+            const float BannerY = bShowAcctStrip ? (AcctStripY + AcctStripH + 8.0f) : (EdgeH + 10.0f);
+            DrawRect(FLinearColor(0.06f, 0.02f, 0.02f, 0.84f * MeleeBlend), BannerX, BannerY, BannerW, 24.0f);
+            DrawRect(FLinearColor(1.0f, 0.24f, 0.18f, 0.95f * MeleeBlend), BannerX, BannerY, 3.0f, 24.0f);
+            DrawRect(FLinearColor(1.0f, 0.24f, 0.18f, 0.95f * MeleeBlend), BannerX + BannerW - 3.0f, BannerY, 3.0f, 24.0f);
+            Text(TEXT("CLOSE-QUARTERS MELEE  //  0.5x SLOW-MO"), {W * 0.5, BannerY + 4.0},
+                FLinearColor(1.0f, 0.82f, 0.72f, MeleeBlend), 0.96f, true);
+        }
+    }
+
+    // Commander Accountability Strip & Always-Visible Clickable Strategic Support Bar ([Z] CASEVAC / [N] QRF / [J] CAS ZONE / [P] EXTRACT)
+    if (bShowAcctStrip)
+    {
+        const double HudNow = GetWorld()->GetTimeSeconds();
+        const float W = Canvas->ClipX;
+        const float StripW = 640.0f;
+        const float StripX = (W - StripW) * 0.5f;
+        const bool bCritical = bBodySeized || AcctCap > 0 || AcctKIA > 0;
+        const FLinearColor Accent = bCritical ? FLinearColor(1.0f, 0.22f, 0.18f, 0.98f)
+            : (AcctWIA > 0 ? Warm : Cyan);
+        DrawRect(FLinearColor(0.03f, 0.05f, 0.06f, 0.92f), StripX, AcctStripY, StripW, AcctStripH);
+        DrawRect(Accent, StripX, AcctStripY, 3.0f, AcctStripH);
+        DrawRect(Accent, StripX + StripW - 3.0f, AcctStripY, 3.0f, AcctStripH);
+
+        if (bHasAcctLedger)
+        {
+            const FString Ledger = bBodySeized
+                ? FString::Printf(TEXT("! ENEMY SEIZING US SOLDIER !   WIA %d   EVAC %d   KIA %d   CAPTURED %d"), AcctWIA, AcctEvac, AcctKIA, AcctCap)
+                : FString::Printf(TEXT("US ACCOUNTABILITY   |   WIA %d   EVAC %d   KIA %d   CAPTURED %d"), AcctWIA, AcctEvac, AcctKIA, AcctCap);
+            Text(Ledger, {W * 0.5, AcctStripY + 5.0}, bCritical ? FLinearColor(1.0f, 0.44f, 0.36f, 1.0f) : Pale, 0.94f, true);
+        }
+
+        const double SupportTopY = bHasAcctLedger ? 36.0 : 16.0;
+        bool bDustoffInbound = false;
+        for (const ARiverfrontUnit* U : Controller.GetUnits())
+        {
+            if (U && U->IsAlive() && U->GetSide() == ERiverfrontSide::Allied && U->IsBlackHawk() && U->IsOnCasevacMission())
             {
-                continue;
+                bDustoffInbound = true;
+                break;
             }
-            const double LifeFrac = FMath::Clamp((BarkNow - Bark.CreatedAt) / FMath::Max(0.1, Bark.ExpiresAt - Bark.CreatedAt), 0.0, 1.0);
-            const FVector FloatWorld = Bark.WorldPos + FVector(0.0, 0.0, 28.0 * LifeFrac);
-            FVector2D ScreenPt;
-            if (Controller.ProjectWorldLocationToScreen(FloatWorld, ScreenPt)
-                && ScreenPt.X >= 40.0 && ScreenPt.Y >= 24.0
-                && ScreenPt.X <= Canvas->ClipX - 40.0 && ScreenPt.Y <= Canvas->ClipY - 40.0)
+        }
+        const FRiverfrontCASMission& CAS = Controller.GetCASMission();
+        const FRiverfrontQRFMission& QRF = Controller.GetQRFMission();
+        const bool bHasCas = (AcctWIA > 0 || AcctKIA > 0 || bBodySeized);
+        const bool bExtracting = SelectedUnit && SelectedUnit->IsInfantry()
+            && SelectedUnit->GetCommanderIntent() == ERiverfrontCommanderIntent::Extract;
+
+        const FString CasevacLabel = bDustoffInbound ? TEXT("[Z] DUSTOFF INBOUND")
+            : (bHasCas ? (Controller.HasAvailableCasevac() ? TEXT("[Z] CASEVAC (UH-60)") : TEXT("[Z] CALL DUSTOFF")) : TEXT("[Z] CASEVAC (STBY)"));
+        const FString QRFLabel = QRF.bIsActive()
+            ? (QRF.Phase == ERiverfrontQRFPhase::Egress ? TEXT("[N] QRF EGRESS") : TEXT("[N] QRF ACTIVE"))
+            : (HudNow < QRF.CooldownUntil ? FString::Printf(TEXT("[N] QRF (%.0fs)"), FMath::CeilToDouble(QRF.CooldownUntil - HudNow)) : TEXT("[N] CALL AI QRF"));
+        const FString CASLabel = Controller.IsCASZoneOrderMode() ? TEXT("[J] CLICK KILLBOX...")
+            : (CAS.bIsActive()
+                ? (CAS.Phase == ERiverfrontCASPhase::Ingress ? TEXT("[J] CAS INGRESS")
+                    : (CAS.Phase == ERiverfrontCASPhase::Egress ? TEXT("[J] CAS EGRESS") : TEXT("[J] CAS ON STATION")))
+                : (HudNow < CAS.CooldownUntil ? FString::Printf(TEXT("[J] CAS (%.0fs)"), FMath::CeilToDouble(CAS.CooldownUntil - HudNow)) : TEXT("[J] CAS ZONE")));
+        const FString Labels[4] = {
+            CasevacLabel, QRFLabel, CASLabel,
+            bExtracting ? TEXT("[P] EXTRACT: ON") : TEXT("[P] EXTRACT")
+        };
+        const bool bAvail[4] = {!bDustoffInbound && bHasCas, Controller.HasAvailableQRF(), Controller.HasAvailableCAS() || Controller.IsCASZoneOrderMode(), true};
+        FVector2D MousePos(-1000.0, -1000.0);
+        Controller.GetMousePosition(MousePos.X, MousePos.Y);
+        for (int32 b = 0; b < 4; ++b)
+        {
+            const FBox2D Box = CommanderSupportButtonBounds(W, b, SupportTopY);
+            const bool bHov = Box.IsInsideOrOn(MousePos);
+            const bool bHighlight = (b == 3 && bExtracting) || (b == 2 && Controller.IsCASZoneOrderMode());
+            const FLinearColor Bg = bHighlight
+                ? FLinearColor(0.14f, 0.42f, 0.44f, 0.96f)
+                : (bHov && bAvail[b] ? FLinearColor(0.12f, 0.30f, 0.34f, 0.96f)
+                    : (bAvail[b] ? FLinearColor(0.06f, 0.14f, 0.17f, 0.92f) : FLinearColor(0.05f, 0.06f, 0.07f, 0.78f)));
+            const FLinearColor TxtCol = (b == 0 && bHasCas && !bDustoffInbound) ? FLinearColor(0.38f, 0.96f, 0.92f, 1.0f)
+                : (bHighlight ? FLinearColor(1.0f, 0.88f, 0.42f, 1.0f) : (bAvail[b] ? Pale : Muted));
+            const float BX = static_cast<float>(Box.Min.X);
+            const float BY = static_cast<float>(Box.Min.Y);
+            const float BW = static_cast<float>(Box.Max.X - Box.Min.X);
+            const float BH = static_cast<float>(Box.Max.Y - Box.Min.Y);
+            DrawRect(Bg, BX, BY, BW, BH);
+            if (bHov || (b == 0 && AcctWIA > 0) || bHighlight)
             {
-                const float Alpha = static_cast<float>(FMath::Clamp(1.0 - FMath::Max(0.0, (LifeFrac - 0.65) / 0.35), 0.0, 1.0));
-                const float PillW = FMath::Clamp(Bark.Text.Len() * 7.2f + 16.0f, 96.0f, 320.0f);
-                DrawRect(FLinearColor(0.04f, 0.05f, 0.06f, 0.78f * Alpha), ScreenPt.X - PillW * 0.5f, ScreenPt.Y - 9.0f, PillW, 19.0f);
-                FLinearColor TxtCol = Bark.Color;
-                TxtCol.A = Alpha;
-                Text(Bark.Text, {ScreenPt.X, ScreenPt.Y - 7.0}, TxtCol, 0.96f, true);
+                DrawRect(bHighlight ? Warm : (bHov ? Cyan : FLinearColor(0.24f, 0.78f, 0.76f, 0.75f)), BX, BY, BW, 1.5f);
+            }
+            Text(Labels[b], {BX + BW * 0.5, BY + 4.0}, TxtCol, 0.83f, true);
+        }
+    }
+
+    // Draw live world-space CAS Engagement Zone Killbox ring (when active OR while designating with [J])
+    {
+        auto DrawKillboxRing = [&](FVector2D Center2D, double RadiusM, FLinearColor Color, float Thickness, int32 Segments)
+        {
+            FVector2D Prev = FVector2D::ZeroVector;
+            bool bPrev = false;
+            for (int32 i = 0; i <= Segments; ++i)
+            {
+                const double Ang = 2.0 * UE_PI * i / Segments;
+                const FVector2D Pt2D = Center2D + FVector2D(FMath::Cos(Ang) * RadiusM, FMath::Sin(Ang) * RadiusM);
+                const FVector WorldPt(Pt2D.X * Metre, Pt2D.Y * Metre, Controller.GetSurfaceZ(Pt2D) * Metre + 10.0);
+                FVector2D Screen;
+                const bool bVis = Controller.ProjectWorldLocationToScreen(WorldPt, Screen);
+                if (bVis && bPrev)
+                {
+                    DrawLine(Prev.X, Prev.Y, Screen.X, Screen.Y, Color, Thickness);
+                }
+                bPrev = bVis;
+                if (bVis) Prev = Screen;
+            }
+        };
+
+        const FRiverfrontCASMission& CAS = Controller.GetCASMission();
+        if (CAS.bIsActive() && CAS.Phase != ERiverfrontCASPhase::Egress)
+        {
+            const float Pulse = 0.55f + 0.30f * FMath::Sin(static_cast<float>(GetWorld()->GetTimeSeconds() * 5.0));
+            const FLinearColor BoxCol(1.0f, 0.68f, 0.18f, Pulse);
+            DrawKillboxRing(CAS.ZoneCenter, CAS.ZoneRadius, BoxCol, 2.2f, 44);
+            DrawKillboxRing(CAS.ZoneCenter, 3.0, FLinearColor(1.0f, 0.84f, 0.36f, 0.80f), 1.6f, 16);
+            FVector2D CenterSc;
+            const FVector CenterW(CAS.ZoneCenter.X * Metre, CAS.ZoneCenter.Y * Metre, Controller.GetSurfaceZ(CAS.ZoneCenter) * Metre + 180.0);
+            if (Controller.ProjectWorldLocationToScreen(CenterW, CenterSc))
+            {
+                const ARiverfrontUnit* Bird = CAS.Apache.Get();
+                const FString Tag = (CAS.Phase == ERiverfrontCASPhase::Ingress)
+                    ? TEXT("CAS KILLBOX // VIPER 1 INGRESS")
+                    : (Bird ? FString::Printf(TEXT("CAS KILLBOX // VIPER 1 ON STATION (HF:%d HYD:%d)"),
+                        Bird->GetApacheHellfireAmmo(), Bird->GetApacheHydraAmmo())
+                        : TEXT("CAS KILLBOX // ACTIVE"));
+                Text(Tag, CenterSc, FLinearColor(1.0f, 0.86f, 0.36f, 1.0f), 0.92f, true);
+            }
+        }
+        if (Controller.IsCASZoneOrderMode())
+        {
+            FVector2D Mouse, Ground;
+            if (Controller.GetMousePosition(Mouse.X, Mouse.Y) && Controller.GetGroundPointAtCursor(Ground))
+            {
+                const FLinearColor AimCol(1.0f, 0.74f, 0.22f, 0.92f);
+                DrawKillboxRing(Ground, 26.0, AimCol, 2.2f, 44);
+                DrawKillboxRing(Ground, 3.0, FLinearColor(0.32f, 0.94f, 0.90f, 0.85f), 1.5f, 16);
+                Text(TEXT("JTAC CAS ENGAGEMENT ZONE (52m) — LMB DESIGNATE"), Mouse + FVector2D(0.0, -24.0), AimCol, 0.94f, true);
             }
         }
     }
@@ -2261,7 +3462,8 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         else
         {
             const FString UnitType = SelectedUnit->IsBlackHawk() ? TEXT("UH-60 BLACK HAWK / M134")
-                : (SelectedUnit->IsApache() ? TEXT("AH-64 APACHE / CHAIN GUN")
+                : (SelectedUnit->IsApache()
+                    ? FString::Printf(TEXT("AH-64 APACHE  |  HF:%d HYD:%d 30MM"), SelectedUnit->GetApacheHellfireAmmo(), SelectedUnit->GetApacheHydraAmmo())
                 : (SelectedUnit->IsTechnical() ? TEXT("TECHNICAL / DSHK 12.7MM")
                 : (SelectedUnit->IsDShK() ? TEXT("DSHK / GUNNER + LOADER")
                 : (SelectedUnit->IsHumvee() ? TEXT("HUMVEE / MK 19") : TEXT("ARMORED VEHICLE")))));
@@ -2847,11 +4049,25 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         const FString& Caption = Controller.GetMortarRadioCaption();
         GetTextSize(Caption, Width, LineHeight, GEngine->GetSmallFont(), 1.0f);
         const float RadioX = Controller.IsSandboxMode() ? 240.0f : 17.0f;
-        const float RadioY = Controller.IsSandboxMode() ? 17.0f : 71.0f;
+        const float RadioY = Controller.IsSandboxMode() ? 74.0f : 71.0f;
         const float RadioScale = FMath::Min(1.06f, FMath::Max(0.0f, Canvas->ClipX - RadioX - 245.0f) / FMath::Max(Width, 1.0f));
         DrawRect(Slate, RadioX, RadioY, Width * RadioScale + 24, 28);
         DrawRect(Cyan, RadioX, RadioY, 2, 28);
         Text(Caption, {RadioX + 12, RadioY + 6}, Pale, RadioScale);
+    }
+    if (!Controller.GetApacheRadioCaption().IsEmpty())
+    {
+        float Width = 0.0f;
+        float LineHeight = 0.0f;
+        const FString& Caption = Controller.GetApacheRadioCaption();
+        GetTextSize(Caption, Width, LineHeight, GEngine->GetSmallFont(), 1.0f);
+        const float RadioX = Controller.IsSandboxMode() ? 240.0f : 17.0f;
+        const float BaseY = Controller.IsSandboxMode() ? 74.0f : 71.0f;
+        const float RadioY = Controller.GetMortarRadioCaption().IsEmpty() ? BaseY : (BaseY + 34.0f);
+        const float RadioScale = FMath::Min(1.06f, FMath::Max(0.0f, Canvas->ClipX - RadioX - 245.0f) / FMath::Max(Width, 1.0f));
+        DrawRect(Slate, RadioX, RadioY, Width * RadioScale + 24, 28);
+        DrawRect(Warm, RadioX, RadioY, 2, 28);
+        Text(Caption, {RadioX + 12, RadioY + 6}, FLinearColor(1.0f, 0.90f, 0.62f, 1.0f), RadioScale);
     }
     const int32 AlliedCount = Controller.GetActiveCount(ERiverfrontSide::Allied);
     const int32 OpforCount = Controller.GetActiveCount(ERiverfrontSide::Opfor);

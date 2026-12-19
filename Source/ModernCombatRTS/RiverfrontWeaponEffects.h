@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "RiverfrontCombat.h"
 
-enum class ERiverfrontShotKind : uint8 { Rifle, Automatic, Armor, Grenade, Mortar, RPG, HandGrenade, SmokeGrenade, AT4 };
+enum class ERiverfrontShotKind : uint8 { Rifle, Automatic, Armor, Grenade, Mortar, RPG, HandGrenade, SmokeGrenade, AT4, Hellfire, HydraRocket };
 
 inline constexpr double RiverfrontAutomaticBeat = 0.058; // Matches the edited firing samples.
 inline constexpr double RiverfrontGrenadeFlight = 0.78;
@@ -28,7 +28,9 @@ struct FRiverfrontShotEffect
             || Kind == ERiverfrontShotKind::RPG
             || Kind == ERiverfrontShotKind::HandGrenade
             || Kind == ERiverfrontShotKind::SmokeGrenade
-            || Kind == ERiverfrontShotKind::AT4;
+            || Kind == ERiverfrontShotKind::AT4
+            || Kind == ERiverfrontShotKind::Hellfire
+            || Kind == ERiverfrontShotKind::HydraRocket;
     }
     double TravelTime() const
     {
@@ -38,6 +40,8 @@ struct FRiverfrontShotEffect
         if (Kind == ERiverfrontShotKind::HandGrenade) return RiverfrontHandGrenadeFlight;
         if (Kind == ERiverfrontShotKind::SmokeGrenade) return RiverfrontSmokeGrenadeFlight;
         if (Kind == ERiverfrontShotKind::RPG) return RiverfrontRPGFlight;
+        if (Kind == ERiverfrontShotKind::Hellfire) return 0.58;
+        if (Kind == ERiverfrontShotKind::HydraRocket) return 0.64;
         return Kind == ERiverfrontShotKind::Armor ? 0.088 : 0.056;
     }
     double ImpactDuration() const

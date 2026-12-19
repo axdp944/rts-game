@@ -19,7 +19,8 @@ enum class ERiverfrontMeleeStyle : uint8
     BayonetThrust,
     KnifeSlash,
     BrassKnuckleBrawl,
-    GroundGrapple
+    GroundGrapple,
+    PistolPointBlank
 };
 enum class ERiverfrontMeleeRescueStyle : uint8
 {
@@ -252,15 +253,27 @@ struct FRiverfrontSoldierVisual
     double DownSideSign = 1.0;
     int32 DeathStyle = 0;
     bool bKilledByBlast = false;
+    // Soldier accountability, Golden Hour CASEVAC, & enemy body-capture state
+    bool bStabilizedAwaitingEvac = false;
+    bool bEvacuated = false;
+    bool bCapturedByEnemy = false;
+    double GoldenHourDeadline = -1.0;
+    bool bBeingDraggedByEnemy = false;
+    bool bDraggingEnemyBody = false;
+    FVector2D DragOriginalPos = FVector2D::ZeroVector;
     // Brutal close-quarters hand-to-hand melee & 2v1 ground-rescue state
     bool bInMelee = false;
+    bool bMeleeContact = false;
     bool bMeleeOnBottom = false;
     bool bMeleeWinner = false;
     bool bMeleeRescuer = false;
+    bool bMeleeRescueExecuting = false;
+    bool bMeleeRescueTargetGround = true;
     ERiverfrontMeleeStyle MeleeStyle = ERiverfrontMeleeStyle::KnifeSlash;
     ERiverfrontMeleeRescueStyle MeleeRescueStyle = ERiverfrontMeleeRescueStyle::None;
     double MeleeStartAt = -10.0;
     double MeleeEndAt = -10.0;
+    double MeleeRescueExecStartAt = -10.0;
     FVector2D MeleeWorldPos = FVector2D::ZeroVector;
     double MeleeFacingYaw = 0.0;
 

@@ -85,6 +85,39 @@ bool ARiverfrontUnit::OrderUnload()
     return true;
 }
 
+bool ARiverfrontUnit::OrderCasevac(ARiverfrontUnit& CasualtySquad)
+{
+    if (!IsBlackHawk() || !IsAlive() || Side != CasualtySquad.Side || !CasualtySquad.HasUnrecoveredCasualties())
+    {
+        return false;
+    }
+    StopOrders();
+    CasevacHomePos = GroundPosition;
+    CasevacTargetSquad = &CasualtySquad;
+    bCasevacReturning = false;
+    CasevacLoadStartAt = -10.0;
+    const FVector2D Perim = CasualtySquad.IsInCasualtyPerimeter()
+        ? CasualtySquad.GetCasualtyPerimeterCenter() : CasualtySquad.GetGroundPosition();
+    const FVector2D BaseDir = (GroundPosition - Perim).GetSafeNormal();
+    const FVector2D ApproachDir = BaseDir.IsNearlyZero() ? FVector2D(-1.0, 0.0) : BaseDir;
+    CasevacLZ = Perim;
+    static constexpr double ProbeAngles[] = {0.0, 35.0, -35.0, 75.0, -75.0, 120.0, -120.0, 180.0};
+    for (double Ang : ProbeAngles)
+    {
+        const FVector2D Cand = Perim + ApproachDir.GetRotated(Ang) * 4.5;
+        if (!Environment || Environment->CanMoveTo(Cand, 0.9f))
+        {
+            CasevacLZ = Cand;
+            break;
+        }
+    }
+    PlanMove(CasevacLZ);
+    ++OrderRevision;
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_CASEVAC_DISPATCHED bird=%s squad=%s lz=(%.1f,%.1f) perim=(%.1f,%.1f)"),
+        *Callsign, *CasualtySquad.GetCallsign(), CasevacLZ.X, CasevacLZ.Y, Perim.X, Perim.Y);
+    return true;
+}
+
 void ARiverfrontUnit::SetEmbarked(bool bInEmbarked, FVector2D DeployPosition)
 {
     bEmbarked = bInEmbarked;
@@ -213,11 +246,46 @@ void ARiverfrontUnit::AnimateBlackHawk(double Now, float DeltaSeconds, const FVe
         Boarding = nullptr;
     }
 
-    const bool bNeedsLanding = (Boarding != nullptr) || bBlackHawkPendingUnload || (Now < BlackHawkDoorHoldUntil);
-    const double TargetAlt = bNeedsLanding ? 0.0 : BlackHawkCruiseAltitude;
-    BlackHawkAltitude = FMath::FInterpTo(BlackHawkAltitude, TargetAlt, DeltaSeconds, 2.2);
+    // Check active Hot-LZ CASEVAC mission state
+    ARiverfrontUnit* CasevacSq = CasevacTargetSquad.Get();
+    if (CasevacSq && !CasevacSq->HasUnrecoveredCasualties())
+    {
+        CasevacTargetSquad.Reset();
+        CasevacSq = nullptr;
+        bCasevacReturning = true;
+        BlackHawkDoorHoldUntil = Now + 0.8;
+    }
+    bool bCasevacAtLZ = false;
+    if (CasevacSq)
+    {
+        const FVector2D Perim = CasevacSq->IsInCasualtyPerimeter()
+            ? CasevacSq->GetCasualtyPerimeterCenter() : CasevacSq->GetGroundPosition();
+        const double DistToLZ = FVector2D::Distance(GroundPosition, CasevacLZ);
+        const double DistToPerim = FVector2D::Distance(GroundPosition, Perim);
+        if (DistToLZ <= 2.5 || DistToPerim <= 9.5)
+        {
+            StopMoving();
+            bCasevacAtLZ = true;
+            // Pause casualty bleedout / Golden Hour expiration while Dustoff is actively landing/loading on the LZ!
+            CasevacSq->HoldCasualtyTimersDuringEvac(DeltaSeconds);
+        }
+        else if (!IsMoving())
+        {
+            const FVector2D Dir = (GroundPosition - Perim).GetSafeNormal();
+            CasevacLZ = Perim + (Dir.IsNearlyZero() ? FVector2D(-1.0, 0.0) : Dir) * 4.5;
+            if (Environment && !Environment->CanMoveTo(CasevacLZ, 0.9f))
+            {
+                CasevacLZ = Perim;
+            }
+            PlanMove(CasevacLZ);
+        }
+    }
 
-    // Open sliding troop doors ONLY when near ground for embark/disembark; keep closed in flight!
+    const bool bNeedsLanding = (Boarding != nullptr) || bBlackHawkPendingUnload || bCasevacAtLZ || (Now < BlackHawkDoorHoldUntil);
+    const double TargetAlt = bNeedsLanding ? 0.0 : BlackHawkCruiseAltitude;
+    BlackHawkAltitude = FMath::FInterpTo(BlackHawkAltitude, TargetAlt, DeltaSeconds, bNeedsLanding ? 3.0 : 2.2);
+
+    // Open sliding troop doors ONLY when near ground for embark/disembark/CASEVAC; keep closed in flight!
     const bool bWantDoorsOpen = bNeedsLanding && BlackHawkAltitude < 0.85;
     BlackHawkDoorSlide = FMath::FInterpTo(BlackHawkDoorSlide, bWantDoorsOpen ? 1.0 : 0.0, DeltaSeconds, 3.6);
     const double DoorX = (BlackHawkDoorClosedX + BlackHawkDoorSlide * BlackHawkDoorOpenSlideM) * BlackHawkCm;
@@ -230,16 +298,50 @@ void ARiverfrontUnit::AnimateBlackHawk(double Now, float DeltaSeconds, const FVe
         BlackHawkStarboardDoor->SetRelativeLocation(FVector(DoorX, 116.0, 148.0));
     }
 
-    // Complete embark or unload once on ground with doors open
-    if (BlackHawkAltitude < 0.25 && BlackHawkDoorSlide > 0.80)
+    // Complete embark, unload, or Hot-LZ CASEVAC casualty extraction once on ground with doors open!
+    if (BlackHawkAltitude < 0.50 && BlackHawkDoorSlide > 0.65)
     {
-        if (bBlackHawkPendingUnload)
+        if (bCasevacAtLZ && CasevacSq)
+        {
+            if (CasevacLoadStartAt < 0.0)
+            {
+                CasevacLoadStartAt = Now;
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_CASEVAC_LZ_TOUCHDOWN bird=%s squad=%s"), *Callsign, *CasevacSq->GetCallsign());
+            }
+            else if ((Now - CasevacLoadStartAt) >= 1.8)
+            {
+                const int32 Extracted = CasevacSq->EvacuateCasualties(Now);
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_CASEVAC_COMPLETE bird=%s squad=%s extracted=%d"),
+                    *Callsign, *CasevacSq->GetCallsign(), Extracted);
+                CasevacTargetSquad.Reset();
+                CasevacLoadStartAt = -10.0;
+                bCasevacReturning = true;
+                BlackHawkDoorHoldUntil = Now + 0.8;
+            }
+        }
+        else if (bBlackHawkPendingUnload)
         {
             CompleteUnload(Now);
         }
         else if (Boarding && FVector2D::Distance(Boarding->GetGroundPosition(), GroundPosition) <= BlackHawkBoardingRadiusM)
         {
             CompleteEmbark(*Boarding, Now);
+        }
+    }
+
+    // After CASEVAC lift-off back to cruise altitude, fly back to staging base!
+    if (bCasevacReturning && BlackHawkAltitude >= BlackHawkCruiseAltitude * 0.80)
+    {
+        if (FVector2D::Distance(GroundPosition, CasevacHomePos) > 4.0)
+        {
+            if (!IsMoving())
+            {
+                PlanMove(CasevacHomePos);
+            }
+        }
+        else
+        {
+            bCasevacReturning = false;
         }
     }
 

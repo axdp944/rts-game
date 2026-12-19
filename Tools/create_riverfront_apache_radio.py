@@ -1,0 +1,246 @@
+"""Generate authentic US Army AH-64 Apache pilot ('Viper-1') cockpit radio voice lines
+via Gemini 3.8 Flash TTS, apply aviation UHF/VHF cockpit radio DSP via ffmpeg + pure-Python
+PTT click / squelch / cockpit hum (no numpy required), and write 48 kHz 16-bit mono PCM WAV
+files to Tools/RiverfrontAudio/ApacheRadio/.
+
+Run with:
+  python Tools/create_riverfront_apache_radio.py
+"""
+
+from __future__ import annotations
+
+import array
+import base64
+import math
+import os
+import random
+import subprocess
+import wave
+from pathlib import Path
+
+from google import genai
+
+ROOT = Path(__file__).resolve().parents[1]
+ENV_FILE = ROOT / ".env"
+OUT_DIR = ROOT / "Tools" / "RiverfrontAudio" / "ApacheRadio"
+FFMPEG = ROOT / "Intermediate" / "RiverfrontMedia" / "imageio_ffmpeg" / "binaries" / "ffmpeg-win-x86_64-v9.0.2.exe"
+MODEL = "gemini-3.8-flash-tts"
+
+LINES = [
+    (
+        "SW_AR_OnStation",
+        "This is Viper-1 on station.",
+        "Calm, professional US Army AH-64 Apache pilot speaking clearly into a helmet boom mic over cockpit radio, crisp matter-of-fact aviation cadence",
+    ),
+    (
+        "SW_AR_TargetsSpotted",
+        "Viper-1, targets spotted.",
+        "Focused, cool-headed US Army Apache attack helicopter pilot reporting visual contact over tactical radio, steady military brevity",
+    ),
+    (
+        "SW_AR_Technical",
+        "Viper-1, enemy technical spotted. Engaging.",
+        "Confident, sharp US Army Apache pilot calling out a hostile gun truck before rolling into a dive attack, crisp cockpit radio delivery",
+    ),
+    (
+        "SW_AR_Infantry",
+        "Viper-1, enemy infantry in the open. Engaging.",
+        "Focused, decisive US Army Apache pilot lining up an attack run over helmet radio, steady and authoritative",
+    ),
+    (
+        "SW_AR_Armor",
+        "Viper-1, enemy armor spotted. Engaging.",
+        "Focused, intense US Army Apache pilot locking onto an enemy armored vehicle for a Hellfire launch, calm controlled cockpit radio voice",
+    ),
+    (
+        "SW_AR_HitStabilizers",
+        "Viper-1, we're hit! Stabilizers are damaged. Returning to base.",
+        "Urgent, tense US Army helicopter pilot reacting to anti-aircraft fire hitting the aircraft, controlled adrenaline while pulling out of the fight over radio",
+    ),
+    (
+        "SW_AR_HitHydraulics",
+        "Viper-1, we're hit! Hydraulic pressure is dropping. Returning to base.",
+        "Urgent, strained US Army helicopter pilot reporting battle damage and caution alarms in the cockpit while breaking off over radio, tense but disciplined",
+    ),
+    (
+        "SW_AR_OutOfAmmo",
+        "Viper-1, that's all folks. We're out of ammo. Returning to base.",
+        "Dry, confident, slightly wry US Army Apache pilot signing off Winchester after emptying ordnance, relaxed crisp cockpit radio delivery",
+    ),
+    (
+        "SW_AR_LowFuel",
+        "Viper-1, running low on fuel. Returning to base.",
+        "Calm, businesslike US Army Apache pilot calling bingo fuel over tactical radio, clear steady aviation cadence",
+    ),
+]
+
+
+def load_api_key() -> str:
+    if ENV_FILE.is_file():
+        for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip() == "GEMINI_API_KEY":
+                val = v.strip().strip('"').strip("'")
+                if val:
+                    return val
+    val = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not val:
+        raise RuntimeError("GEMINI_API_KEY is empty in .env and environment.")
+    return val
+
+
+def process_cockpit_radio(raw_wav: Path, dst_wav: Path, seed: int) -> None:
+    """Apply authentic UHF helicopter cockpit radio bandpass/compression + PTT clicks & squelch."""
+    filtered = dst_wav.with_name(f"_flt_{dst_wav.name}")
+    af = (
+        "highpass=f=360,lowpass=f=3200,"
+        "equalizer=f=1850:t=q:w=1.3:g=5.5,"
+        "acompressor=threshold=-22dB:ratio=4.5:attack=6:release=55:makeup=4dB,"
+        "asoftclip=type=tanh:param=1.5,"
+        "highpass=f=320,lowpass=f=3250,"
+        "alimiter=limit=0.88"
+    )
+    subprocess.run(
+        [str(FFMPEG), "-y", "-i", str(raw_wav), "-af", af, "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", str(filtered)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    raw_wav.unlink(missing_ok=True)
+
+    with wave.open(str(filtered), "rb") as wf:
+        rate = wf.getframerate()
+        samples = array.array("h")
+        samples.frombytes(wf.readframes(wf.getnframes()))
+    filtered.unlink(missing_ok=True)
+
+    # Trim dead silence, keep crisp speech envelope
+    thresh = 160
+    start_i = 0
+    for i, s in enumerate(samples):
+        if abs(s) > thresh:
+            start_i = max(0, i - int(0.035 * rate))
+            break
+    end_i = len(samples)
+    for i in range(len(samples) - 1, -1, -1):
+        if abs(samples[i]) > thresh:
+            end_i = min(len(samples), i + int(0.065 * rate))
+            break
+    voice = samples[start_i:end_i] if end_i > start_i else samples
+
+    lead = int(0.055 * rate)
+    tail = int(0.095 * rate)
+    total = lead + len(voice) + tail
+    rng = random.Random(seed)
+    out = array.array("h", [0] * total)
+    release_t = (lead + len(voice)) / rate
+    end_t = (total - 1) / rate
+    lp_noise = 0.0
+    hp_noise = 0.0
+
+    for i in range(total):
+        t = i / rate
+        v = (voice[i - lead] / 32768.0) if (lead <= i < lead + len(voice)) else 0.0
+        # Simple 1-pole band-limited radio static
+        wn = rng.uniform(-1.0, 1.0)
+        lp_noise += 0.38 * (wn - lp_noise)
+        hp_noise += 0.14 * (lp_noise - hp_noise)
+        hiss = lp_noise - hp_noise
+
+        # Subtle AH-64 cockpit background hum + turbine whine
+        rotor_mod = 0.5 + 0.5 * math.sin(2.0 * math.pi * 19.2 * t)
+        cockpit = 0.011 * rotor_mod * math.sin(2.0 * math.pi * 385.0 * t) + 0.006 * math.sin(2.0 * math.pi * 1920.0 * t)
+
+        # PTT key-in burst & release squelch tail
+        noise_env = 0.014 + 0.11 * math.exp(-t / 0.012)
+        if t >= release_t:
+            dt = t - release_t
+            noise_env += 0.16 * math.exp(-dt / 0.025)
+        click = 0.14 * math.cos(2.0 * math.pi * 720.0 * t) * math.exp(-t / 0.004)
+        if t >= release_t:
+            dt = t - release_t
+            click += 0.11 * math.cos(2.0 * math.pi * 880.0 * dt) * math.exp(-dt / 0.005)
+
+        val = v + cockpit + hiss * noise_env + click
+        fade = min(1.0, t / 0.002, max(0.0, (end_t - t) / 0.010))
+        val = max(-0.96, min(0.96, val * fade))
+        out[i] = int(round(val * 32767.0))
+
+    with wave.open(str(dst_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(out.tobytes())
+
+
+def create_pilot_persona(client: genai.Client) -> str:
+    try:
+        created = client.voices.create(
+            store=True,
+            voice={
+                "model": MODEL,
+                "type": "prompted",
+                "display_name": "US Army Apache Pilot Viper-1",
+                "gender": "male",
+                "language_code": "en-US",
+                "prompted": {
+                    "input": (
+                        "A 32-year-old US Army AH-64 Apache attack helicopter pilot with a crisp, "
+                        "confident, steady American baritone voice, speaking clearly and concisely "
+                        "into a cockpit helmet boom microphone over military aviation radio."
+                    )
+                },
+            },
+        )
+        print(f"Designed Viper-1 voice -> {created.id}", flush=True)
+        return created.id
+    except Exception as exc:
+        print(f"Voice Design fallback ({exc}); using built-in voice 'Orus'", flush=True)
+        return "Orus"
+
+
+def synthesize_line(client: genai.Client, voice_id: str, name: str, text: str, style: str, seed: int) -> Path:
+    interaction = client.interactions.create(
+        model=MODEL,
+        input=[{
+            "type": "user_input",
+            "content": [{
+                "type": "text",
+                "text": text,
+                "annotations": [{
+                    "type": "speech_metadata",
+                    "style": style,
+                }],
+            }],
+        }],
+        response_format={"type": "audio"},
+        generation_config={
+            "speech_config": [{"voice": voice_id}],
+        },
+    )
+    audio = interaction.output_audio
+    if not audio or not audio.data:
+        raise RuntimeError(f"No audio returned for {name} (status={interaction.status})")
+    raw_path = OUT_DIR / f"_tmp_{name}.wav"
+    dst_path = OUT_DIR / f"{name}.wav"
+    raw_path.write_bytes(base64.b64decode(audio.data))
+    process_cockpit_radio(raw_path, dst_path, seed)
+    print(f"Generated {dst_path.name}: {text}", flush=True)
+    return dst_path
+
+
+def main() -> None:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    api_key = load_api_key()
+    client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+    voice_id = create_pilot_persona(client)
+    for idx, (name, text, style) in enumerate(LINES, start=1):
+        synthesize_line(client, voice_id, name, text, style, seed=4100 + idx * 37)
+    print(f"All {len(LINES)} Viper-1 cockpit radio WAVs generated in {OUT_DIR}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

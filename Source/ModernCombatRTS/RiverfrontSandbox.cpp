@@ -307,7 +307,7 @@ void ARiverfrontController::RotateSandboxPropOrientation()
 
 void ARiverfrontController::CancelSandboxPlacement()
 {
-    if (bSandboxPlacing || bSandboxPlacingWall || bSandboxPlacingConcealment || bBoundOrderMode || bFragOrderMode || bSmokeOrderMode || bSuppressOrderMode)
+    if (bSandboxPlacing || bSandboxPlacingWall || bSandboxPlacingConcealment || bBoundOrderMode || bFragOrderMode || bSmokeOrderMode || bSuppressOrderMode || bAT4OrderMode || bCASZoneOrderMode)
     {
         bSandboxPlacing = false;
         bSandboxPlacingWall = false;
@@ -316,6 +316,8 @@ void ARiverfrontController::CancelSandboxPlacement()
         bFragOrderMode = false;
         bSmokeOrderMode = false;
         bSuppressOrderMode = false;
+        bAT4OrderMode = false;
+        bCASZoneOrderMode = false;
         Notice.Reset();
     }
 }
@@ -323,9 +325,19 @@ void ARiverfrontController::CancelSandboxPlacement()
 void ARiverfrontController::ClearAllSandboxUnits()
 {
     CancelMortarMission();
+    CASMission = FRiverfrontCASMission();
+    QRFMission = FRiverfrontQRFMission();
+    bCASZoneOrderMode = false;
     PendingShots.Reset();
     PendingBulletImpacts.Reset();
     PendingGrenades.Reset();
+    PendingApacheRockets.Reset();
+    PendingApacheFlares.Reset();
+    ApacheRadioQueue.Reset();
+    ApacheRadioCaption.Reset();
+    ApacheRadioUntil = 0.0;
+    ApacheRadioTail = 0.0;
+    ActiveBodyCaptures.Reset();
     ShotEffects.Reset();
     if (BulletPuffSystem)
     {

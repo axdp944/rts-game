@@ -44,7 +44,9 @@ void ARiverfrontUnit::BuildSupportUnit()
         checkf(Mesh, TEXT("Missing support mesh %s"), Name);
         MeshPart(Mesh, nullptr, FTransform::Identity, Parent);
     };
-    SupportBody = Pivot(GetRootComponent(), {0, 0, IsApache() ? ApacheAltitude : 0});
+    ApacheCurrentAltitude = bAIControlledAsset ? 24.0 : ApacheAltitude;
+    ApacheTargetAltitude = ApacheCurrentAltitude;
+    SupportBody = Pivot(GetRootComponent(), {0, 0, IsApache() ? ApacheCurrentAltitude : 0});
     SupportYaw = Pivot(SupportBody, FVector::ZeroVector);
     if (IsApache())
     {
@@ -189,6 +191,92 @@ void ARiverfrontUnit::UpdateDShKCrew(double Kick)
     DShKGunner->MarkRefreshTransformDirty();
 }
 
+void ARiverfrontUnit::SetApacheFlightProfile(double TargetAltM, double PitchBiasDeg, bool bDamagedWobble,
+    bool bSnapAltitude, double TargetSpeed, double MaxYawRateDeg, bool bArriveSoft)
+{
+    ApacheTargetAltitude = FMath::Clamp(TargetAltM, 12.0, 46.0);
+    ApacheClimbPitchBias = FMath::Clamp(PitchBiasDeg, -14.0, 10.0);
+    ApacheTargetSpeed = FMath::Clamp(TargetSpeed, 3.5, 26.0);
+    ApacheMaxYawRateDeg = FMath::Clamp(MaxYawRateDeg, 12.0, 48.0);
+    bApacheDamagedWobble = bDamagedWobble;
+    bApacheArriveSoft = bArriveSoft;
+    if (bSnapAltitude)
+    {
+        ApacheCurrentAltitude = ApacheTargetAltitude;
+        ApacheCurrentSpeed = ApacheTargetSpeed;
+        ApacheLongAccel = 0.0;
+        ApacheYawRateDeg = 0.0;
+        const double YawRad = FMath::DegreesToRadians(GetActorRotation().Yaw);
+        const FVector2D Fwd(FMath::Cos(YawRad), FMath::Sin(YawRad));
+        ApacheVelocity2D = Fwd * ApacheTargetSpeed;
+        ApacheAccel2D = FVector2D::ZeroVector;
+        ApacheForwardSpeed = ApacheTargetSpeed;
+        ApacheSideSpeed = 0.0;
+        ApacheForwardAccel = 0.0;
+        ApacheSideAccel = 0.0;
+        if (SupportBody && IsApache())
+        {
+            SupportBody->SetRelativeLocation(FVector(0.0, 0.0, ApacheCurrentAltitude * 100.0));
+        }
+    }
+}
+
+void ARiverfrontUnit::SetApacheAimTarget(bool bEnable, FVector2D AimPos)
+{
+    bApacheHasAimOverride = bEnable;
+    if (bEnable)
+    {
+        ApacheAimOverridePos = AimPos;
+    }
+}
+
+double ARiverfrontUnit::GetApacheSideslipDeg() const
+{
+    if (ApacheCurrentSpeed < 1.0)
+    {
+        return 0.0;
+    }
+    const double VelYaw = FVector(ApacheVelocity2D.X, ApacheVelocity2D.Y, 0.0).Rotation().Yaw;
+    return FRotator::NormalizeAxis(VelYaw - GetActorRotation().Yaw);
+}
+
+double ARiverfrontUnit::GetTargetAngleOffNoseDeg(FVector2D TargetPos2D) const
+{
+    const FVector2D To = TargetPos2D - GroundPosition;
+    if (To.IsNearlyZero())
+    {
+        return 0.0;
+    }
+    const double TargetYaw = FVector(To.X, To.Y, 0.0).Rotation().Yaw;
+    return FMath::Abs(FRotator::NormalizeAxis(TargetYaw - GetActorRotation().Yaw));
+}
+
+FVector ARiverfrontUnit::GetApacheWeaponLaunchPos(bool bHellfire, bool bStarboard) const
+{
+    if (!SupportBody)
+    {
+        return CombatAimPoint();
+    }
+    // AH-64 stub-wing pylon positions in SupportBody local cm:
+    // Outer wing rail (AGM-114 Hellfire) vs inboard 19-tube M261 rocket pod (Hydra-70 2.75")
+    const double SideSign = bStarboard ? 1.0 : -1.0;
+    const FVector LocalOffset = bHellfire
+        ? FVector(155.0, SideSign * 245.0, 145.0)
+        : FVector(178.0, SideSign * 175.0, 148.0);
+    return SupportBody->GetComponentTransform().TransformPosition(LocalOffset);
+}
+
+FVector ARiverfrontUnit::GetApacheFlareDispenserPos(bool bStarboard) const
+{
+    if (!SupportBody)
+    {
+        return CombatAimPoint();
+    }
+    // AH-64 tail-boom M130 IR flare dispenser buckets (port & starboard aft boom)
+    const double SideSign = bStarboard ? 1.0 : -1.0;
+    return SupportBody->GetComponentTransform().TransformPosition(FVector(-560.0, SideSign * 68.0, 132.0));
+}
+
 FVector ARiverfrontUnit::FireSupportVisual(const ARiverfrontUnit& Target, double Now)
 {
     AimSupportWeapon(Target);
@@ -207,16 +295,41 @@ void ARiverfrontUnit::AnimateSupportUnit(double Now, float DeltaSeconds, const F
         SupportRotorAngle = FMath::Fmod(SupportRotorAngle + DeltaSeconds * 910, 360.0);
         SupportMainRotor->SetRelativeRotation(FRotator(0, SupportRotorAngle, 0));
         SupportTailRotor->SetRelativeRotation(FRotator(SupportRotorAngle * 2.8, 0, 0));
-        SupportBodyPitch = FMath::FInterpTo(SupportBodyPitch, Direction.IsNearlyZero() ? 0.0 : -5.5, DeltaSeconds, 3.0);
-        SupportBody->SetRelativeLocation(FVector(0, 0, (ApacheAltitude + .10 * FMath::Sin(Now * 2.1)) * 100));
-        SupportBody->SetRelativeRotation(FRotator(SupportBodyPitch, 0, Direction.IsNearlyZero() ? 1.0 * FMath::Sin(Now) : 0));
+        const double PrevAlt = ApacheCurrentAltitude;
+        ApacheCurrentAltitude = FMath::FInterpTo(ApacheCurrentAltitude, ApacheTargetAltitude, DeltaSeconds, 1.9);
+        const double ClimbRateMps = (DeltaSeconds > 1e-4f) ? ((ApacheCurrentAltitude - PrevAlt) / DeltaSeconds) : 0.0;
+        const double CurYaw = GetActorRotation().Yaw;
+        const double YawRateDeg = (DeltaSeconds > 1e-4f) ? (FRotator::NormalizeAxis(CurYaw - SupportPrevYaw) / DeltaSeconds) : 0.0;
+        SupportPrevYaw = CurYaw;
+        const bool bFlying = bAIControlledAsset ? (ApacheCurrentSpeed > 0.6) : !Direction.IsNearlyZero();
+        // Authentic rotorcraft disc-tilt aerodynamics:
+        //   - Body-frame forward speed drives progressive NOSE-DOWN pitch (-0.85 deg per u/s -> -6 deg slow, -15 deg cruise, -20 deg fast dive!)
+        //   - Longitudinal rotor-disc acceleration tilts nose steeper down; ONLY active braking (ApacheForwardAccel < 0) flares nose upward!
+        //   - Collective lift handles climb smoothly without pitching nose up in forward flight!
+        //   - Lateral rotor-disc acceleration (ApacheSideAccel) + sideslip + turn rate bank the rotor disc organically into every turn & strafe!
+        const double FwdSpd = bAIControlledAsset ? ApacheForwardSpeed : (bFlying ? ApacheCurrentSpeed : 0.0);
+        const double FwdAcc = bAIControlledAsset ? ApacheForwardAccel : ApacheLongAccel;
+        const double SpeedNoseDown = FMath::Clamp(-0.85 * FwdSpd, -21.0, 7.0);
+        const double AccelCyclicPitch = FMath::Clamp(-1.65 * FwdAcc, -5.5, 13.0);
+        const double ClimbCollectivePitch = FMath::Clamp(ClimbRateMps * 0.28, -2.5, 2.8);
+        const double GoalPitch = FMath::Clamp(SpeedNoseDown + AccelCyclicPitch + ClimbCollectivePitch + ApacheClimbPitchBias, -24.0, 13.0);
+        const double WobbleRoll = bApacheDamagedWobble ? (6.5 * FMath::Sin(Now * 5.4) + 3.0 * FMath::Cos(Now * 9.1)) : 0.0;
+        const double ActiveYawRate = bAIControlledAsset ? ApacheYawRateDeg : YawRateDeg;
+        const double RawRoll = bAIControlledAsset
+            ? (ApacheSideAccel * 2.15 + ApacheSideSpeed * 0.50 + ActiveYawRate * 0.45)
+            : (bFlying ? (ActiveYawRate * 1.15) : (1.0 * FMath::Sin(Now)));
+        const double GoalRoll = FMath::Clamp(RawRoll, -32.0, 32.0) + WobbleRoll;
+        SupportBodyPitch = FMath::FInterpTo(SupportBodyPitch, GoalPitch, DeltaSeconds, 2.8);
+        SupportBodyRoll = FMath::FInterpTo(SupportBodyRoll, GoalRoll, DeltaSeconds, 3.0);
+        SupportBody->SetRelativeLocation(FVector(0, 0, (ApacheCurrentAltitude + .12 * FMath::Sin(Now * 2.1)) * 100));
+        SupportBody->SetRelativeRotation(FRotator(SupportBodyPitch, 0, SupportBodyRoll));
         if (ApacheRotorAudio && ApacheRotorAudio->IsPlaying())
         {
-            const bool bFlying = !Direction.IsNearlyZero();
-            ApacheRotorAudio->SetPitchMultiplier(FMath::FInterpTo(ApacheRotorAudio->PitchMultiplier, bFlying ? 1.07f : 1.00f, DeltaSeconds, 2.5f));
-            ApacheRotorAudio->SetVolumeMultiplier(FMath::FInterpTo(ApacheRotorAudio->VolumeMultiplier, bFlying ? 0.35f : 0.26f, DeltaSeconds, 2.5f));
+            const float LoadFactor = FMath::Clamp(static_cast<float>(ApacheCurrentSpeed / 22.0 + ApacheAccel2D.Size() / 18.0), 0.0f, 1.2f);
+            ApacheRotorAudio->SetPitchMultiplier(FMath::FInterpTo(ApacheRotorAudio->PitchMultiplier, 0.99f + 0.11f * LoadFactor, DeltaSeconds, 2.5f));
+            ApacheRotorAudio->SetVolumeMultiplier(FMath::FInterpTo(ApacheRotorAudio->VolumeMultiplier, 0.28f + 0.10f * LoadFactor, DeltaSeconds, 2.5f));
         }
-        if (AttackTarget && AttackTarget->IsAlive() && Direction.IsNearlyZero())
+        if (AttackTarget && AttackTarget->IsAlive() && !bFlying && !bAIControlledAsset)
         {
             const FVector2D To = AttackTarget->GroundPosition - GroundPosition;
             SetActorRotation(FMath::RInterpTo(GetActorRotation(), FVector(To.X, To.Y, 0).Rotation(), DeltaSeconds, 3.0f));

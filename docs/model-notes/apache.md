@@ -196,3 +196,13 @@ Intermediate/ApacheArtPython/Scripts/python.exe Tools/package_riverfront_apache_
 ```
 
 The preview has no gameplay damage or Unreal import. Combined gun/rocket review, audio, production sockets, collisions and LOD/performance work remain future tasks. Original references and new review media are recorded in the ignored local archive manifest, linked from the model reference index.
+
+## Dedicated AGM-114 Hellfire, Hydra-70 2.75" Rocket & IR Countermeasure Flares — 2026-12-19
+
+Replaced placeholder AT-4 rocket reuse on AH-64 aerial ordnance with two dedicated Blender-authored 3D StaticMeshes and added precautionary M206/MJU-7 IR countermeasure flares:
+
+- **`SM_AGM114_Hellfire`** (`/Game/Riverfront/SupportUnits/SM_AGM114_Hellfire`): 1.63 m × 0.178 m matte-black body, optical gold/amber hemispherical laser seeker dome + bronze collar, yellow HE warhead band, brown rocket motor band, 4 nose strakes, 4 long cruciform wings, 4 tail fins, and glowing recessed titanium nozzle.
+- **`SM_Hydra70_Rocket`** (`/Game/Riverfront/SupportUnits/SM_Hydra70_Rocket`): 1.38 m × 0.070 m pointed steel M423 fuze, olive-drab M151 warhead with yellow HE band, brushed aluminum Mk 66 motor tube, and 3 deployed tail stabilizer fins.
+- **Propulsion & Pylon Blast**: Both weapons fire purely in 3D via `ARiverfrontRPGRocket::LaunchHellfire` / `LaunchHydra` with sustained streaming motor flames, dense billowing 3D exhaust smoke plumes, and fiery front-and-rear stub-wing pylon/pod blasts (flat 2D HUD line overlays removed).
+- **Precautionary IR Flares**: `ARiverfrontCountermeasureFlare` (`RiverfrontFlare.h/.cpp`) dispensed from port/starboard tail-boom ejectors (`SW_FlarePop01/02`) during nose-up climb-out and egress with ballistic drag arcs, incandescent magnesium cores, and lingering white smoke ribbons (ready for future MANPADS/SAM threats).
+- **Source, Import & Archive**: Authored via [create_riverfront_apache_ordnance.py](../../Tools/create_riverfront_apache_ordnance.py), imported via [import_riverfront_apache_ordnance.py](../../Tools/import_riverfront_apache_ordnance.py), GLBs saved under `SourceAssets/Riverfront/ApacheOrdnance/`, and studio + in-game review stills archived in [Ordnance & flare review 01](../../ReferenceArchive/Riverfront/Apache/ordnance-review-01/). Procedural PBR geometry authored from standard AGM-114K/R and Hydra-70 Mk 66/M151 dimensions; no external photograph pixels incorporated.

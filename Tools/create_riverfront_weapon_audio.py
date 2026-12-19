@@ -58,6 +58,31 @@ RECORDED_FILES = [
     "SW_HumveeEngineHigh.wav",
     "SW_TechnicalEngineLow.wav",
     "SW_TechnicalEngineHigh.wav",
+    # Close-quarters hand-to-hand vocals (US Infantry + Taliban Allahu Akbar)
+    "SW_USMelee01.wav",
+    "SW_USMelee02.wav",
+    "SW_USMelee03.wav",
+    "SW_USMelee04.wav",
+    "SW_USMelee05.wav",
+    "SW_USMelee06.wav",
+    "SW_USMeleeRescue01.wav",
+    "SW_USMeleeRescue02.wav",
+    "SW_OpforMelee01.wav",
+    "SW_OpforMelee02.wav",
+    "SW_OpforMelee03.wav",
+    "SW_OpforMelee04.wav",
+    "SW_OpforMelee05.wav",
+    "SW_OpforMelee06.wav",
+    "SW_OpforMelee07.wav",
+    "SW_OpforMelee08.wav",
+    "SW_OpforMelee09.wav",
+    # Non-speech close-quarters vocal bursts (grunts, grappling exertion, death cries)
+    "SW_MeleeGrunt01.wav",
+    "SW_MeleeGrunt02.wav",
+    "SW_MeleeGrunt03.wav",
+    "SW_MeleeDeath01.wav",
+    "SW_MeleeDeath02.wav",
+    "SW_MeleeDeath03.wav",
 ]
 
 recordings = Path(__file__).resolve().with_name("RiverfrontAudio")

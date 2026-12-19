@@ -103,10 +103,15 @@ struct FRiverfrontMeleeDuel
     bool bAWins = true;
     bool bMidBarkPlayed = false;
     bool bRescueImpactPlayed = false;
+    bool bRescuerArrived = false;
+    bool bAttackerKilledByRescue = false;
+    bool bVictimReleased = false;
+    bool bSecondPistolShotPlayed = false;
     FVector2D CenterPos = FVector2D::ZeroVector;
     double StartAt = 0.0;
     double EndAt = 0.0;
     double RescueStartAt = 0.0;
+    double RescueExecStartAt = -10.0;
 };
 
 struct FRiverfrontMeleeBark
@@ -116,6 +121,110 @@ struct FRiverfrontMeleeBark
     FLinearColor Color = FLinearColor::White;
     double CreatedAt = 0.0;
     double ExpiresAt = 0.0;
+};
+
+struct FRiverfrontBodyCapture
+{
+    TWeakObjectPtr<ARiverfrontUnit> OpforUnit;
+    int32 OpforSoldier = INDEX_NONE;
+    TWeakObjectPtr<ARiverfrontUnit> VictimUnit;
+    int32 VictimSoldier = INDEX_NONE;
+    FVector2D OriginPos = FVector2D::ZeroVector;
+    FVector2D ExtractDest = FVector2D::ZeroVector;
+    double StartedAt = 0.0;
+};
+
+enum class ERiverfrontCASPhase : uint8 { Inactive, Ingress, OrbitEngage, Egress };
+enum class ERiverfrontApachePassPhase : uint8 { HighApproach, DiveAttack, PullUpBreak, SwingAround };
+enum class ERiverfrontApacheAttackStyle : uint8 { DivingFire, RunningFire, StandoffHoverPop };
+enum class ERiverfrontQRFPhase : uint8 { Inactive, Ingress, EngageRelieve, Egress };
+enum class EApacheRadioEvent : uint8
+{
+    OnStation,
+    TargetsSpotted,
+    Technical,
+    Infantry,
+    Armor,
+    HitStabilizers,
+    HitHydraulics,
+    OutOfAmmo,
+    LowFuel,
+    Count
+};
+
+struct FRiverfrontQueuedApacheRadio
+{
+    EApacheRadioEvent Event = EApacheRadioEvent::OnStation;
+    double At = 0.0;
+    double Duration = 1.8;
+};
+
+struct FRiverfrontPendingApacheFlare
+{
+    TWeakObjectPtr<ARiverfrontUnit> Apache;
+    bool bStarboard = false;
+    double FireAt = 0.0;
+};
+
+struct FRiverfrontCASMission
+{
+    ERiverfrontCASPhase Phase = ERiverfrontCASPhase::Inactive;
+    ERiverfrontApachePassPhase PassPhase = ERiverfrontApachePassPhase::HighApproach;
+    ERiverfrontApacheAttackStyle AttackStyle = ERiverfrontApacheAttackStyle::DivingFire;
+    TWeakObjectPtr<ARiverfrontUnit> Apache;
+    TWeakObjectPtr<ARiverfrontUnit> JTACSquad;
+    TWeakObjectPtr<ARiverfrontUnit> CurrentPassTarget;
+    TWeakObjectPtr<ARiverfrontUnit> LastAnnouncedTarget;
+    FVector2D ZoneCenter = FVector2D::ZeroVector;
+    FVector2D PassAttackDir = FVector2D(1.0, 0.0);
+    FVector2D PullUpGoal = FVector2D::ZeroVector;
+    FVector2D RepositionMidPt = FVector2D::ZeroVector;
+    FVector2D NextAttackIP = FVector2D::ZeroVector;
+    bool bPassedRepositionMid = false;
+    double ZoneRadius = 26.0; // 52 m tactical radius Killbox
+    double OrbitAngleRad = 0.0;
+    double OrbitDir = 1.0;
+    double BreakTurnSign = 1.0;
+    double LastAttackBearingRad = PI;
+    double PassHoverStrafeSign = 1.0;
+    double PassCruiseAltM = 36.0;
+    double PassFloorAltM = 21.5;
+    double StartedAt = -100.0;
+    double PassPhaseStartedAt = -100.0;
+    double OnStationUntil = -100.0;
+    double ZoneClearSince = -100.0;
+    double CooldownUntil = -100.0;
+    double LastFlightTelemetryAt = -100.0;
+    int32 PassCount = 0;
+    int32 PassWeaponsFired = 0;
+    bool bOnStationRadioSent = false;
+    bool bSpottedRadioSent = false;
+    FVector2D EgressPoint = FVector2D::ZeroVector;
+    bool bIsActive() const { return Phase != ERiverfrontCASPhase::Inactive; }
+};
+
+struct FRiverfrontQRFMission
+{
+    ERiverfrontQRFPhase Phase = ERiverfrontQRFPhase::Inactive;
+    TArray<TWeakObjectPtr<ARiverfrontUnit>> Vehicles;
+    TWeakObjectPtr<ARiverfrontUnit> TargetSquad;
+    FVector2D RallyCenter = FVector2D::ZeroVector;
+    FVector2D EgressPoint = FVector2D::ZeroVector;
+    double StartedAt = -100.0;
+    double OnStationUntil = -100.0;
+    double NextRepositionAt = -100.0;
+    double AreaClearSince = -100.0;
+    double CooldownUntil = -100.0;
+    int32 ManeuverIndex = 0;
+    bool bIsActive() const { return Phase != ERiverfrontQRFPhase::Inactive; }
+};
+
+struct FRiverfrontPendingApacheRocket
+{
+    TWeakObjectPtr<ARiverfrontUnit> Apache;
+    TWeakObjectPtr<ARiverfrontUnit> Target;
+    FVector2D AimCenter = FVector2D::ZeroVector;
+    double FireAt = 0.0;
 };
 
 UCLASS()
@@ -136,7 +245,24 @@ public:
     const ARiverfrontUnit* GetSelected() const { return Selected; }
     const TArray<FRiverfrontShotEffect>& GetShotEffects() const { return ShotEffects; }
     const TArray<FRiverfrontPendingGrenade>& GetPendingGrenades() const { return PendingGrenades; }
+    const TArray<FRiverfrontMeleeDuel>& GetActiveMeleeDuels() const { return ActiveMeleeDuels; }
     const TArray<FRiverfrontMeleeBark>& GetMeleeBarks() const { return MeleeBarks; }
+    const TArray<FRiverfrontBodyCapture>& GetActiveBodyCaptures() const { return ActiveBodyCaptures; }
+    void GetUSAccountabilityTotals(int32& OutWIA, int32& OutEvac, int32& OutKIA, int32& OutCaptured, bool& OutBodyBeingSeized) const;
+    void CallCasevacSupport();
+    void CallQRFSupport();
+    void CallCASSupport();
+    void ToggleCASZoneOrderMode();
+    bool DesignateCASZone(FVector2D ZoneCenter);
+    bool IsCASZoneOrderMode() const { return bCASZoneOrderMode; }
+    const FRiverfrontCASMission& GetCASMission() const { return CASMission; }
+    const FRiverfrontQRFMission& GetQRFMission() const { return QRFMission; }
+    void ToggleExtractIntent();
+    void SetSelectedCommanderIntent(ERiverfrontCommanderIntent Intent);
+    bool HasAvailableCasevac() const;
+    bool HasAvailableQRF() const;
+    bool HasAvailableCAS() const;
+    float GetMeleeCinematicBlend() const { return MeleeCinematicBlend; }
     int32 GetActiveCount(ERiverfrontSide Side) const;
     bool HasCombatStarted() const { return bOppositionAlerted; }
     bool HasEncounterEnded() const { return bEncounterEnded; }
@@ -150,6 +276,9 @@ public:
     bool IsSandboxMode() const;
     bool IsAfghanVillageMode() const { return Environment && Environment->IsAfghanVillage(); }
     bool IsProgressDemoCapture() const { return bCaptureProgressDemo; }
+    bool IsCQCShowcaseCapture() const { return bCaptureCQCShowcase || bCaptureRescueProof; }
+    bool IsCASQRFProofCapture() const { return bCaptureCASQRFProof; }
+    bool IsAccountabilityProofCapture() const { return bCaptureAccountabilityProof; }
     double GetSandboxSize() const;
     bool IsSandboxAIEnabled() const { return bSandboxAIEnabled; }
     bool IsSandboxPlacing() const { return bSandboxPlacing; }
@@ -179,6 +308,7 @@ public:
     FString GetMortarStatus() const;
     bool GetMortarAimPoint(FVector& Point) const;
     const FString& GetMortarRadioCaption() const { return MortarRadioCaption; }
+    const FString& GetApacheRadioCaption() const { return ApacheRadioCaption; }
     void TriggerCameraShake(const FVector& WorldPosCm, float Strength);
     void NotifyMajorExplosion(const FVector& WorldPosCm, float CraterRadiusM, float ShakeStrength, bool bPlayVehicleCookoff = false);
 
@@ -237,6 +367,8 @@ private:
     void RunVillageCapture();
     void RunCoverDemoCapture();
     void RunProgressDemoCapture();
+    void RunCQCShowcaseCapture();
+    void RunRescueProofCapture();
     void UpdateCamera(float DeltaSeconds, bool bSnap = false);
     void RunCapture(float DeltaSeconds);
     void RunCombatCapture();
@@ -263,13 +395,21 @@ private:
     double QueueMortarRadio(EMortarRadioEvent Event, const ARiverfrontUnit* Speaker, double Now);
     void TickMortarRadio(double Now);
     void ClearQueuedMortarRadio(double Now);
+    void LoadApacheRadio();
+    void QueueApacheRadio(EApacheRadioEvent Event, double Now);
+    void TickApacheRadio(double Now);
     ARiverfrontUnit* FindMortarObserver(FVector2D Point, const ARiverfrontUnit* Requester = nullptr) const;
     bool HasFriendlyAtMortarPoint(FVector2D Point) const;
     void RunMortarCapture();
     void RunMortarRadioCapture();
     void TickCombat();
+    void TickAutonomousAlliedSOPs(double Now);
+    void TickDynamicCASAndQRF(double Now);
+    void TickBodyCaptureAndAccountability(double Now);
     void TickOpforTacticalAI(double Now);
     void TickMeleeCombat(double Now);
+    void RunAccountabilityProofCapture();
+    void RunCASQRFProofCapture();
     void EmitMeleeBark(const FVector& WorldPosCm, const FString& Text, FLinearColor Color, double Now, double Duration = 2.0);
     void ApplyCombatDamage(ARiverfrontUnit& Target, const ARiverfrontUnit* Source, int32 Damage,
         bool bExplosive = false, ERiverfrontDamageClass DamageClass = ERiverfrontDamageClass::SmallArms);
@@ -284,6 +424,11 @@ private:
     void LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfrontUnit& Target, int32 SoldierIndex, double Now, int32 Damage = 6);
     void LaunchHandGrenade(ARiverfrontUnit& Attacker, const FVector& ReleasePos, FVector2D TargetGround, int32 SoldierIndex, double Now, bool bIsSmoke = false);
     void LaunchAT4(ARiverfrontUnit& Attacker, const FVector& MuzzlePos, const FVector& VenturiPos, const FVector& TargetPos, int32 SoldierIndex, ARiverfrontUnit* TargetUnit, double Now);
+    void LaunchApacheHellfire(ARiverfrontUnit& Apache, ARiverfrontUnit& Target, double Now);
+    void LaunchApacheHydraSalvo(ARiverfrontUnit& Apache, ARiverfrontUnit& Target, FVector2D AimCenter, double Now);
+    void FireSingleApacheHydraRocket(ARiverfrontUnit& Apache, ARiverfrontUnit* Target, FVector2D AimCenter, double Now);
+    void DispenseApacheFlareSalvo(ARiverfrontUnit& Apache, int32 Count, double Now);
+    void SpawnSingleApacheFlare(ARiverfrontUnit& Apache, bool bStarboard, double Now);
     void ResolveGrenadeImpacts(double Now);
     ARiverfrontUnit* FindGuardTarget(const ARiverfrontUnit& Unit) const;
 
@@ -351,11 +496,15 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<USoundBase>> VehicleCookoffSounds;
 
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> FlarePopSounds;
+
     int32 LastRPGLaunchSound = INDEX_NONE;
     int32 LastRPGImpactSound = INDEX_NONE;
     int32 LastAT4LaunchSound = INDEX_NONE;
     int32 LastAT4ImpactSound = INDEX_NONE;
     int32 LastVehicleCookoffSound = INDEX_NONE;
+    int32 LastFlarePopSound = INDEX_NONE;
 
     UPROPERTY()
     TObjectPtr<USoundBase> GrenadeLaunchSound;
@@ -385,10 +534,37 @@ private:
     TArray<TObjectPtr<USoundBase>> MortarRadioSounds;
 
     UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> ApacheRadioSounds;
+
+    UPROPERTY()
     TArray<TObjectPtr<USoundBase>> SquadVoiceCalls;
 
     UPROPERTY()
     TArray<TObjectPtr<USoundBase>> SquadVoiceReplies;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> USMeleeClashSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> USMeleeRescueSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> OpforMeleeSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> MeleeGruntSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> MeleeDeathSounds;
+
+    int32 LastUSMeleeSound = INDEX_NONE;
+    int32 LastUSMeleeRescueSound = INDEX_NONE;
+    int32 LastOpforMeleeSound = INDEX_NONE;
+    int32 LastMeleeGruntSound = INDEX_NONE;
+    int32 LastMeleeDeathSound = INDEX_NONE;
+    double LastMeleeVoiceAt = -10.0;
+    double LastMeleeGruntAt = -10.0;
+    double MeleeVoiceBusyUntil = -10.0;
 
     UPROPERTY()
     TObjectPtr<USoundAttenuation> WeaponAttenuation;
@@ -398,8 +574,15 @@ private:
     TArray<FRiverfrontPendingShot> PendingShots;
     TArray<FRiverfrontPendingBulletImpact> PendingBulletImpacts;
     TArray<FRiverfrontPendingGrenade> PendingGrenades;
+    TArray<FRiverfrontPendingApacheRocket> PendingApacheRockets;
+    TArray<FRiverfrontPendingApacheFlare> PendingApacheFlares;
     TArray<FRiverfrontMeleeDuel> ActiveMeleeDuels;
     TArray<FRiverfrontMeleeBark> MeleeBarks;
+    TArray<FRiverfrontBodyCapture> ActiveBodyCaptures;
+    FRiverfrontCASMission CASMission;
+    FRiverfrontQRFMission QRFMission;
+    float MeleeCinematicBlend = 0.0f;
+    double LastMeleeSlowMoCueAt = -10.0;
     TWeakObjectPtr<ARiverfrontUnit> MortarSupportSquad;
     FRiverfrontMortarMission MortarMission;
     TArray<FRiverfrontQueuedRadio> MortarRadioQueue;
@@ -407,6 +590,10 @@ private:
     FString MortarRadioCaption;
     double MortarRadioUntil = 0.0;
     double MortarRadioTail = 0.0;
+    TArray<FRiverfrontQueuedApacheRadio> ApacheRadioQueue;
+    FString ApacheRadioCaption;
+    double ApacheRadioUntil = 0.0;
+    double ApacheRadioTail = 0.0;
     uint32 NextMortarMissionId = 0;
     ERiverfrontMortarMode MortarMode = ERiverfrontMortarMode::General;
     int32 MortarAmmo = 12;
@@ -422,6 +609,10 @@ private:
     double Zoom = 1.0;
     double CameraYawOffset = 0.0;
     FVector CameraTarget = FVector::ZeroVector;
+    FVector CASChaseCamPos = FVector::ZeroVector;
+    FVector CASChaseCamLook = FVector::ZeroVector;
+    FVector2D CASChaseHeading = FVector2D(1.0, 0.0);
+    bool bCASChaseCamInit = false;
     double CameraDistance = 0.0;
     double CameraShakeEnergy = 0.0;
     double CameraShakePhase = 0.0;
@@ -462,6 +653,10 @@ private:
     bool bCaptureVillage = false;
     bool bCaptureCoverDemo = false;
     bool bCaptureProgressDemo = false;
+    bool bCaptureCQCShowcase = false;
+    bool bCaptureRescueProof = false;
+    bool bCaptureAccountabilityProof = false;
+    bool bCaptureCASQRFProof = false;
     bool bOppositionAlerted = false;
     bool bEncounterEnded = false;
     bool bBoundOrderMode = false;
@@ -469,6 +664,7 @@ private:
     bool bSmokeOrderMode = false;
     bool bSuppressOrderMode = false;
     bool bAT4OrderMode = false;
+    bool bCASZoneOrderMode = false;
     bool bSandboxAIEnabled = false;
     bool bSandboxPlacing = false;
     bool bSandboxPlacingWall = false;

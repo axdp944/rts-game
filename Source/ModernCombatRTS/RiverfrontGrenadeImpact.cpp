@@ -377,6 +377,42 @@ void ARiverfrontGrenadeImpact::BeginPlay()
         AddArcingEmberTrails(16, 360.0, 920.0, 520.0, 1080.0, 5, 24.0, 0.09);
         AddDarkDebrisSpecks(26, 260.0, 960.0, 320.0, 860.0, 20.0);
     }
+    else if (Style == ERiverfrontImpactStyle::HydraImpact)
+    {
+        // Scaled-down AT4-style detonation (~62% scale) matching 2.75" Hydra-70 rocket warhead impacts:
+        // crisp volumetric fireball + flanking dust geyser + billowing ground skirt + snappy arcing ember ribbons!
+        SetLifeSpan(2.85f);
+        PeakLightIntensity = 68000.0f;
+        LightDuration = 0.26;
+        if (BlastLight)
+        {
+            BlastLight->SetAttenuationRadius(1450.0f);
+            BlastLight->SetLightColor(FLinearColor(1.0f, 0.56f, 0.16f));
+        }
+
+        FireballPlumes.Add({FVector(0.0, 0.0, -16.0), FLinearColor(1.0f, 0.98f, 0.96f, 0.94f),
+            0.0, 2.35, 165.0, 300.0, 1.14, 0.78, 1.08f, Random.FRand() < 0.5f});
+        FireballPlumes.Add({Direction() * 64.0 + FVector(0.0, 0.0, 6.0), FLinearColor(0.96f, 0.95f, 0.94f, 0.80f),
+            0.12, 2.45, 125.0, 245.0, 1.20, 0.82, 0.90f, Random.FRand() < 0.5f});
+
+        DirtPlumes.Add({Direction() * 58.0 + FVector(0.0, 0.0, -14.0), FLinearColor(0.94f, 0.92f, 0.89f, 0.78f),
+            0.03, 2.15, 138.0, 260.0, 1.24, 0.80, 0.82f, false});
+
+        ShockRings.Add({0.0, 0.75, 42.0, 460.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.86f, 0.84f, 0.80f, 0.56f)});
+        ShockRings.Add({0.08, 0.98, 56.0, 390.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.76f, 0.74f, 0.70f, 0.42f)});
+
+        Particles.Reserve(85);
+        for (int32 i = 0; i < 3; ++i)
+        {
+            Particles.Add({Direction() * Random.FRandRange(8, 36) + FVector(0, 0, Random.FRandRange(12, 54)),
+                FLinearColor(1.0f, 0.64f, 0.16f, 0.92f),
+                0.0, Random.FRandRange(0.08f, 0.12f),
+                Random.FRandRange(44, 68), Random.FRandRange(105, 148), 1.0,
+                Random.FRandRange(-HalfTurn, HalfTurn), Random.FRandRange(-1.2f, 1.2f), Random.FRand(), 0.52f, false});
+        }
+        AddArcingEmberTrails(10, 240.0, 620.0, 340.0, 720.0, 5, 14.0, 0.07);
+        AddDarkDebrisSpecks(16, 180.0, 640.0, 210.0, 580.0, 12.0);
+    }
     else if (Style == ERiverfrontImpactStyle::RPGShrapnel)
     {
         // RPG-7 shaped-charge warhead blast (Ref 08 panels 1-3!): punchy golden-in-charcoal cauliflower fireball

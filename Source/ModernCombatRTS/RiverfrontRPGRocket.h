@@ -8,8 +8,16 @@ class UPointLightComponent;
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
 
-// 3D PG-7V RPG rocket flying on a flat high-velocity trajectory with glowing exhaust flame
-// and a continuous 3D turbulent smoke trail.
+enum class ERiverfrontRocketModel : uint8
+{
+    PG7V,
+    AT4,
+    AGM114Hellfire,
+    Hydra70
+};
+
+// 3D direct-fire ordnance projectile (PG-7V RPG, M136 AT-4, AGM-114 Hellfire, Hydra-70 2.75" rocket)
+// with dedicated authored 3D mesh, streaming propulsion flame, and continuous 3D smoke trail.
 UCLASS()
 class ARiverfrontRPGRocket : public AActor
 {
@@ -18,7 +26,9 @@ class ARiverfrontRPGRocket : public AActor
 public:
     ARiverfrontRPGRocket();
     void Launch(const FVector& InStart, const FVector& InTarget, double InFlightTime);
-    void LaunchAT4(const FVector& InStart, const FVector& InTarget, double InFlightTime);
+    void LaunchAT4(const FVector& InStart, const FVector& InTarget, double InFlightTime, float InVisualScale = 1.0f);
+    void LaunchHellfire(const FVector& InStart, const FVector& InTarget, double InFlightTime);
+    void LaunchHydra(const FVector& InStart, const FVector& InTarget, double InFlightTime);
     virtual void Tick(float DeltaSeconds) override;
 
 private:
@@ -33,6 +43,7 @@ private:
         double Roll;
         double Seed;
         bool bShimmer = false;
+        bool bFireJet = false;
     };
 
     UPROPERTY()
@@ -57,6 +68,8 @@ private:
     double NextPuffAt = 0.0;
     bool bImpacted = false;
     bool bIsAT4 = false;
+    ERiverfrontRocketModel RocketModel = ERiverfrontRocketModel::PG7V;
+    float AT4VisualScale = 1.0f;
 
     TArray<FSmokePuff> Puffs;
     TArray<FVector> Vertices;

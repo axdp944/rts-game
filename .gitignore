@@ -14,3 +14,8 @@ __pycache__/
 
 # Local Riverfront reference media
 /ReferenceArchive/
+/AudioSamples/
+
+# Local secrets & environment variables
+.env
+.env.*

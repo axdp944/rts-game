@@ -20,7 +20,8 @@ enum class ERiverfrontCoverType : uint8;
 
 enum class ERiverfrontUnitType : uint8 { Infantry, Armor, Humvee, Mortar, BlackHawk, Apache, DShK, Technical };
 enum class ERiverfrontThrowKind : uint8 { Frag, Smoke };
-enum class ERiverfrontOpforPosture : uint8 { Patrol, SeekCover, Defend, FixAndSuppress, Flank, Assault, ChargePosition, Fallback };
+enum class ERiverfrontOpforPosture : uint8 { Patrol, SeekCover, Defend, FixAndSuppress, Flank, Assault, ChargePosition, Fallback, SeizeCasualty };
+enum class ERiverfrontCommanderIntent : uint8 { Advance, Hold, Extract };
 
 struct FRiverfrontTechnicalDamage
 {
@@ -172,19 +173,85 @@ public:
     int32 GetAidPatientIndex() const { return bRenderingAid ? AidPatientIndex : INDEX_NONE; }
     double GetAidProgress() const { return AidProgress; }
     const TCHAR* GetAidProcedureLabel() const;
+    // Autonomous US "Man Down!" Battle Drill, Soldier Accountability, & Commander Support
+    void SetCommanderIntent(ERiverfrontCommanderIntent NewIntent) { CommanderIntent = NewIntent; }
+    ERiverfrontCommanderIntent GetCommanderIntent() const { return CommanderIntent; }
+    bool IsInCasualtyPerimeter() const { return bCasualtyPerimeterActive; }
+    FVector2D GetCasualtyPerimeterCenter() const { return CasualtyPerimeterCenter; }
+    bool ConsumePendingAutoCasualtySmoke(FVector2D& OutCenter);
+    int32 GetAwaitingEvacCount() const;
+    int32 GetEvacuatedCount() const;
+    int32 GetCapturedCount() const;
+    int32 GetUnrecoveredKIACount() const;
+    bool HasUnrecoveredCasualties() const;
+    double GetMostUrgentCasualtyTimeRemaining(double Now) const;
+    double GetSoldierCasualtyTimeRemaining(int32 Index, double Now) const;
+    void HoldCasualtyTimersDuringEvac(float DeltaSeconds);
+    int32 FindFirstUnrecoveredCasualtyIndex() const;
+    FVector2D GetSoldierDownWorldPos(int32 Index) const;
+    bool IsSoldierAwaitingEvac(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bStabilizedAwaitingEvac && !Soldiers[Index].bEvacuated && !Soldiers[Index].bCapturedByEnemy; }
+    bool IsSoldierEvacuated(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bEvacuated; }
+    bool IsSoldierCaptured(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bCapturedByEnemy; }
+    bool IsSoldierBeingDragged(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bBeingDraggedByEnemy; }
+    bool IsSoldierDraggingBody(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bDraggingEnemyBody; }
+    void SetSoldierBeingDragged(int32 Index, bool bDragged, FVector2D NewWorldPos);
+    void SetSoldierDraggingBody(int32 Index, bool bDragging, FVector2D MovePos, double FacingYaw);
+    void MarkSoldierCaptured(int32 Index, double Now);
+    int32 EvacuateCasualties(double Now);
+    void TriggerAutonomousCasualtyDrill(FVector2D CasualtyPos, double Now);
+    void ClearCasualtyPerimeterIfResolved();
+    double GetNextAutoSOPCheckAt() const { return NextAutoSOPCheckAt; }
+    void SetNextAutoSOPCheckAt(double NextAt) { NextAutoSOPCheckAt = NextAt; }
+    bool OrderCasevac(ARiverfrontUnit& CasualtySquad);
+    bool IsOnCasevacMission() const { return CasevacTargetSquad.IsValid() || bCasevacReturning; }
+    ARiverfrontUnit* GetCasevacTargetSquad() const { return CasevacTargetSquad.Get(); }
+    bool OrderQRFRescue(ARiverfrontUnit& CasualtySquad);
+    ARiverfrontUnit* GetQRFTargetSquad() const { return QRFTargetSquad.Get(); }
+    void SetAIControlledAsset(bool bInAI) { bAIControlledAsset = bInAI; }
+    bool IsAIControlledAsset() const { return bAIControlledAsset; }
+    void SetDirectFlightWaypoint(FVector2D Waypoint);
+    void SetApacheFlightProfile(double TargetAltM, double PitchBiasDeg = 0.0, bool bDamagedWobble = false,
+        bool bSnapAltitude = false, double TargetSpeed = 20.5, double MaxYawRateDeg = 28.0, bool bArriveSoft = false);
+    void SetApacheAimTarget(bool bEnable, FVector2D AimPos = FVector2D::ZeroVector);
+    double GetApacheAltitude() const { return ApacheCurrentAltitude; }
+    double GetApacheSpeed() const { return ApacheCurrentSpeed; }
+    double GetApachePitchDeg() const { return SupportBodyPitch; }
+    double GetApacheRollDeg() const { return SupportBodyRoll; }
+    double GetApacheSideslipDeg() const;
+    double GetTargetAngleOffNoseDeg(FVector2D TargetPos2D) const;
+    FVector GetApacheWeaponLaunchPos(bool bHellfire, bool bStarboard) const;
+    FVector GetApacheFlareDispenserPos(bool bStarboard) const;
+    int32 GetApacheHellfireAmmo() const { return ApacheHellfireAmmo; }
+    int32 GetApacheHydraAmmo() const { return ApacheHydraAmmo; }
+    int32 GetApacheChainGunBursts() const { return ApacheChainGunBurstsRemaining; }
+    bool IsApacheOutOfAmmo() const { return ApacheHellfireAmmo <= 0 && ApacheHydraAmmo < 4 && ApacheChainGunBurstsRemaining <= 0; }
+    bool CanFireApacheHellfire(double Now) const { return IsApache() && IsAlive() && ApacheHellfireAmmo > 0 && Now >= NextApacheHellfireAt && Now >= NextApacheWeaponAt; }
+    bool CanFireApacheHydra(double Now) const { return IsApache() && IsAlive() && ApacheHydraAmmo >= 4 && Now >= NextApacheHydraAt && Now >= NextApacheWeaponAt; }
+    bool CanFireApacheChainGun(double Now) const { return IsApache() && IsAlive() && Now >= NextApacheWeaponAt; }
+    void ConsumeApacheHellfire(double Now) { ApacheHellfireAmmo = FMath::Max(0, ApacheHellfireAmmo - 1); NextApacheHellfireAt = Now + 4.8; NextApacheWeaponAt = Now + 2.0; }
+    void ConsumeApacheHydra(int32 Count, double Now) { ApacheHydraAmmo = FMath::Max(0, ApacheHydraAmmo - Count); NextApacheHydraAt = Now + 5.8; NextApacheWeaponAt = Now + 2.2; }
+    void ConsumeApacheChainGunBurst() { ApacheChainGunBurstsRemaining = FMath::Max(0, ApacheChainGunBurstsRemaining - 1); }
+    bool NextApachePylonStarboard() { return ((ApachePylonToggle++) % 2) == 1; }
     ERiverfrontInjuryType GetSoldierInjuryType(int32 Index) const { return Soldiers.IsValidIndex(Index) ? Soldiers[Index].InjuryType : ERiverfrontInjuryType::None; }
     bool IsSoldierDown(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].IsDown(); }
     bool IsSoldierIncapacitated(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].IsIncapacitated(); }
     bool IsSoldierLimping(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].IsLimping(); }
     bool IsSoldierMedicBusy(int32 Index) const { return bRenderingAid && Index == AidMedicIndex; }
     bool IsSoldierInMelee(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bInMelee; }
+    bool IsSoldierVaulting(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bVaulting; }
     bool IsAnySoldierInMelee() const;
+    bool HasFreeNonMeleeSoldiers() const;
+    int32 FindSafeFireTargetSoldier(FVector2D ShooterPos, const ARiverfrontUnit& AttackerSquad) const;
     FVector2D GetSoldierWorldPos2D(int32 Index) const;
+    FVector GetSoldierSidearmMuzzleWorld(int32 Index) const;
     void StartSoldierMelee(int32 Index, ERiverfrontMeleeStyle Style, bool bOnBottom, bool bWinner,
         FVector2D FightPos, double FacingYaw, double Now, double Duration);
     void StartSoldierMeleeRescue(int32 Index, ERiverfrontMeleeRescueStyle RescueStyle,
-        FVector2D RescuePos, double FacingYaw, double Now, double Duration);
+        FVector2D RescuePos, double FacingYaw, double Now, double Duration, bool bTargetOnGround = true);
+    void UpdateSoldierMeleeRescueTarget(int32 Index, FVector2D RescuePos, double FacingYaw,
+        bool bExecuting, double Now, double ExecDuration, bool bTargetOnGround = true);
     void UpdateSoldierMeleeWinner(int32 Index, bool bWinner);
+    void SetSoldierMeleeContact(int32 Index, bool bInContact) { if (Soldiers.IsValidIndex(Index)) Soldiers[Index].bMeleeContact = bInContact; }
     void EndSoldierMelee(int32 Index, bool bKillSoldier, FVector2D KnockDir, double Now);
     FVector SoldierWorldMarker(int32 Index) const;
     FVector FireVisual(int32 SoldierIndex, const ARiverfrontUnit& Target, double Now, bool bGrenade = false);
@@ -343,8 +410,36 @@ private:
     double SupportYawAngle = 0.0;
     double SupportFeed = 0.0;
     double SupportBodyPitch = 0.0;
+    double SupportBodyRoll = 0.0;
+    double SupportPrevYaw = 0.0;
     double SupportRotorAngle = 0.0;
     int32 NextSupportParticle = 0;
+    bool bAIControlledAsset = false;
+    int32 ApacheHellfireAmmo = 4;
+    int32 ApacheHydraAmmo = 16;
+    int32 ApacheChainGunBurstsRemaining = 12;
+    double NextApacheHellfireAt = 0.0;
+    double NextApacheHydraAt = 0.0;
+    double NextApacheWeaponAt = 0.0;
+    int32 ApachePylonToggle = 0;
+    double ApacheCurrentAltitude = 36.0;
+    double ApacheTargetAltitude = 36.0;
+    double ApacheCurrentSpeed = 21.5;
+    double ApacheTargetSpeed = 21.5;
+    double ApacheLongAccel = 0.0;
+    double ApacheYawRateDeg = 0.0;
+    double ApacheMaxYawRateDeg = 24.0;
+    double ApacheClimbPitchBias = 0.0;
+    bool bApacheDamagedWobble = false;
+    bool bApacheArriveSoft = false;
+    bool bApacheHasAimOverride = false;
+    FVector2D ApacheAimOverridePos = FVector2D::ZeroVector;
+    FVector2D ApacheVelocity2D = FVector2D::ZeroVector;
+    FVector2D ApacheAccel2D = FVector2D::ZeroVector;
+    double ApacheForwardSpeed = 0.0;
+    double ApacheSideSpeed = 0.0;
+    double ApacheForwardAccel = 0.0;
+    double ApacheSideAccel = 0.0;
 
     UPROPERTY()
     TObjectPtr<ARiverfrontEnvironment> Environment;
@@ -471,6 +566,17 @@ private:
     int32 AidPatientIndex = INDEX_NONE;
     double AidProgress = 0.0;
     bool bAidMedicArrived = false;
+    ERiverfrontCommanderIntent CommanderIntent = ERiverfrontCommanderIntent::Advance;
+    bool bCasualtyPerimeterActive = false;
+    FVector2D CasualtyPerimeterCenter = FVector2D::ZeroVector;
+    bool bPendingAutoCasualtySmoke = false;
+    double NextAutoSOPCheckAt = 0.0;
+    TWeakObjectPtr<ARiverfrontUnit> CasevacTargetSquad;
+    FVector2D CasevacHomePos = FVector2D::ZeroVector;
+    FVector2D CasevacLZ = FVector2D::ZeroVector;
+    bool bCasevacReturning = false;
+    double CasevacLoadStartAt = -10.0;
+    TWeakObjectPtr<ARiverfrontUnit> QRFTargetSquad;
 
     // Tactical hand grenade (M67 / RGD-5) & M18 smoke grenade state & throw-animation interface (consumed by RiverfrontSquad.cpp)
     int32 HandGrenadeCount = 0;

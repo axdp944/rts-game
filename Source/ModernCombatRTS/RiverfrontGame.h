@@ -273,12 +273,17 @@ public:
     bool IsInspectingSquad() const { return bLowAngle && Zoom <= 0.24; }
     bool IsExitButtonHovered() const;
     bool IsMapSwitchButtonHovered() const;
+    bool IsHudToggleButtonHovered() const;
+    bool IsHudCollapsed() const { return bHudCollapsed; }
     bool IsSandboxMode() const;
     bool IsAfghanVillageMode() const { return Environment && Environment->IsAfghanVillage(); }
+    bool IsNaturalValleyMode() const { return Environment && Environment->IsNaturalValley(); }
+    bool IsNaturalValleyAridBiome() const { return Environment && Environment->IsNaturalValleyArid(); }
     bool IsProgressDemoCapture() const { return bCaptureProgressDemo; }
     bool IsCQCShowcaseCapture() const { return bCaptureCQCShowcase || bCaptureRescueProof; }
     bool IsCASQRFProofCapture() const { return bCaptureCASQRFProof; }
     bool IsGrenadeRPGProofCapture() const { return bCaptureGrenadeRPGProof; }
+    bool IsTerrainProofCapture() const { return bCaptureTerrainProof; }
     bool IsAccountabilityProofCapture() const { return bCaptureAccountabilityProof; }
     bool IsFogProofHUDHidden() const { return bCaptureFogProof && bFogProofHideHUD; }
     const FRiverfrontDistanceCullStats& GetDistanceCullStats() const { return LastDistanceCullStats; }
@@ -414,6 +419,7 @@ private:
     void RunAccountabilityProofCapture();
     void RunCASQRFProofCapture();
     void RunGrenadeRPGProofCapture();
+    void RunTerrainProofCapture();
     void RunFogProofCapture();
     void UpdateAtmosphericDistanceCulling(double Now);
     void EmitMeleeBark(const FVector& WorldPosCm, const FString& Text, FLinearColor Color, double Now, double Duration = 2.0);
@@ -665,6 +671,7 @@ private:
     bool bCaptureAccountabilityProof = false;
     bool bCaptureCASQRFProof = false;
     bool bCaptureGrenadeRPGProof = false;
+    bool bCaptureTerrainProof = false;
     bool bCaptureFogProof = false;
     bool bFogProofHideHUD = false;
     bool bOppositionAlerted = false;
@@ -675,7 +682,9 @@ private:
     bool bSuppressOrderMode = false;
     bool bAT4OrderMode = false;
     bool bCASZoneOrderMode = false;
+    bool bHudCollapsed = false;
     bool bSandboxAIEnabled = false;
+    void ToggleHudCollapsed();
     bool bSandboxPlacing = false;
     bool bSandboxPlacingWall = false;
     bool bSandboxPlacingConcealment = false;

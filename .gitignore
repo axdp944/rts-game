@@ -19,3 +19,8 @@ __pycache__/
 # Local secrets & environment variables
 .env
 .env.*
+
+# Re-downloadable Poly Haven CC0 photogrammetry packs (reproduced via Tools/fetch_polyhaven_terrain_assets.py + sources.json)
+/SourceAssets/Riverfront/Terrain/Photogrammetry/Models2K/
+/SourceAssets/Riverfront/Terrain/Photogrammetry/Textures4K/
+/SourceAssets/Riverfront/Terrain/Photogrammetry/Prepared/

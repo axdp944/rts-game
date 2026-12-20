@@ -3,16 +3,19 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "CanvasItem.h"
+#include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/InputComponent.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/FileManager.h"
 #include "InputCoreTypes.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "Landscape.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
@@ -38,6 +41,15 @@ FBox2D ExitButtonBounds(double ViewWidth)
 FBox2D MapSwitchButtonBounds(double ViewWidth)
 {
     return FBox2D(FVector2D(ViewWidth - 227.0, 77.0), FVector2D(ViewWidth - 113.0, 107.0));
+}
+
+FBox2D HudToggleButtonBounds(double ViewWidth, bool bCollapsed)
+{
+    if (bCollapsed)
+    {
+        return FBox2D(FVector2D(ViewWidth - 114.0, 16.0), FVector2D(ViewWidth - 17.0, 44.0));
+    }
+    return FBox2D(FVector2D(ViewWidth - 349.0, 77.0), FVector2D(ViewWidth - 235.0, 107.0));
 }
 
 struct FRiverfrontBoardOption
@@ -66,6 +78,12 @@ constexpr FRiverfrontBoardOption BoardMenuOptions[] = {
         TEXT("PROVING GROUND"),
         TEXT("Open tactical grid — spawn any unit, place cover or concealment, and toggle AI."),
         TEXT("/Game/Maps/Sandbox")
+    },
+    {
+        TEXT("NATURAL VALLEY"),
+        TEXT("UE5 TERRAIN"),
+        TEXT("1 km eroded mountain valley — Nanite landscape, SLW river, biome swap, craters & unit spawner."),
+        TEXT("/Game/Maps/NaturalValley")
     },
 };
 
@@ -177,11 +195,12 @@ void ARiverfrontGameMode::BeginPlay()
 {
     Super::BeginPlay();
     const FString MapName = GetWorld()->GetMapName();
-    const bool bSandbox = MapName.Contains(TEXT("Sandbox")) || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontSandbox"));
-    const bool bVillage = !bSandbox && (MapName.Contains(TEXT("AfghanVillage")) || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontVillage")));
+    const bool bNaturalValley = MapName.Contains(TEXT("NaturalValley")) || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontNaturalValley"));
+    const bool bSandbox = !bNaturalValley && (MapName.Contains(TEXT("Sandbox")) || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontSandbox")));
+    const bool bVillage = !bNaturalValley && !bSandbox && (MapName.Contains(TEXT("AfghanVillage")) || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontVillage")));
     FString CaptureDirArg;
     const bool bHasCapture = FParse::Value(FCommandLine::Get(), TEXT("RiverfrontCaptureDir="), CaptureDirArg);
-    const bool bBoardMenu = MapName.Contains(TEXT("Bootstrap")) && !bSandbox && !bVillage && !bHasCapture;
+    const bool bBoardMenu = MapName.Contains(TEXT("Bootstrap")) && !bNaturalValley && !bSandbox && !bVillage && !bHasCapture;
     if (bBoardMenu)
     {
         if (ARiverfrontController* Controller = Cast<ARiverfrontController>(GetWorld()->GetFirstPlayerController()))
@@ -193,9 +212,10 @@ void ARiverfrontGameMode::BeginPlay()
     double SandboxSize = 80.0;
     FParse::Value(FCommandLine::Get(), TEXT("SandboxSize="), SandboxSize);
     ARiverfrontEnvironment* Environment = GetWorld()->SpawnActor<ARiverfrontEnvironment>();
-    const ERiverfrontMapKind MapKind = bSandbox
-        ? ERiverfrontMapKind::Sandbox
-        : (bVillage ? ERiverfrontMapKind::AfghanVillage : ERiverfrontMapKind::Riverfront);
+    const ERiverfrontMapKind MapKind = bNaturalValley
+        ? ERiverfrontMapKind::NaturalValley
+        : (bSandbox ? ERiverfrontMapKind::Sandbox
+        : (bVillage ? ERiverfrontMapKind::AfghanVillage : ERiverfrontMapKind::Riverfront));
     Environment->Build(MapKind, SandboxSize);
     if (ARiverfrontController* Controller = Cast<ARiverfrontController>(GetWorld()->GetFirstPlayerController()))
     {
@@ -374,6 +394,13 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         bCaptureAccountabilityProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontAccountabilityProof"));
         bCaptureCASQRFProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontCASQRFProof"));
         bCaptureGrenadeRPGProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontGrenadeRPGProof"));
+        bCaptureTerrainProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontTerrainProof"));
+        if (bCaptureTerrainProof)
+        {
+            bEncounterEnded = true;
+            bOppositionAlerted = false;
+            bSandboxAIEnabled = false;
+        }
         bCaptureFogProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontFogProof"));
         Shipment.TotalTravelTime = 6.5;
         Shipment.TimeRemaining = Shipment.TotalTravelTime;
@@ -914,6 +941,24 @@ bool ARiverfrontController::IsMapSwitchButtonHovered() const
         && GetMousePosition(Mouse.X, Mouse.Y) && MapSwitchButtonBounds(Width).IsInsideOrOn(Mouse);
 }
 
+bool ARiverfrontController::IsHudToggleButtonHovered() const
+{
+    FVector2D Mouse;
+    int32 Width = 0;
+    int32 Height = 0;
+    GetViewportSize(Width, Height);
+    const int32 MinW = bHudCollapsed ? 114 : 349;
+    const int32 MinH = bHudCollapsed ? 44 : 107;
+    return Width > MinW && Height > MinH
+        && GetMousePosition(Mouse.X, Mouse.Y) && HudToggleButtonBounds(Width, bHudCollapsed).IsInsideOrOn(Mouse);
+}
+
+void ARiverfrontController::ToggleHudCollapsed()
+{
+    bHudCollapsed = !bHudCollapsed;
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_HUD_COLLAPSE collapsed=%d"), bHudCollapsed ? 1 : 0);
+}
+
 int32 ARiverfrontController::HoveredBoardMenuIndex() const
 {
     if (!bBoardMenu)
@@ -964,6 +1009,25 @@ bool ARiverfrontController::GetGroundPointAtCursor(FVector2D& OutGround) const
     {
         return false;
     }
+    if (IsNaturalValleyMode() && GetWorld())
+    {
+        FHitResult Hit;
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(CursorLandscapeTrace), true);
+        if (GetWorld()->LineTraceSingleByChannel(Hit, Origin, Origin + Direction * 150000.0, ECC_Visibility, Params))
+        {
+            OutGround = FVector2D(Hit.Location.X / Metre, Hit.Location.Y / Metre);
+            return true;
+        }
+        double Time = (225.0 - Origin.Z) / Direction.Z;
+        for (int32 I = 0; I < 4; ++I)
+        {
+            const FVector Spot = (Origin + Direction * Time) / Metre;
+            Time = (Environment->SurfaceZ(FVector2D(Spot.X, Spot.Y)) * Metre - Origin.Z) / Direction.Z;
+        }
+        const FVector Point = (Origin + Direction * Time) / Metre;
+        OutGround = FVector2D(Point.X, Point.Y);
+        return true;
+    }
     double Time = (225.0 - Origin.Z) / Direction.Z;
     for (int32 I = 0; I < 2; ++I)
     {
@@ -988,7 +1052,7 @@ bool ARiverfrontController::GetHoverCoverInfo(FVector2D& OutCoverCenter, FVector
     {
         return false;
     }
-    if (IsExitButtonHovered() || IsMapSwitchButtonHovered() || IsSandboxUIHovered())
+    if (IsHudToggleButtonHovered() || (!bHudCollapsed && (IsExitButtonHovered() || IsMapSwitchButtonHovered() || IsSandboxUIHovered())))
     {
         return false;
     }
@@ -1052,19 +1116,24 @@ void ARiverfrontController::SelectUnit()
         }
         return;
     }
-    if (IsExitButtonHovered())
+    if (IsHudToggleButtonHovered())
+    {
+        ToggleHudCollapsed();
+        return;
+    }
+    if (!bHudCollapsed && IsExitButtonHovered())
     {
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EXIT_BUTTON screen=%s"), bOperational ? TEXT("supply") : TEXT("tactical"));
         UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
         return;
     }
-    if (IsMapSwitchButtonHovered())
+    if (!bHudCollapsed && IsMapSwitchButtonHovered())
     {
         SwitchMap();
         return;
     }
     // Top-center clickable Commander Support Buttons ([Z] CASEVAC, [N] QRF, [J] CAS ZONE, [P] EXTRACT) — ALWAYS available in tactical play!
-    if (!bOperational)
+    if (!bOperational && !bHudCollapsed)
     {
         int32 AcctWIA = 0, AcctEvac = 0, AcctKIA = 0, AcctCap = 0;
         bool bBodySeized = false;
@@ -1112,7 +1181,7 @@ void ARiverfrontController::SelectUnit()
         FVector2D Mouse;
         int32 Width = 0, Height = 0;
         GetViewportSize(Width, Height);
-        if (GetMousePosition(Mouse.X, Mouse.Y) && HandleSandboxClick(Mouse, Width, Height))
+        if (!bHudCollapsed && GetMousePosition(Mouse.X, Mouse.Y) && HandleSandboxClick(Mouse, Width, Height))
         {
             return;
         }
@@ -1351,7 +1420,8 @@ void ARiverfrontController::OrderAtCursor()
         Notice.Reset();
         return;
     }
-    if (bOperational || bEncounterEnded || !Selected || IsExitButtonHovered() || IsMapSwitchButtonHovered() || IsSandboxUIHovered())
+    if (bOperational || bEncounterEnded || !Selected || IsHudToggleButtonHovered()
+        || (!bHudCollapsed && (IsExitButtonHovered() || IsMapSwitchButtonHovered() || IsSandboxUIHovered())))
     {
         return;
     }
@@ -1936,7 +2006,7 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
     TickCombat();
     RunCapture(DeltaSeconds);
     if (!(bCaptureCASQRFProof && bCASChaseCamInit && CASMission.Apache.IsValid() && CASMission.Apache->IsAlive())
-        && !bCaptureFogProof && !bCaptureGrenadeRPGProof)
+        && !bCaptureFogProof && !bCaptureGrenadeRPGProof && !bCaptureTerrainProof)
     {
         UpdateCamera(DeltaSeconds);
     }
@@ -2884,6 +2954,207 @@ void ARiverfrontController::RunGrenadeRPGProofCapture()
     }
 }
 
+void ARiverfrontController::RunTerrainProofCapture()
+{
+    // HUD-free showcase + quantitative proof of the UE 5.8 NaturalValley Landscape System:
+    //  Act 1 (0..6.5s):  Wide angled RTS valley vista (eroded mountains, slope rock/grass/dirt/sand,
+    //                    seamless atmospheric fog horizon, SLW river, carved road, PCG trees/boulders)
+    //  Act 2 (6.5..12.0s): Low shoreline & boulder RVT blending close-up + live biome swap to AfghanArid!
+    //  Act 3 (12.0..20.5s): Dynamic Two-Tier Explosion Crater barrage (Tier 1 POM+scorch+foliage-clear
+    //                      craters + Tier 2 Nanite physical cover craters!)
+    if (!Environment || !TacticalCamera)
+    {
+        return;
+    }
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (CaptureStage == 0)
+    {
+        // Keep the terrain showcase pure & focused on natural terrain (no distracting combat/blood/BlackHawk)
+        bEncounterEnded = true;
+        bOppositionAlerted = false;
+        bSandboxAIEnabled = false;
+        PendingGrenades.Reset();
+        ShotEffects.Reset();
+        for (ARiverfrontUnit* Unit : Units)
+        {
+            if (Unit)
+            {
+                Unit->SetActorHiddenInGame(true);
+                Unit->SetActorEnableCollision(false);
+                Unit->SetActorTickEnabled(false);
+            }
+        }
+        Focus = FVector2D(-18.0, 22.0);
+        NextFrameCapture = 0.0;
+        CaptureStage = 1;
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_TERRAIN_PROOF_START nanite=%d rvt=%d hism=%d"),
+            Environment->HasLandscapeNanite() ? 1 : 0, Environment->HasActiveRVT() ? 1 : 0,
+            Environment->GetLastSyncedHismBatchCount());
+        return;
+    }
+
+    auto SetCam = [&](FVector PosCm, FVector LookCm)
+    {
+        TacticalCamera->SetActorLocationAndRotation(PosCm, (LookCm - PosCm).Rotation());
+    };
+
+    // 5.5 s shader-compile warm-up so frame terrain-0000 onward shows fully settled SLW water & Nanite foliage!
+    constexpr double WarmupSec = 5.5;
+    if (CaptureTime < WarmupSec)
+    {
+        SetCam(FVector(-15500.0, 21500.0, 7800.0), FVector(3000.0, -14000.0, 2200.0));
+        NextFrameCapture = WarmupSec;
+        return;
+    }
+    const double SimT = CaptureTime - WarmupSec;
+
+    if (SimT < 6.5)
+    {
+        // Act 1: Sweeping elevated RTS valley vista showcasing eroded mountain ridges, river, clean road & horizon!
+        const double T = FMath::Clamp(SimT / 6.0, 0.0, 1.0);
+        SetCam(
+            FMath::Lerp(FVector(-15500.0, 21500.0, 7800.0), FVector(-4500.0, 18500.0, 6400.0), T),
+            FMath::Lerp(FVector(3000.0, -14000.0, 2200.0), FVector(6500.0, -15000.0, 1800.0), T));
+    }
+    else if (SimT < 12.0)
+    {
+        // Act 2: Riverbank Single Layer Water shoreline foam + RVT rock/grass blending + biome swap!
+        const double T = FMath::Clamp((SimT - 6.5) / 5.0, 0.0, 1.0);
+        SetCam(
+            FMath::Lerp(FVector(-3800.0, -500.0, 1450.0), FVector(-1200.0, 2200.0, 2250.0), T),
+            FMath::Lerp(FVector(400.0, -1600.0, -35.0), FVector(3600.0, -800.0, 120.0), T));
+        if (CaptureStage == 1 && SimT >= 9.2)
+        {
+            Environment->SetNaturalValleyBiome(true); // Live hot-swap TemperateValley -> AfghanArid!
+            CaptureStage = 2;
+        }
+    }
+    else if (SimT < 19.5)
+    {
+        // Act 3: Angled close-mid RTS shot over open meadow/roadside for live Tier 1 + Tier 2 explosion craters!
+        if (CaptureStage == 2 && SimT >= 12.1)
+        {
+            Environment->SetNaturalValleyBiome(false); // Switch back to lush TemperateValley so dark scorch craters pop!
+            CaptureStage = 3;
+        }
+        SetCam(FVector(-3800.0, 6200.0, 2350.0), FVector(-800.0, 1400.0, 150.0));
+
+        // Fire staged barrage of Tier 1 POM craters (40mm/Mortar) + Tier 2 Nanite physical cover craters (155mm/Hellfire)!
+        if (CaptureStage == 3 && SimT >= 13.0)
+        {
+            const FVector2D Pt(-14.0, 18.0);
+            const FVector W(Pt.X * 100.0, Pt.Y * 100.0, Environment->SurfaceZ(Pt) * 100.0 + 30.0);
+            if (ARiverfrontGrenadeImpact* Blast = GetWorld()->SpawnActorDeferred<ARiverfrontGrenadeImpact>(
+                    ARiverfrontGrenadeImpact::StaticClass(), FTransform(W)))
+            {
+                Blast->SetStyle(ERiverfrontImpactStyle::Mortar81mm);
+                UGameplayStatics::FinishSpawningActor(Blast, FTransform(W));
+            }
+            PlaySpatialTake(MortarImpactSounds, LastMortarImpact, W, 1.15f, WeaponAttenuation);
+            TriggerCameraShake(W, 0.55f);
+            Environment->AddBlastCrater(Pt, 2.4f);
+            CaptureStage = 4;
+        }
+        else if (CaptureStage == 4 && SimT >= 14.0)
+        {
+            const FVector2D Pt(-5.0, 20.0);
+            const FVector W(Pt.X * 100.0, Pt.Y * 100.0, Environment->SurfaceZ(Pt) * 100.0 + 30.0);
+            if (ARiverfrontGrenadeImpact* Blast = GetWorld()->SpawnActorDeferred<ARiverfrontGrenadeImpact>(
+                    ARiverfrontGrenadeImpact::StaticClass(), FTransform(W)))
+            {
+                Blast->SetStyle(ERiverfrontImpactStyle::AT4Impact);
+                UGameplayStatics::FinishSpawningActor(Blast, FTransform(W));
+            }
+            PlaySpatialTake(AT4ImpactSounds, LastAT4ImpactSound, W, 1.28f, WeaponAttenuation);
+            TriggerCameraShake(W, 1.15f);
+            Environment->AddHeavyCoverCrater(Pt, 3.1f); // Tier 2 sculpted Nanite rim + cover entry!
+            CaptureStage = 5;
+        }
+        else if (CaptureStage == 5 && SimT >= 15.2)
+        {
+            for (const FVector2D Offset : {FVector2D(-19.0, 14.0), FVector2D(-9.0, 12.0), FVector2D(-2.0, 26.0)})
+            {
+                const FVector OW(Offset.X * 100.0, Offset.Y * 100.0, Environment->SurfaceZ(Offset) * 100.0 + 30.0);
+                if (ARiverfrontGrenadeImpact* Blast = GetWorld()->SpawnActorDeferred<ARiverfrontGrenadeImpact>(
+                        ARiverfrontGrenadeImpact::StaticClass(), FTransform(OW)))
+                {
+                    Blast->SetStyle(ERiverfrontImpactStyle::Mortar81mm);
+                    UGameplayStatics::FinishSpawningActor(Blast, FTransform(OW));
+                }
+                Environment->AddBlastCrater(Offset, 2.1f);
+            }
+            const FVector2D HeavyPt(-11.0, 24.0);
+            const FVector HW(HeavyPt.X * 100.0, HeavyPt.Y * 100.0, Environment->SurfaceZ(HeavyPt) * 100.0 + 30.0);
+            if (ARiverfrontGrenadeImpact* Blast = GetWorld()->SpawnActorDeferred<ARiverfrontGrenadeImpact>(
+                    ARiverfrontGrenadeImpact::StaticClass(), FTransform(HW)))
+            {
+                Blast->SetStyle(ERiverfrontImpactStyle::AT4Impact);
+                UGameplayStatics::FinishSpawningActor(Blast, FTransform(HW));
+            }
+            PlaySpatialTake(MortarImpactSounds, LastMortarImpact, HW + FVector(-800.0, -600.0, 0.0), 1.12f, WeaponAttenuation);
+            PlaySpatialTake(AT4ImpactSounds, LastAT4ImpactSound, HW, 1.30f, WeaponAttenuation);
+            TriggerCameraShake(HW, 1.25f);
+            Environment->AddHeavyCoverCrater(HeavyPt, 2.85f);
+            CaptureStage = 6;
+        }
+    }
+
+    else
+    {
+        // Act 4: Squad-height close-up on the compacted dirt road / dense short-grass verge showing
+        //        soldiers' boots grounded with crisp contact shadows, DFAO, pebbles, grass carpet,
+        //        and sandbag wall + rubble pile seated into the terrain with M_CoverProp_DirtSkirt decals!
+        if (CaptureStage == 6 && !Units.IsEmpty() && Units[0])
+        {
+            ARiverfrontUnit* LeadSquad = Units[0];
+            LeadSquad->SetActorHiddenInGame(false);
+            LeadSquad->SetActorTickEnabled(true);
+            const FVector2D BasePos = LeadSquad->GetGroundPosition();
+            Environment->AddSandboxCover(BasePos + FVector2D(3.8, -4.6), false, ERiverfrontCoverType::SandbagEmplacement, -1);
+            Environment->AddSandboxCover(BasePos + FVector2D(6.2, -0.2), false, ERiverfrontCoverType::RubblePile, -1);
+            CaptureStage = 7;
+        }
+        const FVector2D SquadPos = (!Units.IsEmpty() && Units[0]) ? Units[0]->GetGroundPosition() : FVector2D(-24.0, 20.0);
+        const float SquadZ = Environment->SurfaceZ(SquadPos) * 100.0f;
+        const double T = FMath::Clamp((SimT - 19.5) / 3.8, 0.0, 1.0);
+        SetCam(
+            FMath::Lerp(
+                FVector(SquadPos.X * 100.0 - 780.0, SquadPos.Y * 100.0 + 420.0, SquadZ + 280.0),
+                FVector(SquadPos.X * 100.0 - 540.0, SquadPos.Y * 100.0 + 260.0, SquadZ + 195.0),
+                T),
+            FVector(SquadPos.X * 100.0 + 80.0, SquadPos.Y * 100.0 + 20.0, SquadZ + 55.0));
+    }
+
+    if (CaptureTime >= NextFrameCapture && !FScreenshotRequest::IsScreenshotRequested())
+    {
+        Capture(FString::Printf(TEXT("terrain-%04d"), FrameIndex++));
+        NextFrameCapture = CaptureTime + 0.099; // 10 fps
+    }
+    if (SimT >= 23.8)
+    {
+        int32 GrassComps = 0;
+        for (TActorIterator<ALandscape> It(GetWorld()); It; ++It)
+        {
+            TInlineComponentArray<UHierarchicalInstancedStaticMeshComponent*> LandHisMs(*It);
+            GrassComps += LandHisMs.Num();
+        }
+        UE_LOG(LogTemp, Display,
+            TEXT("RIVERFRONT_TERRAIN_PROOF_DONE frames=%d nanite=%d rvt=%d t1_pom=%d t2_heavy=%d cleared_foliage=%d physmat_hits=%d last_pm=%s hisms=%d grass_comps=%d"),
+            FrameIndex,
+            Environment->HasLandscapeNanite() ? 1 : 0,
+            Environment->HasActiveRVT() ? 1 : 0,
+            Environment->GetTier1CraterCount(),
+            Environment->GetTier2CraterCount(),
+            Environment->GetClearedFoliageCount(),
+            Environment->GetPhysMatHitCount(),
+            Environment->GetLastPhysMatName(),
+            Environment->GetLastSyncedHismBatchCount(),
+            GrassComps);
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        CaptureStage = 99;
+    }
+}
+
 void ARiverfrontController::RunFogProofCapture()
 {
     if (!Environment || !TacticalCamera)
@@ -3080,6 +3351,11 @@ void ARiverfrontController::RunCapture(float DeltaSeconds)
     if (bCaptureFogProof)
     {
         RunFogProofCapture();
+        return;
+    }
+    if (bCaptureTerrainProof)
+    {
+        RunTerrainProofCapture();
         return;
     }
     if (bCaptureGrenadeRPGProof)
@@ -3320,7 +3596,7 @@ void ARiverfrontHUD::DrawBoardMenu(const ARiverfrontController& Controller)
             : Slate;
         const FLinearColor Accent = bHovered
             ? Cyan
-            : (I == 2 ? Warm : Muted);
+            : (I >= 2 ? Warm : Muted);
 
         DrawRect(Bg, Card.Min.X, Card.Min.Y, Card.GetSize().X, Card.GetSize().Y);
         DrawRect(Accent, Card.Min.X, Card.Min.Y, 3.5f, Card.GetSize().Y);
@@ -3361,10 +3637,25 @@ void ARiverfrontHUD::DrawHUD()
         return;
     }
     if (Controller->IsProgressDemoCapture() || Controller->IsCQCShowcaseCapture()
-        || Controller->IsCASQRFProofCapture() || Controller->IsGrenadeRPGProofCapture() || Controller->IsFogProofHUDHidden())
+        || Controller->IsCASQRFProofCapture() || Controller->IsGrenadeRPGProofCapture()
+        || Controller->IsTerrainProofCapture() || Controller->IsFogProofHUDHidden())
     {
         // Pure HUD-free showcase: render world tracers/arcs only, zero UI panels/bars/text!
         DrawShotEffects(*Controller);
+        return;
+    }
+    if (Controller->IsHudCollapsed())
+    {
+        DrawShotEffects(*Controller);
+        if (Canvas->ClipX > 114 && Canvas->ClipY > 44)
+        {
+            const FBox2D ToggleBtn = HudToggleButtonBounds(Canvas->ClipX, true);
+            const bool bHover = Controller->IsHudToggleButtonHovered();
+            DrawRect(bHover ? FLinearColor(0.075f, 0.16f, 0.17f, 0.96f) : FLinearColor(0.025f, 0.042f, 0.045f, 0.72f),
+                ToggleBtn.Min.X, ToggleBtn.Min.Y, ToggleBtn.GetSize().X, ToggleBtn.GetSize().Y);
+            DrawRect(bHover ? Cyan : Muted, ToggleBtn.Min.X, ToggleBtn.Min.Y, 2.0f, ToggleBtn.GetSize().Y);
+            Text(TEXT("Show HUD"), {ToggleBtn.GetCenter().X, ToggleBtn.Min.Y + 6.0}, Pale, 1.02f, true);
+        }
         return;
     }
     if (Controller->IsOperationalMapOpen())
@@ -3376,6 +3667,15 @@ void ARiverfrontHUD::DrawHUD()
         DrawTactical(*Controller);
     }
 
+    if (Canvas->ClipX > 349 && Canvas->ClipY > 107)
+    {
+        const FBox2D ToggleBtn = HudToggleButtonBounds(Canvas->ClipX, false);
+        const bool bToggleHover = Controller->IsHudToggleButtonHovered();
+        DrawRect(bToggleHover ? FLinearColor(0.075f, 0.16f, 0.17f, 0.99f) : Slate,
+            ToggleBtn.Min.X, ToggleBtn.Min.Y, ToggleBtn.GetSize().X, ToggleBtn.GetSize().Y);
+        DrawRect(bToggleHover ? Cyan : Muted, ToggleBtn.Min.X, ToggleBtn.Min.Y, 2.0f, ToggleBtn.GetSize().Y);
+        Text(TEXT("Hide HUD"), {ToggleBtn.GetCenter().X, ToggleBtn.Min.Y + 7.0}, Pale, 1.04f, true);
+    }
     if (Canvas->ClipX > 227 && Canvas->ClipY > 107)
     {
         const FBox2D SwitchBtn = MapSwitchButtonBounds(Canvas->ClipX);
@@ -4477,7 +4777,15 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
     }
 
     DrawRect(Slate, 17, 17, 212, 43);
-    if (Controller.IsSandboxMode())
+    if (Controller.IsNaturalValleyMode())
+    {
+        Text(TEXT("NATURAL VALLEY"), {28, 22}, Cyan, 1.35f);
+        Text(FString::Printf(TEXT("1008x1008m  |  %s  |  %s"),
+            Controller.IsNaturalValleyAridBiome() ? TEXT("ARID") : TEXT("TEMPERATE"),
+            Controller.IsLowAngle() ? TEXT("LOW") : TEXT("TOP")), {28, 42}, Muted, 0.88f);
+        DrawSandboxControls(Controller);
+    }
+    else if (Controller.IsSandboxMode())
     {
         const double TacticalSize = Controller.GetSandboxSize() * RiverfrontTacticalMetresPerUnit;
         Text(TEXT("SANDBOX"), {28, 22}, Cyan, 1.35f);

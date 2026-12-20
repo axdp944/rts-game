@@ -69,6 +69,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_VIDEO)
     parser.add_argument("--fps", type=float, default=10.0)
     parser.add_argument("--prefix", type=str, default="casqrf")
+    parser.add_argument("--use-frame-time", action="store_true", help="Place cues at frame/fps instead of raw log t")
     args = parser.parse_args()
 
     cap_dir = args.cap_dir
@@ -126,7 +127,7 @@ def main() -> None:
 
     # 2) Frame-accurate synchronized weapon, explosion, and UHF Viper-1 cockpit radio cues
     for m in SYNC_RE.finditer(text):
-        t_sec = float(m.group(2))
+        t_sec = (int(m.group(1)) / fps) if args.use_frame_time else float(m.group(2))
         cue = m.group(3)
         vol = float(m.group(4))
         pitch = float(m.group(5))

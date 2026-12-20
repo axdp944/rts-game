@@ -259,6 +259,8 @@ void ARiverfrontUnit::MeshPart(UStaticMesh* Geometry, UMaterialInterface* Materi
         Mesh->SetMaterial(0, Material);
     }
     Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Mesh->bCastContactShadow = true;
+    Mesh->bAffectDistanceFieldLighting = true;
     Mesh->SetRelativeTransform(Transform);
     AddInstanceComponent(Mesh);
     Mesh->RegisterComponent();

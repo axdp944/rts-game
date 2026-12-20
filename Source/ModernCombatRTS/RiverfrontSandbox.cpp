@@ -136,7 +136,7 @@ FBox2D ActionButtonBounds(int32 Index)
 
 bool ARiverfrontController::IsSandboxMode() const
 {
-    return Environment && Environment->IsSandbox();
+    return Environment && (Environment->IsSandbox() || Environment->IsNaturalValley());
 }
 
 double ARiverfrontController::GetSandboxSize() const
@@ -171,6 +171,19 @@ void ARiverfrontController::SetUpSandboxRoster()
     bOppositionAlerted = false;
     bEncounterEnded = false;
     SandboxSpawnCounter = 0;
+
+    if (IsNaturalValleyMode())
+    {
+        ARiverfrontUnit* Blue = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-24.0, 20.0));
+        SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(24.0, 20.0));
+        Selected = Blue;
+        Focus = FVector2D(0.0, 14.0);
+        bLowAngle = false;
+        Zoom = 0.72;
+        CameraYawOffset = 0.0;
+        Notice = TEXT("Natural Valley ready — spawn units, drop cover/concealment, swap Temperate/Arid biome, or toggle AI");
+        return;
+    }
 
     const double Span = GetSandboxSize() >= 200.0 ? 45.0 : 18.0;
     ARiverfrontUnit* Blue = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-Span, 0.0));
@@ -360,7 +373,7 @@ void ARiverfrontController::ClearAllSandboxUnits()
 
 void ARiverfrontController::SetSandboxArenaSize(double NewSizeMetres)
 {
-    if (!IsSandboxMode() || !Environment)
+    if (!Environment || !Environment->IsSandbox())
     {
         return;
     }
@@ -387,12 +400,28 @@ bool ARiverfrontController::HandleSandboxClick(FVector2D Mouse, int32 ViewWidth,
     }
     if (Size80Bounds().IsInsideOrOn(Mouse))
     {
-        SetSandboxArenaSize(80.0);
+        if (IsNaturalValleyMode() && Environment)
+        {
+            Environment->SetNaturalValleyBiome(false);
+            Notice = TEXT("Biome switched to Temperate Valley");
+        }
+        else
+        {
+            SetSandboxArenaSize(80.0);
+        }
         return true;
     }
     if (Size260Bounds().IsInsideOrOn(Mouse))
     {
-        SetSandboxArenaSize(260.0);
+        if (IsNaturalValleyMode() && Environment)
+        {
+            Environment->SetNaturalValleyBiome(true);
+            Notice = TEXT("Biome switched to Arid Afghan");
+        }
+        else
+        {
+            SetSandboxArenaSize(260.0);
+        }
         return true;
     }
     if (AIToggleBounds().IsInsideOrOn(Mouse))
@@ -560,9 +589,18 @@ void ARiverfrontHUD::DrawSandboxControls(const ARiverfrontController& Controller
         Text(Label, {Rect.GetCenter().X, Rect.Min.Y + 3.5}, bActive ? SandboxPale : LabelColor, 0.90f, true);
     };
 
-    const bool bIs80 = Controller.GetSandboxSize() < 150.0;
-    DrawBtn(Size80Bounds(), TEXT("160x160m"), bIs80, SandboxCyan, SandboxPale);
-    DrawBtn(Size260Bounds(), TEXT("520x520m"), !bIs80, SandboxCyan, SandboxPale);
+    if (Controller.IsNaturalValleyMode())
+    {
+        const bool bArid = Controller.IsNaturalValleyAridBiome();
+        DrawBtn(Size80Bounds(), TEXT("TEMPERATE"), !bArid, SandboxCyan, SandboxPale);
+        DrawBtn(Size260Bounds(), TEXT("ARID AFGHAN"), bArid, SandboxWarm, SandboxPale);
+    }
+    else
+    {
+        const bool bIs80 = Controller.GetSandboxSize() < 150.0;
+        DrawBtn(Size80Bounds(), TEXT("160x160m"), bIs80, SandboxCyan, SandboxPale);
+        DrawBtn(Size260Bounds(), TEXT("520x520m"), !bIs80, SandboxCyan, SandboxPale);
+    }
 
     const bool bAI = Controller.IsSandboxAIEnabled();
     DrawBtn(AIToggleBounds(), bAI ? TEXT("AI: ENGAGE") : TEXT("AI: HOLD"), bAI, SandboxWarm, SandboxPale);
@@ -645,11 +683,17 @@ void ARiverfrontHUD::DrawSandboxControls(const ARiverfrontController& Controller
             const double HX = (bNS ? Thick : Len) * 0.5;
             const double HY = (bNS ? Len : Thick) * 0.5;
             const FLinearColor OutlineColor = bIsCover ? SandboxCyan : ConcealGreen;
+            const FVector2D CornerXY[4] = {
+                FVector2D(Ground.X - HX, Ground.Y - HY),
+                FVector2D(Ground.X + HX, Ground.Y - HY),
+                FVector2D(Ground.X + HX, Ground.Y + HY),
+                FVector2D(Ground.X - HX, Ground.Y + HY),
+            };
             const FVector Corners[4] = {
-                FVector((Ground.X - HX) * SandboxMetre, (Ground.Y - HY) * SandboxMetre, 230.0),
-                FVector((Ground.X + HX) * SandboxMetre, (Ground.Y - HY) * SandboxMetre, 230.0),
-                FVector((Ground.X + HX) * SandboxMetre, (Ground.Y + HY) * SandboxMetre, 230.0),
-                FVector((Ground.X - HX) * SandboxMetre, (Ground.Y + HY) * SandboxMetre, 230.0),
+                FVector(CornerXY[0].X * SandboxMetre, CornerXY[0].Y * SandboxMetre, (Controller.GetSurfaceZ(CornerXY[0]) + 0.15) * SandboxMetre),
+                FVector(CornerXY[1].X * SandboxMetre, CornerXY[1].Y * SandboxMetre, (Controller.GetSurfaceZ(CornerXY[1]) + 0.15) * SandboxMetre),
+                FVector(CornerXY[2].X * SandboxMetre, CornerXY[2].Y * SandboxMetre, (Controller.GetSurfaceZ(CornerXY[2]) + 0.15) * SandboxMetre),
+                FVector(CornerXY[3].X * SandboxMetre, CornerXY[3].Y * SandboxMetre, (Controller.GetSurfaceZ(CornerXY[3]) + 0.15) * SandboxMetre),
             };
             FVector2D Screen[4];
             bool bAllOk = true;
@@ -675,10 +719,12 @@ void ARiverfrontHUD::DrawSandboxControls(const ARiverfrontController& Controller
                     const FVector2D WingLW = TipW - FaceDir * 0.55 + PerpDir * 0.45;
                     const FVector2D WingRW = TipW - FaceDir * 0.55 - PerpDir * 0.45;
                     FVector2D BaseS, TipS, WingLS, WingRS;
-                    if (Controller.ProjectWorldLocationToScreen(FVector(BaseW.X * SandboxMetre, BaseW.Y * SandboxMetre, 235.0), BaseS)
-                        && Controller.ProjectWorldLocationToScreen(FVector(TipW.X * SandboxMetre, TipW.Y * SandboxMetre, 235.0), TipS)
-                        && Controller.ProjectWorldLocationToScreen(FVector(WingLW.X * SandboxMetre, WingLW.Y * SandboxMetre, 235.0), WingLS)
-                        && Controller.ProjectWorldLocationToScreen(FVector(WingRW.X * SandboxMetre, WingRW.Y * SandboxMetre, 235.0), WingRS))
+                    const double BaseZCm = (Controller.GetSurfaceZ(BaseW) + 0.20) * SandboxMetre;
+                    const double TipZCm = (Controller.GetSurfaceZ(TipW) + 0.20) * SandboxMetre;
+                    if (Controller.ProjectWorldLocationToScreen(FVector(BaseW.X * SandboxMetre, BaseW.Y * SandboxMetre, BaseZCm), BaseS)
+                        && Controller.ProjectWorldLocationToScreen(FVector(TipW.X * SandboxMetre, TipW.Y * SandboxMetre, TipZCm), TipS)
+                        && Controller.ProjectWorldLocationToScreen(FVector(WingLW.X * SandboxMetre, WingLW.Y * SandboxMetre, TipZCm), WingLS)
+                        && Controller.ProjectWorldLocationToScreen(FVector(WingRW.X * SandboxMetre, WingRW.Y * SandboxMetre, TipZCm), WingRS))
                     {
                         DrawLine(BaseS.X, BaseS.Y, TipS.X, TipS.Y, SandboxWarm, 2.5f);
                         DrawLine(TipS.X, TipS.Y, WingLS.X, WingLS.Y, SandboxWarm, 2.5f);

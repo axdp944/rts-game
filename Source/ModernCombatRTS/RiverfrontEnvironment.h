@@ -6,17 +6,20 @@
 #include "RiverfrontEnvironment.generated.h"
 
 class APostProcessVolume;
+class ALandscape;
+class UDecalComponent;
 class UExponentialHeightFogComponent;
 class UHierarchicalInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
+class UMaterialParameterCollection;
 class UProceduralMeshComponent;
 class UStaticMesh;
 class USkeletalMesh;
 
 enum class ERiverShape : uint8 { Box, Cylinder, Sphere, Cone };
 enum class ERiverfrontShelter : uint8 { Open, Cover, Concealment };
-enum class ERiverfrontMapKind : uint8 { Riverfront, Sandbox, AfghanVillage };
+enum class ERiverfrontMapKind : uint8 { Riverfront, Sandbox, AfghanVillage, NaturalValley };
 
 enum class ERiverfrontCoverType : uint8
 {
@@ -141,6 +144,8 @@ public:
     static const TCHAR* ConcealmentTypeLabel(ERiverfrontConcealmentType Type);
     bool IsSandbox() const { return MapKind == ERiverfrontMapKind::Sandbox; }
     bool IsAfghanVillage() const { return MapKind == ERiverfrontMapKind::AfghanVillage; }
+    bool IsNaturalValley() const { return MapKind == ERiverfrontMapKind::NaturalValley; }
+    bool IsNaturalValleyArid() const { return bNaturalValleyArid; }
     double GetSandboxSize() const { return SandboxSize; }
     const FBox2D& GetPlayableBounds() const { return PlayableBounds; }
     bool HasNoObstacles() const { return Obstacles.IsEmpty() && LowCover.IsEmpty(); }
@@ -175,7 +180,16 @@ public:
     void ClearBulletPockmarksInBounds(const FBox2D& BoundsMetres);
     void TickBulletPockmarks(double Now);
     void AddBlastCrater(FVector2D GroundMetres, float RadiusMetres);
+    void AddHeavyCoverCrater(FVector2D GroundMetres, float RadiusMetres = 2.95f);
     void ClearBlastCraters();
+    void SetNaturalValleyBiome(bool bAridAfghan);
+    int32 GetTier1CraterCount() const { return Tier1POMCraterCount; }
+    int32 GetTier2CraterCount() const { return Tier2HeavyCraterCount; }
+    int32 GetClearedFoliageCount() const { return ClearedFoliageCount; }
+    int32 GetPhysMatHitCount() const { return PhysMatHitCount; }
+    bool HasLandscapeNanite() const;
+    bool HasActiveRVT() const;
+    const TCHAR* GetLastPhysMatName() const { return *LastPhysMatName; }
     FRiverfrontShelterSpot FindInfantryShelter(FVector2D Position, FVector2D Facing) const;
     UMaterialInterface* GetSurface(FName Name) const;
     USkeletalMesh* GetUSInfantryBody() const { return USInfantryBody; }
@@ -336,4 +350,60 @@ private:
 
     UPROPERTY()
     TObjectPtr<UExponentialHeightFogComponent> AtmosphericHeightFog;
+
+    void BuildNaturalValleyRuntime();
+    void BuildNaturalValleyLighting();
+    void BuildLandscapeHeightCache();
+    void ProcessPendingHeavyCraters();
+    void RegisterCraterBurnInMPC(FVector2D GroundMetres, float RadiusMetres);
+    int32 ClearFoliageAroundBlast(FVector2D GroundMetres, float RadiusMetres);
+    void ClearCoverSkirtDecals();
+    ERiverfrontImpactSurface MapPhysMatToSurface(const UPhysicalMaterial* PhysMat) const;
+
+    TWeakObjectPtr<ALandscape> NaturalLandscape;
+    TArray<float> LandscapeHeightCache;
+    int32 LandscapeGridSize = 1009;
+    float LandscapeOriginX = -504.0f;
+    float LandscapeOriginY = -504.0f;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialParameterCollection> BiomeTerrainMPC;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> POMCraterMaterial;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> CoverSkirtDecalMaterial;
+
+    UPROPERTY()
+    TArray<TObjectPtr<UDecalComponent>> CoverSkirtDecals;
+
+    UPROPERTY()
+    TObjectPtr<UStaticMesh> HeavyCraterRimMesh;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> HeavyCraterRVTMat;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> BiomeTemperateMI;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> BiomeAridMI;
+
+    UPROPERTY()
+    TArray<TObjectPtr<UDecalComponent>> Tier1POMDecals;
+
+    UPROPERTY()
+    TArray<TObjectPtr<AActor>> Tier2HeavyCraterActors;
+
+    TArray<TPair<FVector2D, float>> PendingHeavyCraters;
+    TArray<TWeakObjectPtr<UHierarchicalInstancedStaticMeshComponent>> CachedWorldFoliageHISMs;
+    int32 NextCraterBurnSlot = 0;
+    int32 NextTier1DecalSlot = 0;
+    int32 Tier1POMCraterCount = 0;
+    int32 Tier2HeavyCraterCount = 0;
+    int32 ClearedFoliageCount = 0;
+    bool bNaturalValleyArid = false;
+    mutable int32 PhysMatHitCount = 0;
+    mutable FString LastPhysMatName = TEXT("None");
 };

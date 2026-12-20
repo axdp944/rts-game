@@ -1512,7 +1512,7 @@ USoundBase* ARiverfrontController::PlaySpatialTake(const TArray<TObjectPtr<USoun
                                                 : FMath::RandHelper(Bank.Num());
     USoundBase* Sound = Bank[Last];
     UGameplayStatics::PlaySoundAtLocation(this, Sound, Position, Volume, 1.0f, 0.0f, Attenuation);
-    if ((bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof || bCaptureGrenadeRPGProof || IsCQCShowcaseCapture()) && Sound)
+    if ((bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof || bCaptureGrenadeRPGProof || bCaptureTerrainProof || IsCQCShowcaseCapture()) && Sound)
     {
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=1.00"),
             FrameIndex, CaptureTime, *Sound->GetName(), Volume);
@@ -1757,7 +1757,14 @@ void ARiverfrontController::ResolveGrenadeImpacts(double Now)
             const FVector2D Impact2D(Grenade.Impact.X / 100.0, Grenade.Impact.Y / 100.0);
             if (Environment)
             {
-                Environment->AddBlastCrater(Impact2D, bHellfire ? 3.80f : 2.35f);
+                if (bHellfire && Environment->IsNaturalValley())
+                {
+                    Environment->AddHeavyCoverCrater(Impact2D, 3.25f);
+                }
+                else
+                {
+                    Environment->AddBlastCrater(Impact2D, bHellfire ? 3.80f : 2.35f);
+                }
                 Environment->ApplyCoverExplosionDamage(Impact2D, bHellfire ? 2.80f : 1.85f, bHellfire ? 3 : 2);
             }
             TriggerCameraShake(Grenade.Impact, bHellfire ? 1.35f : 0.65f);

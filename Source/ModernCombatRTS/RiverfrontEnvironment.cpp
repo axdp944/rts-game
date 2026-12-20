@@ -13,7 +13,16 @@
 #include "Components/SkyAtmosphereComponent.h"
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
 #include "Engine/SkeletalMesh.h"
+#include "EngineUtils.h"
+#include "Landscape.h"
+#include "Components/DecalComponent.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
 #include "RiverfrontSquad.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -296,6 +305,7 @@ void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandbo
     {
         BulletPockmarkOuterMesh->SetMaterial(0, GetSurface("Stone"));
     }
+    CoverSkirtDecalMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Riverfront/Terrain/M_CoverProp_DirtSkirt.M_CoverProp_DirtSkirt"));
     if (BulletPockmarkCoreMesh)
     {
         BulletPockmarkCoreMesh->SetMaterial(0, GetSurface("Charred"));
@@ -312,7 +322,15 @@ void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandbo
         }
     }
 
-    if (IsSandbox())
+    if (IsNaturalValley())
+    {
+        PlayableBounds = FBox2D(FVector2D(-240.0, -220.0), FVector2D(240.0, 220.0));
+        BuildNaturalValleyRuntime();
+        BuildNaturalValleyLighting();
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_NATURAL_VALLEY_READY nanite=%d rvt=%d hisms=%d"),
+            HasLandscapeNanite() ? 1 : 0, HasActiveRVT() ? 1 : 0, CachedWorldFoliageHISMs.Num());
+    }
+    else if (IsSandbox())
     {
         const double Half = SandboxSize * 0.5;
         PlayableBounds = FBox2D(FVector2D(-Half, -Half), FVector2D(Half, Half));
@@ -467,6 +485,22 @@ float ARiverfrontEnvironment::VillageHeightWithPits(float X, float Y) const
 
 float ARiverfrontEnvironment::SurfaceZ(FVector2D Position) const
 {
+    if (IsNaturalValley() && !LandscapeHeightCache.IsEmpty())
+    {
+        const double FX = FMath::Clamp(Position.X - LandscapeOriginX, 0.0, static_cast<double>(LandscapeGridSize - 1));
+        const double FY = FMath::Clamp(Position.Y - LandscapeOriginY, 0.0, static_cast<double>(LandscapeGridSize - 1));
+        const int32 X0 = FMath::FloorToInt(FX);
+        const int32 Y0 = FMath::FloorToInt(FY);
+        const int32 X1 = FMath::Min(X0 + 1, LandscapeGridSize - 1);
+        const int32 Y1 = FMath::Min(Y0 + 1, LandscapeGridSize - 1);
+        const float TX = static_cast<float>(FX - X0);
+        const float TY = static_cast<float>(FY - Y0);
+        const float H00 = LandscapeHeightCache[Y0 * LandscapeGridSize + X0];
+        const float H10 = LandscapeHeightCache[Y0 * LandscapeGridSize + X1];
+        const float H01 = LandscapeHeightCache[Y1 * LandscapeGridSize + X0];
+        const float H11 = LandscapeHeightCache[Y1 * LandscapeGridSize + X1];
+        return FMath::Lerp(FMath::Lerp(H00, H10, TX), FMath::Lerp(H01, H11, TX), TY);
+    }
     if (IsSandbox())
     {
         return Grade;
@@ -535,6 +569,10 @@ bool ARiverfrontEnvironment::CanMoveTo(FVector2D Position, float Clearance) cons
             ? true
             : (FMath::Abs(Position.X - 18.0) < 3.6 && FMath::Abs(Position.Y - VillageStreamCenterY(18.0f)) < 7.2)
                 || (FMath::Abs(Position.X + 48.0) < 6.0);
+    }
+    if (IsNaturalValley())
+    {
+        return SurfaceZ(Position) > 0.05f;
     }
     return IsSandbox() || SurfaceZ(Position) > 1.15f;
 }
@@ -1446,6 +1484,7 @@ void ARiverfrontEnvironment::ClearBulletPockmarksInBounds(const FBox2D& BoundsMe
 
 void ARiverfrontEnvironment::TickBulletPockmarks(double Now)
 {
+    ProcessPendingHeavyCraters();
     if (BulletPockmarks.IsEmpty() || Now < NextPockmarkCleanupAt)
     {
         return;
@@ -1481,7 +1520,73 @@ void ARiverfrontEnvironment::ClearBulletPockmarks()
 
 void ARiverfrontEnvironment::AddBlastCrater(FVector2D GroundMetres, float RadiusMetres)
 {
-    if (!BlastCraterMesh || RadiusMetres <= 0.1f)
+    if (RadiusMetres <= 0.1f)
+    {
+        return;
+    }
+
+    // Tier 1 Hybrid Crater System on NaturalValley:
+    //   1) 10-step Parallax Occlusion Mapping (POM) crater decal (ring-buffered at 256)
+    //   2) Live MPC_BiomeTerrain scorch + grass suppression write
+    //   3) Small foliage pruning around impact center
+    if (IsNaturalValley())
+    {
+        const double Hc = SurfaceZ(GroundMetres);
+        const double Hx = SurfaceZ(GroundMetres + FVector2D(0.6, 0.0)) - SurfaceZ(GroundMetres - FVector2D(0.6, 0.0));
+        const double Hy = SurfaceZ(GroundMetres + FVector2D(0.0, 0.6)) - SurfaceZ(GroundMetres - FVector2D(0.0, 0.6));
+        const FVector Normal = FVector(-Hx / 1.2, -Hy / 1.2, 1.0).GetSafeNormal();
+        const FRotator DecalRot = FRotationMatrix::MakeFromX(-Normal).Rotator();
+        const FVector WorldLoc(GroundMetres.X * Metre, GroundMetres.Y * Metre, Hc * Metre + 4.0);
+        const float SizeCm = FMath::Max(160.0f, RadiusMetres * 125.0f);
+
+        if (POMCraterMaterial)
+        {
+            constexpr int32 MaxTier1Decals = 256;
+            UDecalComponent* Decal = nullptr;
+            if (Tier1POMDecals.Num() < MaxTier1Decals)
+            {
+                Decal = NewObject<UDecalComponent>(this);
+                Decal->AttachToComponent(GetRootComponent(), FAttachmentTransformRules::KeepWorldTransform);
+                Decal->SetDecalMaterial(POMCraterMaterial);
+                Decal->SetFadeScreenSize(0.002f);
+                Decal->RegisterComponent();
+                Tier1POMDecals.Add(Decal);
+            }
+            else
+            {
+                Decal = Tier1POMDecals[NextTier1DecalSlot % MaxTier1Decals];
+                NextTier1DecalSlot++;
+            }
+            if (Decal)
+            {
+                Decal->DecalSize = FVector(120.0f, SizeCm, SizeCm);
+                Decal->SetWorldLocationAndRotation(WorldLoc, DecalRot);
+                Decal->AddLocalRotation(FRotator(0.0, 0.0, FMath::FRandRange(0.0f, 360.0f)));
+                Decal->MarkRenderStateDirty();
+            }
+        }
+        RegisterCraterBurnInMPC(GroundMetres, RadiusMetres);
+        ClearFoliageAroundBlast(GroundMetres, RadiusMetres);
+        ++Tier1POMCraterCount;
+        // Also sample physical material under the blast point so telemetry & VFX know exact surface type!
+        if (UWorld* World = GetWorld())
+        {
+            FHitResult Hit;
+            FCollisionQueryParams Params(SCENE_QUERY_STAT(CraterPhysMat), true);
+            Params.bReturnPhysicalMaterial = true;
+            if (World->LineTraceSingleByChannel(Hit, WorldLoc + FVector(0, 0, 220.0), WorldLoc - FVector(0, 0, 220.0), ECC_Visibility, Params))
+            {
+                if (const UPhysicalMaterial* PM = Hit.PhysMaterial.Get())
+                {
+                    LastPhysMatName = PM->GetName();
+                    ++PhysMatHitCount;
+                }
+            }
+        }
+        return;
+    }
+
+    if (!BlastCraterMesh)
     {
         return;
     }
@@ -1893,7 +1998,7 @@ bool ARiverfrontEnvironment::AddSandboxCoverWall(FVector2D Center, bool bNorthSo
 
 bool ARiverfrontEnvironment::AddSandboxCover(FVector2D Center, bool bNorthSouth, ERiverfrontCoverType Type, int32 FacingSign)
 {
-    if (!IsSandbox())
+    if (!IsSandbox() && !IsNaturalValley())
     {
         return false;
     }
@@ -1968,27 +2073,29 @@ bool ARiverfrontEnvironment::AddSandboxCover(FVector2D Center, bool bNorthSouth,
     {
         const double BaseYaw = bNorthSouth ? 0.0 : 90.0;
         const FQuat BaseQ(FRotator(0.0, BaseYaw, 0.0));
+        const double BaseCenterZ = IsNaturalValley() ? double(SurfaceZ(Center)) : Grade;
         auto PlaceWreck = [&](ERiverShape Shape, FName Surface, FVector LocalPos, FVector LocalSize, FRotator LocalRot = FRotator::ZeroRotator)
         {
             const FVector RotOff = BaseQ.RotateVector(LocalPos);
-            const FVector WorldPos(Center.X + RotOff.X, Center.Y + RotOff.Y, Grade + LocalPos.Z);
+            const double PieceGroundZ = IsNaturalValley() ? double(SurfaceZ(FVector2D(Center.X + RotOff.X, Center.Y + RotOff.Y))) : Grade;
+            const FVector WorldPos(Center.X + RotOff.X, Center.Y + RotOff.Y, PieceGroundZ + LocalPos.Z);
             const FRotator WorldRot = (BaseQ * LocalRot.Quaternion()).Rotator();
             SandboxPropPiece(Shape, Surface, WorldPos, LocalSize, WorldRot);
         };
         if (Type == ERiverfrontCoverType::HiluxWreck)
         {
             PlaceWreck(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {2.35, 5.45, 0.018});
-            SandboxCustomMesh("SM_Wreck_Hilux", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+            SandboxCustomMesh("SM_Wreck_Hilux", FVector(Center.X, Center.Y, BaseCenterZ), FRotator(0.0, BaseYaw, 0.0));
         }
         else if (Type == ERiverfrontCoverType::T72Wreck)
         {
             PlaceWreck(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {4.10, 7.45, 0.018});
-            SandboxCustomMesh("SM_Wreck_T72", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+            SandboxCustomMesh("SM_Wreck_T72", FVector(Center.X, Center.Y, BaseCenterZ), FRotator(0.0, BaseYaw, 0.0));
         }
         else
         {
             PlaceWreck(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {3.55, 7.15, 0.018});
-            SandboxCustomMesh("SM_Wreck_BMP2", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+            SandboxCustomMesh("SM_Wreck_BMP2", FVector(Center.X, Center.Y, BaseCenterZ), FRotator(0.0, BaseYaw, 0.0));
         }
     }
     else
@@ -2012,10 +2119,12 @@ void ARiverfrontEnvironment::EmitCoverEntryVisuals(const FRiverfrontCoverEntry& 
     const double BaseYaw = bNorthSouth ? 0.0 : 90.0;
     const FQuat BaseQ(FRotator(0.0, BaseYaw, 0.0));
     FRandomStream Rng(FMath::RoundToInt(Center.X * 19.0 + Center.Y * 37.0) + static_cast<int32>(Type) * 131);
+    const double BaseCenterZ = IsNaturalValley() ? double(SurfaceZ(Center)) : Grade;
     auto Place = [&](ERiverShape Shape, FName Surface, FVector LocalPos, FVector LocalSize, FRotator LocalRot = FRotator::ZeroRotator)
     {
         const FVector RotOff = BaseQ.RotateVector(LocalPos);
-        const FVector WorldPos(Center.X + RotOff.X, Center.Y + RotOff.Y, Grade + LocalPos.Z);
+        const double PieceGroundZ = IsNaturalValley() ? double(SurfaceZ(FVector2D(Center.X + RotOff.X, Center.Y + RotOff.Y))) : Grade;
+        const FVector WorldPos(Center.X + RotOff.X, Center.Y + RotOff.Y, PieceGroundZ + LocalPos.Z);
         const FRotator WorldRot = (BaseQ * LocalRot.Quaternion()).Rotator();
         SandboxCoverPiece(Shape, Surface, WorldPos, LocalSize, WorldRot);
     };
@@ -2066,12 +2175,27 @@ void ARiverfrontEnvironment::EmitCoverEntryVisuals(const FRiverfrontCoverEntry& 
     }
     else if (Type == ERiverfrontCoverType::SandbagEmplacement)
     {
+        if (CoverSkirtDecalMaterial)
+        {
+            if (UDecalComponent* SkirtDecal = NewObject<UDecalComponent>(this))
+            {
+                SkirtDecal->AttachToComponent(GetRootComponent(), FAttachmentTransformRules::KeepWorldTransform);
+                SkirtDecal->SetDecalMaterial(CoverSkirtDecalMaterial);
+                SkirtDecal->SetFadeScreenSize(0.001f);
+                SkirtDecal->DecalSize = FVector(140.0f, static_cast<float>((Len * 0.5 + 1.10) * Metre), static_cast<float>((Thick * 0.5 + 0.95) * Metre));
+                SkirtDecal->RegisterComponent();
+                SkirtDecal->SetWorldLocationAndRotation(
+                    FVector(Center.X * Metre, Center.Y * Metre, BaseCenterZ * Metre),
+                    FRotator(-90.0, BaseYaw, 0.0));
+                CoverSkirtDecals.Add(SkirtDecal);
+            }
+        }
         const FName MeshKey = (Entry.DamageStage == 0) ? FName("SM_SandbagEmplacement")
             : ((Entry.DamageStage == 1) ? FName("SM_SandbagDamaged") : FName("SM_SandbagDestroyed"));
         if (CoverPropMeshes.Contains(MeshKey))
         {
             const double FacingYaw = BaseYaw + (Entry.FacingSign < 0 ? 180.0 : 0.0);
-            SandboxCustomMesh(MeshKey, FVector(Center.X, Center.Y, Grade), FRotator(0.0, FacingYaw, 0.0));
+            SandboxCustomMesh(MeshKey, FVector(Center.X, Center.Y, BaseCenterZ - 0.035), FRotator(0.0, FacingYaw, 0.0));
             return;
         }
         if (Entry.DamageStage == 0)
@@ -2177,6 +2301,21 @@ void ARiverfrontEnvironment::EmitCoverEntryVisuals(const FRiverfrontCoverEntry& 
     }
     else if (Type == ERiverfrontCoverType::RubblePile)
     {
+        if (CoverSkirtDecalMaterial)
+        {
+            if (UDecalComponent* SkirtDecal = NewObject<UDecalComponent>(this))
+            {
+                SkirtDecal->AttachToComponent(GetRootComponent(), FAttachmentTransformRules::KeepWorldTransform);
+                SkirtDecal->SetDecalMaterial(CoverSkirtDecalMaterial);
+                SkirtDecal->SetFadeScreenSize(0.001f);
+                SkirtDecal->DecalSize = FVector(140.0f, static_cast<float>((Len * 0.5 + 1.25) * Metre), static_cast<float>((Thick * 0.5 + 1.15) * Metre));
+                SkirtDecal->RegisterComponent();
+                SkirtDecal->SetWorldLocationAndRotation(
+                    FVector(Center.X * Metre, Center.Y * Metre, BaseCenterZ * Metre),
+                    FRotator(-90.0, BaseYaw, 0.0));
+                CoverSkirtDecals.Add(SkirtDecal);
+            }
+        }
         for (int32 i = 0; i < 12; ++i)
         {
             const double T = double(i) / 11.0 - 0.5;
@@ -2184,16 +2323,16 @@ void ARiverfrontEnvironment::EmitCoverEntryVisuals(const FRiverfrontCoverEntry& 
             const double X = Rng.FRandRange(-0.38f, 0.38f);
             const double H = 0.42 + (1.0 - FMath::Abs(T) * 1.1) * 0.42 + Rng.FRandRange(-0.08f, 0.14f);
             const FName Mat = (i % 3 == 0) ? FName("Concrete") : ((i % 3 == 1) ? FName("Brick") : FName("Stone"));
-            Place(ERiverShape::Box, Mat, {X, Y, H * 0.46},
+            Place(ERiverShape::Box, Mat, {X, Y, H * 0.46 - 0.035},
                 {0.62 + Rng.FRandRange(0.0f, 0.42f), 0.68 + Rng.FRandRange(0.0f, 0.44f), H},
                 FRotator(Rng.FRandRange(-18.0f, 18.0f), Rng.FRandRange(-35.0f, 35.0f), Rng.FRandRange(-16.0f, 16.0f)));
         }
-        Place(ERiverShape::Box, "Concrete", {0.10, -1.15, 0.68}, {0.26, 1.75, 0.92}, FRotator(22.0, -14.0, 28.0));
-        Place(ERiverShape::Box, "Stone", {-0.08, 0.95, 0.64}, {0.24, 1.55, 0.88}, FRotator(-18.0, 18.0, -24.0));
+        Place(ERiverShape::Box, "Concrete", {0.10, -1.15, 0.645}, {0.26, 1.75, 0.92}, FRotator(22.0, -14.0, 28.0));
+        Place(ERiverShape::Box, "Stone", {-0.08, 0.95, 0.605}, {0.24, 1.55, 0.88}, FRotator(-18.0, 18.0, -24.0));
         for (int32 b = 0; b < 8; ++b)
         {
             Place(ERiverShape::Box, (b % 2 == 0) ? FName("Brick") : FName("Rust"),
-                {Rng.FRandRange(-0.68f, 0.68f), Rng.FRandRange(-2.55f, 2.55f), 0.16},
+                {Rng.FRandRange(-0.68f, 0.68f), Rng.FRandRange(-2.55f, 2.55f), 0.125},
                 {0.34, 0.26, 0.22}, FRotator(Rng.FRandRange(-20.0f, 20.0f), Rng.FRandRange(0.0f, 90.0f), 0.0));
         }
         for (int32 r = 0; r < 6; ++r)
@@ -2238,8 +2377,21 @@ void ARiverfrontEnvironment::EmitCoverEntryVisuals(const FRiverfrontCoverEntry& 
     }
 }
 
+void ARiverfrontEnvironment::ClearCoverSkirtDecals()
+{
+    for (TObjectPtr<UDecalComponent>& Decal : CoverSkirtDecals)
+    {
+        if (Decal)
+        {
+            Decal->DestroyComponent();
+        }
+    }
+    CoverSkirtDecals.Reset();
+}
+
 void ARiverfrontEnvironment::RebuildDestructibleCover()
 {
+    ClearCoverSkirtDecals();
     LowCover.Reset();
     for (auto& Pair : SandboxCoverBatches)
     {
@@ -2341,7 +2493,7 @@ bool ARiverfrontEnvironment::ApplyCoverExplosionDamage(FVector2D ImpactMetres, f
 
 bool ARiverfrontEnvironment::AddSandboxConcealment(FVector2D Center, bool bNorthSouth, ERiverfrontConcealmentType Type)
 {
-    if (!IsSandbox())
+    if (!IsSandbox() && !IsNaturalValley())
     {
         return false;
     }
@@ -2396,10 +2548,12 @@ bool ARiverfrontEnvironment::AddSandboxConcealment(FVector2D Center, bool bNorth
     const double BaseYaw = bNorthSouth ? 0.0 : 90.0;
     const FQuat BaseQ(FRotator(0.0, BaseYaw, 0.0));
     FRandomStream Rng(FMath::RoundToInt(Center.X * 29.0 + Center.Y * 53.0) + static_cast<int32>(Type) * 197);
+    const double BaseCenterZ = IsNaturalValley() ? double(SurfaceZ(Center)) : Grade;
     auto Place = [&](ERiverShape Shape, FName Surface, FVector LocalPos, FVector LocalSize, FRotator LocalRot = FRotator::ZeroRotator)
     {
         const FVector RotOff = BaseQ.RotateVector(LocalPos);
-        const FVector WorldPos(Center.X + RotOff.X, Center.Y + RotOff.Y, Grade + LocalPos.Z);
+        const double PieceGroundZ = IsNaturalValley() ? double(SurfaceZ(FVector2D(Center.X + RotOff.X, Center.Y + RotOff.Y))) : Grade;
+        const FVector WorldPos(Center.X + RotOff.X, Center.Y + RotOff.Y, PieceGroundZ + LocalPos.Z);
         const FRotator WorldRot = (BaseQ * LocalRot.Quaternion()).Rotator();
         SandboxPropPiece(Shape, Surface, WorldPos, LocalSize, WorldRot);
     };
@@ -2429,7 +2583,7 @@ bool ARiverfrontEnvironment::AddSandboxConcealment(FVector2D Center, bool bNorth
     else if (Type == ERiverfrontConcealmentType::DenseBrush)
     {
         // 2. Dense Brush & Hedgerow: multi-branch leafy shrub mesh matching SM_RiverfrontTree foliage!
-        SandboxCustomMesh("SM_DenseBrush", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+        SandboxCustomMesh("SM_DenseBrush", FVector(Center.X, Center.Y, BaseCenterZ), FRotator(0.0, BaseYaw, 0.0));
     }
     else if (Type == ERiverfrontConcealmentType::WoodlandCopse)
     {
@@ -2443,7 +2597,8 @@ bool ARiverfrontEnvironment::AddSandboxConcealment(FVector2D Center, bool bNorth
             const double TX = TreeSpots[k].X + Rng.FRandRange(-0.22f, 0.22f);
             const double TY = TreeSpots[k].Y + Rng.FRandRange(-0.22f, 0.22f);
             const FVector RotOff = BaseQ.RotateVector(FVector(TX, TY, 0.0));
-            const FVector TreeBase(Center.X + RotOff.X, Center.Y + RotOff.Y, Grade);
+            const double TreeZ = IsNaturalValley() ? double(SurfaceZ(FVector2D(Center.X + RotOff.X, Center.Y + RotOff.Y))) : Grade;
+            const FVector TreeBase(Center.X + RotOff.X, Center.Y + RotOff.Y, TreeZ);
             const double Tall = Rng.FRandRange(5.6f, 7.4f);
             if (DeciduousMesh)
             {
@@ -2474,12 +2629,12 @@ bool ARiverfrontEnvironment::AddSandboxConcealment(FVector2D Center, bool bNorth
     else if (Type == ERiverfrontConcealmentType::CamoNetting)
     {
         // 4. Military Camouflage Netting Blind: draped catenary sheer perforated scrim canopy over telescopic poles!
-        SandboxCustomMesh("SM_CamoNet", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+        SandboxCustomMesh("SM_CamoNet", FVector(Center.X, Center.Y, BaseCenterZ), FRotator(0.0, BaseYaw, 0.0));
     }
     else if (Type == ERiverfrontConcealmentType::Cornfield)
     {
         // 5. Cornfield / Crop Rows: 4 walkable rows of 2.0m maize stalks with arching leaves, cobs, & golden tassels!
-        SandboxCustomMesh("SM_Cornfield", FVector(Center.X, Center.Y, Grade), FRotator(0.0, BaseYaw, 0.0));
+        SandboxCustomMesh("SM_Cornfield", FVector(Center.X, Center.Y, BaseCenterZ), FRotator(0.0, BaseYaw, 0.0));
     }
     else if (Type == ERiverfrontConcealmentType::SmokeScreen)
     {
@@ -2509,11 +2664,12 @@ bool ARiverfrontEnvironment::AddSandboxConcealment(FVector2D Center, bool bNorth
 
 void ARiverfrontEnvironment::ClearSandboxWalls()
 {
-    if (!IsSandbox())
+    if (!IsSandbox() && !IsNaturalValley())
     {
         return;
     }
     LowCover.Reset();
+    ClearCoverSkirtDecals();
     CoverEntries.Reset();
     ConcealmentEntries.Reset();
     DynamicSmokeClouds.Reset();
@@ -3124,6 +3280,75 @@ void ARiverfrontEnvironment::BuildLighting()
     GradeVolume->Settings.ColorSaturation = FVector4(0.87f, 0.91f, 0.88f, 1.0f);
     GradeVolume->Settings.bOverride_VignetteIntensity = true;
     GradeVolume->Settings.VignetteIntensity = 0.18f;
+    AtmosphericPostProcess = GradeVolume;
+
+    ConfigureAtmosphericFog(FRiverfrontAtmosphericFogConfig::ForBiome(MapKind, SandboxSize));
+}
+
+void ARiverfrontEnvironment::BuildNaturalValleyLighting()
+{
+    UWorld* World = GetWorld();
+    World->SpawnActor<ASkyAtmosphere>();
+
+    // Dramatic late-afternoon cross-valley sun carves crisp relief across ground undulation,
+    // road tire ruts, crater lips & dense Nanite foliage. Pure VSM clipmaps (no CSM split seam!).
+    ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, FRotator(-19.5f, -54.0f, 0.0f));
+    UDirectionalLightComponent* SunLight = CastChecked<UDirectionalLightComponent>(Sun->GetLightComponent());
+    SunLight->SetMobility(EComponentMobility::Movable);
+    SunLight->SetAtmosphereSunLight(true);
+    SunLight->SetIntensity(11.2f);
+    SunLight->SetLightSourceAngle(0.75f);
+    SunLight->SetUseTemperature(true);
+    SunLight->SetTemperature(5250.0f);
+    SunLight->bCastCloudShadows = false;
+    SunLight->DynamicShadowDistanceMovableLight = 0.0f;
+    SunLight->ContactShadowLength = 0.08f;
+    SunLight->ContactShadowLengthInWS = false;
+
+    ASkyLight* Sky = World->SpawnActor<ASkyLight>();
+    USkyLightComponent* SkyComponent = Sky->GetLightComponent();
+    SkyComponent->SetMobility(EComponentMobility::Movable);
+    SkyComponent->SetIntensity(2.4f);
+    SkyComponent->SetLowerHemisphereColor(FLinearColor(0.16f, 0.14f, 0.10f));
+    SkyComponent->SetRealTimeCaptureEnabled(true);
+    SkyComponent->SetCastShadows(true);
+    SkyComponent->OcclusionMaxDistance = 450.0f;
+    SkyComponent->MinOcclusion = 0.22f;
+
+    AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 120.0), FRotator::ZeroRotator);
+    UExponentialHeightFogComponent* Mist = Fog->GetComponent();
+    Mist->SetFogDensity(0.0042f);
+    Mist->SetFogHeightFalloff(0.22f);
+    Mist->SetFogInscatteringColor(FLinearColor(0.64f, 0.72f, 0.82f));
+    Mist->SetStartDistance(6500.0f);
+    Mist->SetVolumetricFog(true);
+    AtmosphericHeightFog = Mist;
+
+    AVolumetricCloud* Clouds = World->SpawnActor<AVolumetricCloud>();
+    if (UVolumetricCloudComponent* Layer = Clouds->FindComponentByClass<UVolumetricCloudComponent>())
+    {
+        Layer->SetLayerBottomAltitude(2.8f);
+        Layer->SetLayerHeight(3.6f);
+    }
+
+    APostProcessVolume* GradeVolume = World->SpawnActor<APostProcessVolume>();
+    GradeVolume->bUnbound = true;
+    GradeVolume->Settings.bOverride_DynamicGlobalIlluminationMethod = true;
+    GradeVolume->Settings.DynamicGlobalIlluminationMethod = EDynamicGlobalIlluminationMethod::Lumen;
+    GradeVolume->Settings.bOverride_ReflectionMethod = true;
+    GradeVolume->Settings.ReflectionMethod = EReflectionMethod::Lumen;
+    GradeVolume->Settings.bOverride_AmbientOcclusionIntensity = true;
+    GradeVolume->Settings.AmbientOcclusionIntensity = 0.68f;
+    GradeVolume->Settings.bOverride_AmbientOcclusionRadius = true;
+    GradeVolume->Settings.AmbientOcclusionRadius = 180.0f;
+    GradeVolume->Settings.bOverride_AutoExposureBias = true;
+    GradeVolume->Settings.AutoExposureBias = -0.15f;
+    GradeVolume->Settings.bOverride_ColorSaturation = true;
+    GradeVolume->Settings.ColorSaturation = FVector4(1.04f, 1.04f, 1.04f, 1.0f);
+    GradeVolume->Settings.bOverride_VignetteIntensity = true;
+    GradeVolume->Settings.VignetteIntensity = 0.16f;
+    GradeVolume->Settings.bOverride_MotionBlurAmount = true;
+    GradeVolume->Settings.MotionBlurAmount = 0.0f;
     AtmosphericPostProcess = GradeVolume;
 
     ConfigureAtmosphericFog(FRiverfrontAtmosphericFogConfig::ForBiome(MapKind, SandboxSize));
@@ -3893,6 +4118,8 @@ void ARiverfrontEnvironment::BuildAfghanVillageLighting()
     GradeVolume->Settings.ColorSaturation = FVector4(0.92f, 0.91f, 0.86f, 1.0f);
     GradeVolume->Settings.bOverride_VignetteIntensity = true;
     GradeVolume->Settings.VignetteIntensity = 0.16f;
+    GradeVolume->Settings.bOverride_MotionBlurAmount = true;
+    GradeVolume->Settings.MotionBlurAmount = 0.0f;
     AtmosphericPostProcess = GradeVolume;
 
     ConfigureAtmosphericFog(FRiverfrontAtmosphericFogConfig::ForBiome(MapKind, SandboxSize));
@@ -4049,6 +4276,391 @@ int32 ARiverfrontEnvironment::SyncEnvironmentDistanceCulling()
     ApplyToHism(BulletPockmarkCoreMesh, true);
     ApplyToHism(BlastCraterMesh, true);
 
+    // Sync world-placed PCG / NaturalValley foliage HISM components with fog horizon & VSM guardrails
+    for (const TWeakObjectPtr<UHierarchicalInstancedStaticMeshComponent>& WeakComp : CachedWorldFoliageHISMs)
+    {
+        if (UHierarchicalInstancedStaticMeshComponent* Comp = WeakComp.Get())
+        {
+            const bool bClutter = Comp->GetName().Contains(TEXT("Grass")) || Comp->GetName().Contains(TEXT("Brush"));
+            if (bEnable)
+            {
+                Comp->WorldPositionOffsetDisableDistance = 5000;
+            }
+            ApplyToHism(Comp, bClutter);
+        }
+    }
+
     LastSyncedHismBatchCount = Count;
     return Count;
+}
+
+void ARiverfrontEnvironment::BuildNaturalValleyRuntime()
+{
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return;
+    }
+
+    BiomeTerrainMPC = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/Game/Riverfront/Terrain/MPC_BiomeTerrain.MPC_BiomeTerrain"));
+    POMCraterMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Riverfront/Terrain/M_Crater_RVT_POM.M_Crater_RVT_POM"));
+    HeavyCraterRimMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Riverfront/Terrain/SM_HeavyCrater_Rim.SM_HeavyCrater_Rim"));
+    HeavyCraterRVTMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Riverfront/Terrain/MI_HeavyCrater_RVT.MI_HeavyCrater_RVT"));
+    BiomeTemperateMI = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Riverfront/Terrain/MI_Terrain_TemperateValley.MI_Terrain_TemperateValley"));
+    BiomeAridMI = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Riverfront/Terrain/MI_Terrain_AfghanArid.MI_Terrain_AfghanArid"));
+
+    if (BiomeTerrainMPC)
+    {
+        if (UMaterialParameterCollectionInstance* MPCInst = World->GetParameterCollectionInstance(BiomeTerrainMPC))
+        {
+            for (int32 i = 0; i < 16; ++i)
+            {
+                MPCInst->SetVectorParameterValue(*FString::Printf(TEXT("CraterBurn%d"), i), FLinearColor(0, 0, 0, 0));
+            }
+        }
+    }
+
+    for (TActorIterator<ALandscape> It(World); It; ++It)
+    {
+        NaturalLandscape = *It;
+        break;
+    }
+
+    CachedWorldFoliageHISMs.Reset();
+    for (TActorIterator<AActor> It(World); It; ++It)
+    {
+        TInlineComponentArray<UHierarchicalInstancedStaticMeshComponent*> Comps(*It);
+        for (UHierarchicalInstancedStaticMeshComponent* Comp : Comps)
+        {
+            if (Comp && Comp->ComponentHasTag(TEXT("PCGNatureFoliage")))
+            {
+                CachedWorldFoliageHISMs.Add(Comp);
+            }
+        }
+    }
+
+    if (POMCraterMaterial)
+    {
+        // Pre-warm M_Crater_RVT_POM deferred decal PSO in far hidden corner so first blast crater has zero black-square flash
+        if (UDecalComponent* WarmDecal = NewObject<UDecalComponent>(this))
+        {
+            WarmDecal->AttachToComponent(GetRootComponent(), FAttachmentTransformRules::KeepWorldTransform);
+            WarmDecal->SetDecalMaterial(POMCraterMaterial);
+            WarmDecal->DecalSize = FVector(40.0f, 40.0f, 40.0f);
+            WarmDecal->SetWorldLocationAndRotation(FVector(485.0 * Metre, 485.0 * Metre, 0.0), FRotator(-90.0, 0.0, 0.0));
+            WarmDecal->RegisterComponent();
+        }
+    }
+    if (CoverSkirtDecalMaterial)
+    {
+        if (UDecalComponent* WarmSkirt = NewObject<UDecalComponent>(this))
+        {
+            WarmSkirt->AttachToComponent(GetRootComponent(), FAttachmentTransformRules::KeepWorldTransform);
+            WarmSkirt->SetDecalMaterial(CoverSkirtDecalMaterial);
+            WarmSkirt->DecalSize = FVector(40.0f, 40.0f, 40.0f);
+            WarmSkirt->SetWorldLocationAndRotation(FVector(486.0 * Metre, 486.0 * Metre, 0.0), FRotator(-90.0, 0.0, 0.0));
+            WarmSkirt->RegisterComponent();
+        }
+    }
+
+    BuildLandscapeHeightCache();
+}
+
+void ARiverfrontEnvironment::BuildLandscapeHeightCache()
+{
+    LandscapeHeightCache.Reset();
+    LandscapeGridSize = 1009;
+    LandscapeOriginX = -504.0f;
+    LandscapeOriginY = -504.0f;
+
+    const FString RawPath = FPaths::Combine(FPaths::ProjectDir(), TEXT("SourceAssets/Riverfront/Terrain/T_Valley_Height16.r16"));
+    TArray<uint8> Bytes;
+    const int32 ExpectedVerts = LandscapeGridSize * LandscapeGridSize;
+    if (FFileHelper::LoadFileToArray(Bytes, *RawPath) && Bytes.Num() == ExpectedVerts * 2)
+    {
+        LandscapeHeightCache.SetNumUninitialized(ExpectedVerts);
+        const uint16* Raw = reinterpret_cast<const uint16*>(Bytes.GetData());
+        for (int32 i = 0; i < ExpectedVerts; ++i)
+        {
+            LandscapeHeightCache[i] = (static_cast<float>(Raw[i]) - 32768.0f) / 128.0f;
+        }
+        UE_LOG(LogTemp, Display, TEXT("TERRAIN_HEIGHT_CACHE_OK verts=%d source=r16"), ExpectedVerts);
+        return;
+    }
+
+    if (ALandscape* Land = NaturalLandscape.Get())
+    {
+        LandscapeHeightCache.SetNumUninitialized(ExpectedVerts);
+        for (int32 y = 0; y < LandscapeGridSize; ++y)
+        {
+            const float Ym = LandscapeOriginY + y;
+            for (int32 x = 0; x < LandscapeGridSize; ++x)
+            {
+                const float Xm = LandscapeOriginX + x;
+                const TOptional<float> H = Land->GetHeightAtLocation(FVector(Xm * Metre, Ym * Metre, 0.0));
+                LandscapeHeightCache[y * LandscapeGridSize + x] = H.IsSet() ? (H.GetValue() / 100.0f) : 0.0f;
+            }
+        }
+        UE_LOG(LogTemp, Display, TEXT("TERRAIN_HEIGHT_CACHE_OK verts=%d source=landscape"), ExpectedVerts);
+    }
+}
+
+void ARiverfrontEnvironment::SetNaturalValleyBiome(bool bAridAfghan)
+{
+    bNaturalValleyArid = bAridAfghan;
+    ALandscape* Land = NaturalLandscape.Get();
+    UMaterialInterface* TargetMI = bAridAfghan ? BiomeAridMI.Get() : BiomeTemperateMI.Get();
+    if (Land && TargetMI)
+    {
+        Land->LandscapeMaterial = TargetMI;
+        for (ULandscapeComponent* Comp : Land->LandscapeComponents)
+        {
+            if (Comp)
+            {
+                Comp->OverrideMaterial = TargetMI;
+                Comp->MarkRenderStateDirty();
+            }
+        }
+    }
+    // Live zero-stall biome hot-swap across both Nanite Landscape & RVT via MPC_BiomeTerrain!
+    if (BiomeTerrainMPC && GetWorld())
+    {
+        if (UMaterialParameterCollectionInstance* MPCInst = GetWorld()->GetParameterCollectionInstance(BiomeTerrainMPC))
+        {
+            if (bAridAfghan)
+            {
+                MPCInst->SetVectorParameterValue(TEXT("GrassTint"), FLinearColor(0.86f, 0.74f, 0.40f, 1.0f));
+                MPCInst->SetVectorParameterValue(TEXT("DirtTint"), FLinearColor(1.04f, 0.80f, 0.52f, 1.0f));
+                MPCInst->SetVectorParameterValue(TEXT("SandTint"), FLinearColor(1.08f, 0.88f, 0.60f, 1.0f));
+                MPCInst->SetVectorParameterValue(TEXT("RockTint"), FLinearColor(0.70f, 0.60f, 0.50f, 1.0f));
+                MPCInst->SetVectorParameterValue(TEXT("RoadTint"), FLinearColor(0.72f, 0.68f, 0.60f, 1.0f));
+                MPCInst->SetScalarParameterValue(TEXT("BiomeGrassStrength"), 0.22f);
+            }
+            else
+            {
+                MPCInst->SetVectorParameterValue(TEXT("GrassTint"), FLinearColor(0.36f, 0.78f, 0.56f, 1.0f));
+                MPCInst->SetVectorParameterValue(TEXT("DirtTint"), FLinearColor(0.62f, 0.62f, 0.58f, 1.0f));
+                MPCInst->SetVectorParameterValue(TEXT("SandTint"), FLinearColor(0.76f, 0.76f, 0.72f, 1.0f));
+                MPCInst->SetVectorParameterValue(TEXT("RockTint"), FLinearColor(0.48f, 0.54f, 0.62f, 1.0f));
+                MPCInst->SetVectorParameterValue(TEXT("RoadTint"), FLinearColor(0.58f, 0.68f, 0.76f, 1.0f));
+                MPCInst->SetScalarParameterValue(TEXT("BiomeGrassStrength"), 1.18f);
+            }
+        }
+    }
+    FRiverfrontAtmosphericFogConfig Cfg = AtmosphericFogConfig;
+    Cfg.FogColor = bAridAfghan
+        ? FLinearColor(0.80f, 0.73f, 0.62f, 1.0f)
+        : FLinearColor(0.64f, 0.72f, 0.82f, 1.0f);
+    ConfigureAtmosphericFog(Cfg);
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_BIOME_SWITCH arid=%d mat=%s"),
+        bAridAfghan ? 1 : 0, TargetMI ? *TargetMI->GetName() : TEXT("MPC"));
+}
+
+void ARiverfrontEnvironment::AddHeavyCoverCrater(FVector2D GroundMetres, float RadiusMetres)
+{
+    if (!IsNaturalValley())
+    {
+        AddBlastCrater(GroundMetres, RadiusMetres);
+        return;
+    }
+    PendingHeavyCraters.Emplace(GroundMetres, FMath::Clamp(RadiusMetres, 2.2f, 4.5f));
+}
+
+void ARiverfrontEnvironment::ProcessPendingHeavyCraters()
+{
+    if (PendingHeavyCraters.IsEmpty() || !IsNaturalValley())
+    {
+        return;
+    }
+    const TPair<FVector2D, float> Req = PendingHeavyCraters[0];
+    PendingHeavyCraters.RemoveAt(0);
+
+    const FVector2D GroundMetres = Req.Key;
+    const float RadiusMetres = Req.Value;
+    const float GroundZ = SurfaceZ(GroundMetres);
+
+    if (HeavyCraterRimMesh && GetWorld())
+    {
+        const float ScaleXY = RadiusMetres / 3.4f;
+        // Spawn slightly ABOVE GroundZ (+2 cm): mesh bowl sits >= +5 cm above flat GPU ALandscape road/grass
+        // (zero interior road clipping!), while its -12 cm outer skirt tucks -10 cm cleanly underground.
+        const FVector SpawnLoc(GroundMetres.X * Metre, GroundMetres.Y * Metre, GroundZ * Metre + 2.0);
+        const FRotator SpawnRot(0.0, FMath::FRandRange(0.0f, 360.0f), 0.0);
+        if (AStaticMeshActor* CraterActor = GetWorld()->SpawnActor<AStaticMeshActor>(SpawnLoc, SpawnRot))
+        {
+            UStaticMeshComponent* SMC = CraterActor->GetStaticMeshComponent();
+            SMC->SetMobility(EComponentMobility::Movable);
+            SMC->SetStaticMesh(HeavyCraterRimMesh);
+            if (HeavyCraterRVTMat)
+            {
+                SMC->SetMaterial(0, HeavyCraterRVTMat);
+            }
+            SMC->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            SMC->SetCastShadow(true);
+            CraterActor->SetActorScale3D(FVector(ScaleXY, ScaleXY, FMath::Clamp(ScaleXY * 0.90f, 0.80f, 1.15f)));
+            Tier2HeavyCraterActors.Add(CraterActor);
+        }
+    }
+    // Pair every Tier 2 heavy crater with a wide dark scorch/ejecta decal extending organically past its rim
+    if (POMCraterMaterial)
+    {
+        const double Hx = SurfaceZ(GroundMetres + FVector2D(0.6, 0.0)) - SurfaceZ(GroundMetres - FVector2D(0.6, 0.0));
+        const double Hy = SurfaceZ(GroundMetres + FVector2D(0.0, 0.6)) - SurfaceZ(GroundMetres - FVector2D(0.0, 0.6));
+        const FVector Normal = FVector(-Hx / 1.2, -Hy / 1.2, 1.0).GetSafeNormal();
+        const FRotator DecalRot = FRotationMatrix::MakeFromX(-Normal).Rotator();
+        const FVector DecalLoc(GroundMetres.X * Metre, GroundMetres.Y * Metre, GroundZ * Metre + 4.0);
+        const float SizeCm = FMath::Max(280.0f, RadiusMetres * 165.0f);
+        if (UDecalComponent* Decal = NewObject<UDecalComponent>(this))
+        {
+            Decal->AttachToComponent(GetRootComponent(), FAttachmentTransformRules::KeepWorldTransform);
+            Decal->SetDecalMaterial(POMCraterMaterial);
+            Decal->SetFadeScreenSize(0.002f);
+            Decal->DecalSize = FVector(120.0f, SizeCm, SizeCm);
+            Decal->RegisterComponent();
+            Decal->SetWorldLocationAndRotation(DecalLoc, DecalRot);
+            Decal->AddLocalRotation(FRotator(0.0, 0.0, FMath::FRandRange(0.0f, 360.0f)));
+            Decal->MarkRenderStateDirty();
+            Tier1POMDecals.Add(Decal);
+        }
+    }
+    if (UWorld* World = GetWorld())
+    {
+        FHitResult Hit;
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(HeavyCraterPhysMat), true);
+        Params.bReturnPhysicalMaterial = true;
+        const FVector TraceC(GroundMetres.X * Metre, GroundMetres.Y * Metre, GroundZ * Metre);
+        if (World->LineTraceSingleByChannel(Hit, TraceC + FVector(0, 0, 240.0), TraceC - FVector(0, 0, 240.0), ECC_Visibility, Params))
+        {
+            if (const UPhysicalMaterial* PM = Hit.PhysMaterial.Get())
+            {
+                LastPhysMatName = PM->GetName();
+                ++PhysMatHitCount;
+            }
+        }
+    }
+
+    if (!LandscapeHeightCache.IsEmpty())
+    {
+        const int32 CX = FMath::RoundToInt(GroundMetres.X - LandscapeOriginX);
+        const int32 CY = FMath::RoundToInt(GroundMetres.Y - LandscapeOriginY);
+        const int32 RadPx = FMath::CeilToInt(RadiusMetres + 1.0f);
+        for (int32 dy = -RadPx; dy <= RadPx; ++dy)
+        {
+            for (int32 dx = -RadPx; dx <= RadPx; ++dx)
+            {
+                const int32 Ix = CX + dx;
+                const int32 Iy = CY + dy;
+                if (Ix < 0 || Iy < 0 || Ix >= LandscapeGridSize || Iy >= LandscapeGridSize) continue;
+                const float D = FMath::Sqrt(static_cast<float>(dx * dx + dy * dy));
+                if (D < RadiusMetres * 0.48f)
+                {
+                    const float T = D / (RadiusMetres * 0.48f);
+                    LandscapeHeightCache[Iy * LandscapeGridSize + Ix] -= 0.52f * (1.0f - T * T);
+                }
+            }
+        }
+    }
+
+    FRiverfrontCoverEntry Entry;
+    Entry.Center = GroundMetres;
+    Entry.Size = FVector2D(RadiusMetres * 1.4f, RadiusMetres * 1.4f);
+    Entry.Bounds = FBox2D(GroundMetres - Entry.Size * 0.5, GroundMetres + Entry.Size * 0.5);
+    Entry.Type = ERiverfrontCoverType::Foxhole;
+    Entry.SmallArmsMult = 0.45f;
+    Entry.BlastMult = 0.65f;
+    Entry.bOmnidirectional = true;
+    Entry.HeightM = 0.92f;
+    Entry.MaxHitPoints = 9999;
+    Entry.HitPoints = 9999;
+    CoverEntries.Add(Entry);
+
+    RegisterCraterBurnInMPC(GroundMetres, RadiusMetres * 1.15f);
+    ClearFoliageAroundBlast(GroundMetres, RadiusMetres * 1.10f);
+    ++Tier2HeavyCraterCount;
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_HEAVY_CRATER x=%.1f y=%.1f r=%.2fm total_t2=%d cover_entries=%d"),
+        GroundMetres.X, GroundMetres.Y, RadiusMetres, Tier2HeavyCraterCount, CoverEntries.Num());
+}
+
+void ARiverfrontEnvironment::RegisterCraterBurnInMPC(FVector2D GroundMetres, float RadiusMetres)
+{
+    if (!BiomeTerrainMPC || !GetWorld())
+    {
+        return;
+    }
+    if (UMaterialParameterCollectionInstance* MPCInst = GetWorld()->GetParameterCollectionInstance(BiomeTerrainMPC))
+    {
+        const int32 Slot = NextCraterBurnSlot % 8;
+        ++NextCraterBurnSlot;
+        const FName ParamName(*FString::Printf(TEXT("CraterBurn%d"), Slot));
+        MPCInst->SetVectorParameterValue(ParamName, FLinearColor(
+            static_cast<float>(GroundMetres.X * Metre),
+            static_cast<float>(GroundMetres.Y * Metre),
+            RadiusMetres * 115.0f,
+            1.0f));
+    }
+}
+
+int32 ARiverfrontEnvironment::ClearFoliageAroundBlast(FVector2D GroundMetres, float RadiusMetres)
+{
+    const FVector CenterCm(GroundMetres.X * Metre, GroundMetres.Y * Metre, SurfaceZ(GroundMetres) * Metre);
+    const double GrassClearRadSq = FMath::Square((RadiusMetres * 0.95 + 0.8) * Metre);
+    // Wide SM_DenseBrush canopies require a larger clearing radius so shrubs never clip into Tier-2 crater rims
+    const double BrushClearRadSq = FMath::Square((RadiusMetres + 2.4) * Metre);
+    int32 Removed = 0;
+
+    for (const TWeakObjectPtr<UHierarchicalInstancedStaticMeshComponent>& WeakComp : CachedWorldFoliageHISMs)
+    {
+        UHierarchicalInstancedStaticMeshComponent* Comp = WeakComp.Get();
+        if (!Comp) continue;
+        const bool bIsBrush = Comp->GetName().Contains(TEXT("Brush")) || Comp->GetName().Contains(TEXT("Shrub"))
+            || Comp->GetName().Contains(TEXT("Scrub")) || Comp->GetName().Contains(TEXT("Branch"));
+        const bool bIsGrass = Comp->GetName().Contains(TEXT("Grass")) || Comp->GetName().Contains(TEXT("Fern"));
+        if (!bIsGrass && !bIsBrush) continue;
+        const double ClearRadSq = bIsBrush ? BrushClearRadSq : GrassClearRadSq;
+
+        TArray<int32> ToRemove;
+        const int32 Num = Comp->GetInstanceCount();
+        for (int32 i = 0; i < Num; ++i)
+        {
+            FTransform InstXf;
+            if (Comp->GetInstanceTransform(i, InstXf, true))
+            {
+                if (FVector::DistSquaredXY(InstXf.GetLocation(), CenterCm) <= ClearRadSq)
+                {
+                    ToRemove.Add(i);
+                }
+            }
+        }
+        for (int32 j = ToRemove.Num() - 1; j >= 0; --j)
+        {
+            Comp->RemoveInstance(ToRemove[j]);
+            ++Removed;
+        }
+        if (!ToRemove.IsEmpty())
+        {
+            Comp->MarkRenderStateDirty();
+        }
+    }
+    ClearedFoliageCount += Removed;
+    return Removed;
+}
+
+bool ARiverfrontEnvironment::HasLandscapeNanite() const
+{
+    const ALandscape* Land = NaturalLandscape.Get();
+    return Land ? Land->IsNaniteEnabled() : false;
+}
+
+bool ARiverfrontEnvironment::HasActiveRVT() const
+{
+    const ALandscape* Land = NaturalLandscape.Get();
+    return Land ? (Land->RuntimeVirtualTextures.Num() >= 2) : false;
+}
+
+ERiverfrontImpactSurface ARiverfrontEnvironment::MapPhysMatToSurface(const UPhysicalMaterial* PhysMat) const
+{
+    if (!PhysMat) return ERiverfrontImpactSurface::Dirt;
+    const FString Name = PhysMat->GetName();
+    if (Name.Contains(TEXT("Rock"))) return ERiverfrontImpactSurface::Concrete;
+    return ERiverfrontImpactSurface::Dirt;
 }

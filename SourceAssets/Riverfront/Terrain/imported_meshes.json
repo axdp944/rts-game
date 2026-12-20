@@ -1,0 +1,210 @@
+{
+  "pine_tree_01": {
+    "path": "/Game/Riverfront/Terrain/Foliage/pine_tree_01/pine_tree_01_prepared.pine_tree_01_prepared",
+    "extent_cm": [
+      374.1,
+      387.8,
+      748.2
+    ],
+    "origin_cm": [
+      -0.9,
+      -1.9,
+      748.2
+    ]
+  },
+  "fir_tree_01": {
+    "path": "/Game/Riverfront/Terrain/Foliage/fir_tree_01/fir_tree_01_prepared.fir_tree_01_prepared",
+    "extent_cm": [
+      325.2,
+      309.5,
+      731.7
+    ],
+    "origin_cm": [
+      -0.2,
+      -2.0,
+      731.7
+    ]
+  },
+  "pine_sapling_medium": {
+    "path": "/Game/Riverfront/Terrain/Foliage/pine_sapling_medium/pine_sapling_medium_prepared.pine_sapling_medium_prepared",
+    "extent_cm": [
+      198.5,
+      185.0,
+      356.4
+    ],
+    "origin_cm": [
+      0.5,
+      -0.8,
+      356.4
+    ]
+  },
+  "island_tree_01": {
+    "path": "/Game/Riverfront/Terrain/Foliage/island_tree_01/island_tree_01_prepared.island_tree_01_prepared",
+    "extent_cm": [
+      238.7,
+      242.1,
+      252.0
+    ],
+    "origin_cm": [
+      0.1,
+      0.2,
+      252.0
+    ]
+  },
+  "island_tree_02": {
+    "path": "/Game/Riverfront/Terrain/Foliage/island_tree_02/island_tree_02_prepared.island_tree_02_prepared",
+    "extent_cm": [
+      209.9,
+      204.6,
+      170.8
+    ],
+    "origin_cm": [
+      -0.5,
+      0.4,
+      170.8
+    ]
+  },
+  "shrub_01": {
+    "path": "/Game/Riverfront/Terrain/Foliage/shrub_01/shrub_01_prepared.shrub_01_prepared",
+    "extent_cm": [
+      129.3,
+      10.9,
+      19.8
+    ],
+    "origin_cm": [
+      0.0,
+      0.0,
+      19.8
+    ]
+  },
+  "shrub_03": {
+    "path": "/Game/Riverfront/Terrain/Foliage/shrub_03/shrub_03_prepared.shrub_03_prepared",
+    "extent_cm": [
+      10.0,
+      7.6,
+      20.1
+    ],
+    "origin_cm": [
+      0.0,
+      0.0,
+      20.1
+    ]
+  },
+  "wild_rooibos_bush": {
+    "path": "/Game/Riverfront/Terrain/Foliage/wild_rooibos_bush/wild_rooibos_bush_prepared.wild_rooibos_bush_prepared",
+    "extent_cm": [
+      34.8,
+      42.2,
+      27.0
+    ],
+    "origin_cm": [
+      0.0,
+      0.0,
+      27.0
+    ]
+  },
+  "grass_medium_01": {
+    "path": "/Game/Riverfront/Terrain/Foliage/grass_medium_01/grass_medium_01_prepared.grass_medium_01_prepared",
+    "extent_cm": [
+      15.9,
+      16.3,
+      7.3
+    ],
+    "origin_cm": [
+      0.0,
+      0.0,
+      7.3
+    ]
+  },
+  "grass_bermuda_01": {
+    "path": "/Game/Riverfront/Terrain/Foliage/grass_bermuda_01/grass_bermuda_01_prepared.grass_bermuda_01_prepared",
+    "extent_cm": [
+      3.5,
+      4.2,
+      7.6
+    ],
+    "origin_cm": [
+      0.0,
+      0.0,
+      7.6
+    ]
+  },
+  "fern_02": {
+    "path": "/Game/Riverfront/Terrain/Foliage/fern_02/fern_02_prepared.fern_02_prepared",
+    "extent_cm": [
+      49.5,
+      44.7,
+      21.4
+    ],
+    "origin_cm": [
+      0.0,
+      0.0,
+      21.4
+    ]
+  },
+  "boulder_01": {
+    "path": "/Game/Riverfront/Terrain/Foliage/boulder_01/boulder_01_prepared.boulder_01_prepared",
+    "extent_cm": [
+      63.8,
+      91.5,
+      50.3
+    ],
+    "origin_cm": [
+      0.0,
+      0.0,
+      50.3
+    ]
+  },
+  "namaqualand_boulder_02": {
+    "path": "/Game/Riverfront/Terrain/Foliage/namaqualand_boulder_02/namaqualand_boulder_02_prepared.namaqualand_boulder_02_prepared",
+    "extent_cm": [
+      126.7,
+      61.7,
+      44.1
+    ],
+    "origin_cm": [
+      0.0,
+      0.0,
+      44.1
+    ]
+  },
+  "coast_rocks_01": {
+    "path": "/Game/Riverfront/Terrain/Foliage/coast_rocks_01/coast_rocks_01_prepared.coast_rocks_01_prepared",
+    "extent_cm": [
+      2975.2,
+      2126.0,
+      164.9
+    ],
+    "origin_cm": [
+      0.0,
+      0.0,
+      164.9
+    ]
+  },
+  "dry_branches_medium_01": {
+    "path": "/Game/Riverfront/Terrain/Foliage/dry_branches_medium_01/dry_branches_medium_01_prepared.dry_branches_medium_01_prepared",
+    "extent_cm": [
+      16.2,
+      65.0,
+      17.0
+    ],
+    "origin_cm": [
+      0.0,
+      0.0,
+      17.0
+    ]
+  },
+  "dead_tree_trunk": {
+    "path": "/Game/Riverfront/Terrain/Foliage/dead_tree_trunk/dead_tree_trunk_prepared.dead_tree_trunk_prepared",
+    "extent_cm": [
+      152.6,
+      13.9,
+      14.5
+    ],
+    "origin_cm": [
+      0.0,
+      0.0,
+      14.5
+    ]
+  }
+}

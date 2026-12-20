@@ -103,6 +103,15 @@ FRiverfrontAtmosphericFogConfig FRiverfrontAtmosphericFogConfig::ForBiome(ERiver
         Cfg.FogColor = FLinearColor(0.56f, 0.65f, 0.74f, 1.0f);
         Cfg.SkyHorizonHeight = 0.22f;
     }
+    else if (MapKind == ERiverfrontMapKind::NaturalValley)
+    {
+        // Large-scale 1008x1008 m mountain-ringed valley: crisp eroded ridges framing horizon
+        Cfg.FogStartMetres = 340.0f;
+        Cfg.FogEndMetres = 780.0f;
+        Cfg.FogDensity = 0.0f;
+        Cfg.FogColor = FLinearColor(0.64f, 0.72f, 0.82f, 1.0f);
+        Cfg.SkyHorizonHeight = 0.16f;
+    }
     else
     {
         // Riverfront temperate valley mist

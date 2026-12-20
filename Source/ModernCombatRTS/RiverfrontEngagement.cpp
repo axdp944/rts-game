@@ -75,9 +75,11 @@ void ARiverfrontController::RestartEncounter()
     {
         return;
     }
-    const FName LevelName = IsSandboxMode()
-        ? FName(TEXT("/Game/Maps/Sandbox"))
-        : (IsAfghanVillageMode() ? FName(TEXT("/Game/Maps/AfghanVillage")) : FName(TEXT("/Game/Maps/Riverfront")));
+    const FName LevelName = IsNaturalValleyMode()
+        ? FName(TEXT("/Game/Maps/NaturalValley"))
+        : (IsSandboxMode()
+            ? FName(TEXT("/Game/Maps/Sandbox"))
+            : (IsAfghanVillageMode() ? FName(TEXT("/Game/Maps/AfghanVillage")) : FName(TEXT("/Game/Maps/Riverfront"))));
     UGameplayStatics::OpenLevel(this, LevelName);
 }
 

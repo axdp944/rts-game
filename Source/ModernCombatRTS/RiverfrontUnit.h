@@ -321,6 +321,11 @@ public:
     double GetNextAutomaticBurstAt() const { return NextAutomaticBurstAt; }
     uint32 GetOrderRevision() const { return OrderRevision; }
     FVector2D GetDestination() const { return Path.IsEmpty() ? GroundPosition : Path.Last(); }
+    void ApplyDistanceCullingAndLOD(float DistanceCm, const struct FRiverfrontAtmosphericFogConfig& FogConfig, double Now, bool bForceVisible = false);
+    bool IsDistanceCulled() const { return bDistanceCulled; }
+    bool AreFogShadowsDisabled() const { return bFogShadowsDisabled; }
+    uint8 GetFogAnimLod() const { return FogAnimLod; }
+    bool ShouldRunCosmeticAnimation(double Now);
 
 private:
     bool PlanMove(FVector2D Destination);
@@ -440,6 +445,11 @@ private:
     double ApacheSideSpeed = 0.0;
     double ApacheForwardAccel = 0.0;
     double ApacheSideAccel = 0.0;
+    bool bDistanceCulled = false;
+    bool bFogShadowsDisabled = false;
+    uint8 FogAnimLod = 0; // 0=full, 1=mid-fog half-rate, 2=deep-fog quarter-rate, 3=culled
+    double NextFogAnimUpdateAt = 0.0;
+    TArray<TWeakObjectPtr<class UPrimitiveComponent>> FogShadowDisabledPrims;
 
     UPROPERTY()
     TObjectPtr<ARiverfrontEnvironment> Environment;

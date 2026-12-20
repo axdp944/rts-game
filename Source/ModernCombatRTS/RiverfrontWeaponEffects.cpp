@@ -933,8 +933,47 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
     bool bAimNearTarget = true;
     if (bRPG)
     {
-        bAimNearTarget = bCaptureRPG || (FMath::FRand() < 0.85f);
-        Offset = bAimNearTarget ? FMath::FRandRange(30.0f, 165.0f) : FMath::FRandRange(300.0f, 760.0f);
+        // Soviet-era Taliban RPG-7 (PG-7V) graduated range-dependent inaccuracy profile:
+        // Old stockpiled warheads, worn iron sights, steep slow-rocket drop, and fin weathercocking into crosswinds
+        // make RPG-7s inherently inaccurate overall and severely erratic at medium-to-long distances:
+        //   <= 60 m:    dangerous close-in ambush range (1.05..2.65 m base, ~28% erratic misses 3.0..5.6 m)
+        //   60..140 m:  steep quadratic degradation (2.4..8.8 m base, ~35% wind/sight misses up to 11.5 m)
+        //   140..280 m: notoriously poor long-range accuracy (5.5..19.5 m base, frequent flyers up to 24 m)
+        //   > 280 m:    wide unguided area scatter (11.0..28.0 m)
+        if (bCaptureRPG)
+        {
+            bAimNearTarget = true;
+            Offset = FMath::FRandRange(35.0f, 140.0f);
+        }
+        else if (TacticalDistM <= 60.0)
+        {
+            bAimNearTarget = (FMath::FRand() < 0.72f);
+            Offset = bAimNearTarget ? FMath::FRandRange(105.0f, 265.0f) : FMath::FRandRange(300.0f, 560.0f);
+        }
+        else if (TacticalDistM <= 140.0)
+        {
+            const float T = static_cast<float>((TacticalDistM - 60.0) / 80.0);
+            const float Grad = T * 0.35f + T * T * 0.65f;
+            bAimNearTarget = (FMath::FRand() < FMath::Lerp(0.65f, 0.38f, Grad));
+            Offset = bAimNearTarget
+                ? FMath::FRandRange(FMath::Lerp(120.0f, 380.0f, Grad), FMath::Lerp(280.0f, 880.0f, Grad))
+                : FMath::FRandRange(FMath::Lerp(340.0f, 680.0f, Grad), FMath::Lerp(620.0f, 1180.0f, Grad));
+        }
+        else if (TacticalDistM <= 280.0)
+        {
+            const float T = static_cast<float>((TacticalDistM - 140.0) / 140.0);
+            const float Grad = T * 0.28f + T * T * 0.72f;
+            bAimNearTarget = (FMath::FRand() < FMath::Lerp(0.32f, 0.12f, Grad));
+            Offset = bAimNearTarget
+                ? FMath::FRandRange(FMath::Lerp(380.0f, 920.0f, Grad), FMath::Lerp(880.0f, 1920.0f, Grad))
+                : FMath::FRandRange(FMath::Lerp(720.0f, 1380.0f, Grad), FMath::Lerp(1220.0f, 2450.0f, Grad));
+        }
+        else
+        {
+            bAimNearTarget = false;
+            const float T = FMath::Clamp(static_cast<float>((TacticalDistM - 280.0) / 220.0), 0.0f, 1.0f);
+            Offset = FMath::FRandRange(FMath::Lerp(1100.0f, 1650.0f, T), FMath::Lerp(2300.0f, 2950.0f, T));
+        }
     }
     else if (bMounted)
     {
@@ -982,15 +1021,17 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
         }
     }
     FVector2D Scatter2D = (Offset / 100.0) * FVector2D(FMath::Cos(Angle), FMath::Sin(Angle));
-    if (bMounted)
+    if (bMounted || bRPG)
     {
-        // High-angle 40 mm AGL trajectories produce a range-elongated ballistic beaten zone (1.28x along line of fire, 0.84x lateral)
+        // High-angle 40 mm AGL (1.28x along, 0.84x cross) & Soviet RPG-7 range-drop/crosswind scatter (1.38x along, 1.08x cross)
         const FVector2D FireDir = (Target.GetGroundPosition() - Attacker.GetGroundPosition()).GetSafeNormal();
         if (!FireDir.IsNearlyZero())
         {
             const FVector2D FireRight(-FireDir.Y, FireDir.X);
-            const double Along = FVector2D::DotProduct(Scatter2D, FireDir) * 1.28;
-            const double Cross = FVector2D::DotProduct(Scatter2D, FireRight) * 0.84;
+            const double AlongMult = bRPG ? 1.38 : 1.28;
+            const double CrossMult = bRPG ? 1.08 : 0.84;
+            const double Along = FVector2D::DotProduct(Scatter2D, FireDir) * AlongMult;
+            const double Cross = FVector2D::DotProduct(Scatter2D, FireRight) * CrossMult;
             Scatter2D = FireDir * Along + FireRight * Cross;
         }
     }
@@ -1045,23 +1086,32 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
         }
         PlaySpatialTake(RPGLaunchSounds, LastRPGLaunchSound, LaunchMuzzle, 0.88f, WeaponAttenuation);
         TriggerCameraShake(LaunchMuzzle, 0.20f);
-        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_RPG_LAUNCH squad=%s target=%s time=%.3f flight=%.3f near=%d x=%.2f y=%.2f"),
-            *Attacker.GetCallsign(), *Target.GetCallsign(), Now, FlightTime, bAimNearTarget, Ground.X, Ground.Y);
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_RPG_LAUNCH squad=%s target=%s dist=%.0fm scatter=%.2fm time=%.3f flight=%.3f near=%d x=%.2f y=%.2f"),
+            *Attacker.GetCallsign(), *Target.GetCallsign(), TacticalDistM, Scatter2D.Size(), Now, FlightTime, bAimNearTarget, Ground.X, Ground.Y);
         return;
     }
 
     const double GrenadeFlightTime = bMounted
         ? FMath::Clamp(0.55 + TacticalDistM / 220.0, 0.55, 2.30)
         : RiverfrontGrenadeFlight;
+    constexpr double GrenadeArcHeightCm = 2160.0;
     ShotEffects.Add({Muzzle, Impact, Now, Attacker.GetSide(), ERiverfrontShotKind::Grenade, GrenadeFlightTime});
     PendingGrenades.Add({&Attacker, &Target, Impact, Now + GrenadeFlightTime, Damage});
+
+    // Spawn dedicated authored 3D spinning 40 mm grenade (SM_M430_40mm_Grenade for Mk 19 / SM_M406_40mm_Grenade for M203)
+    // with realistic muzzle smoke puff and subtle ballistic vapor trail (replaces fake 2D HUD tracer arc!)
+    if (ARiverfrontRPGRocket* Grenade3D = GetWorld()->SpawnActor<ARiverfrontRPGRocket>(Muzzle, (Impact - Muzzle).Rotation()))
+    {
+        Grenade3D->Launch40mmGrenade(Muzzle, Impact, GrenadeFlightTime, GrenadeArcHeightCm, bMounted);
+    }
+
     USoundBase* LaunchSound = bMounted ? MountedGrenadeLaunchSound.Get() : GrenadeLaunchSound.Get();
     if (LaunchSound)
     {
         const float Pitch = bMounted ? FMath::FRandRange(0.97f, 1.03f) : 1.0f;
         const float LaunchVol = bMounted ? 0.62f : 0.66f;
         UGameplayStatics::PlaySoundAtLocation(this, LaunchSound, Muzzle, LaunchVol, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof)
+        if (bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof || bCaptureGrenadeRPGProof)
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *LaunchSound->GetName(), LaunchVol, Pitch);
@@ -1462,7 +1512,7 @@ USoundBase* ARiverfrontController::PlaySpatialTake(const TArray<TObjectPtr<USoun
                                                 : FMath::RandHelper(Bank.Num());
     USoundBase* Sound = Bank[Last];
     UGameplayStatics::PlaySoundAtLocation(this, Sound, Position, Volume, 1.0f, 0.0f, Attenuation);
-    if ((bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof || IsCQCShowcaseCapture()) && Sound)
+    if ((bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof || bCaptureGrenadeRPGProof || IsCQCShowcaseCapture()) && Sound)
     {
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=1.00"),
             FrameIndex, CaptureTime, *Sound->GetName(), Volume);
@@ -1921,9 +1971,11 @@ void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
             Glow(*Canvas, Muzzle, (1.6 + 2.4 * Flash) * MuzzleScale, FLinearColor(1.0f, 0.96f, 0.80f, 0.88f * Flash));
         }
 
-        // Hellfire & Hydra-70 now render 100% in 3D via authored SM_AGM114_Hellfire / SM_Hydra70_Rocket
-        // with sustained streaming propulsion flames and dense billowing 3D smoke trails (no flat 2D HUD line overlay)!
-        if (bArc && !bRPG && !bAT4 && !bMissile && Flight < 1.0)
+        // Hellfire, Hydra-70, and 40 mm M203/Mk 19 grenades now render 100% in 3D via dedicated authored meshes
+        // (SM_AGM114_Hellfire, SM_Hydra70_Rocket, SM_M406_40mm_Grenade, SM_M430_40mm_Grenade) with realistic
+        // 3D volumetric trails — no flat 2D HUD tracer line overlay!
+        const bool bGrenade40mm = Shot.Kind == ERiverfrontShotKind::Grenade;
+        if (bArc && !bRPG && !bAT4 && !bMissile && !bGrenade40mm && Flight < 1.0)
         {
             FVector2D Previous = FVector2D::ZeroVector;
             bool bPreviousVisible = false;

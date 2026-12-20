@@ -2,9 +2,13 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "RiverfrontAtmosphericFog.h"
 #include "RiverfrontEnvironment.generated.h"
 
+class APostProcessVolume;
+class UExponentialHeightFogComponent;
 class UHierarchicalInstancedStaticMeshComponent;
+class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UProceduralMeshComponent;
 class UStaticMesh;
@@ -180,6 +184,12 @@ public:
     UStaticMesh* GetShape(ERiverShape Shape) const;
     UStaticMesh* GetInfantryMesh(FName Name) const { return InfantryMeshes.FindRef(Name); }
 
+    void ConfigureAtmosphericFog(const FRiverfrontAtmosphericFogConfig& InConfig);
+    const FRiverfrontAtmosphericFogConfig& GetAtmosphericFogConfig() const { return AtmosphericFogConfig; }
+    int32 SyncEnvironmentDistanceCulling();
+    int32 GetLastSyncedHismBatchCount() const { return LastSyncedHismBatchCount; }
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
 private:
     static float RiverCenter(float Y);
     static float RiverHalfWidth(float Y);
@@ -313,4 +323,17 @@ private:
     TArray<FVector2D> Brush;
     TArray<FBox2D> PavedAreas;
     TArray<FVector2D> FoxholePits;
+
+    FRiverfrontAtmosphericFogConfig AtmosphericFogConfig;
+    TSharedPtr<FRiverfrontFogViewExtension> FogViewExtension;
+    int32 LastSyncedHismBatchCount = 0;
+
+    UPROPERTY()
+    TObjectPtr<APostProcessVolume> AtmosphericPostProcess;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInstanceDynamic> FogPostProcessMID;
+
+    UPROPERTY()
+    TObjectPtr<UExponentialHeightFogComponent> AtmosphericHeightFog;
 };

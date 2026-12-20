@@ -278,7 +278,10 @@ public:
     bool IsProgressDemoCapture() const { return bCaptureProgressDemo; }
     bool IsCQCShowcaseCapture() const { return bCaptureCQCShowcase || bCaptureRescueProof; }
     bool IsCASQRFProofCapture() const { return bCaptureCASQRFProof; }
+    bool IsGrenadeRPGProofCapture() const { return bCaptureGrenadeRPGProof; }
     bool IsAccountabilityProofCapture() const { return bCaptureAccountabilityProof; }
+    bool IsFogProofHUDHidden() const { return bCaptureFogProof && bFogProofHideHUD; }
+    const FRiverfrontDistanceCullStats& GetDistanceCullStats() const { return LastDistanceCullStats; }
     double GetSandboxSize() const;
     bool IsSandboxAIEnabled() const { return bSandboxAIEnabled; }
     bool IsSandboxPlacing() const { return bSandboxPlacing; }
@@ -410,6 +413,9 @@ private:
     void TickMeleeCombat(double Now);
     void RunAccountabilityProofCapture();
     void RunCASQRFProofCapture();
+    void RunGrenadeRPGProofCapture();
+    void RunFogProofCapture();
+    void UpdateAtmosphericDistanceCulling(double Now);
     void EmitMeleeBark(const FVector& WorldPosCm, const FString& Text, FLinearColor Color, double Now, double Duration = 2.0);
     void ApplyCombatDamage(ARiverfrontUnit& Target, const ARiverfrontUnit* Source, int32 Damage,
         bool bExplosive = false, ERiverfrontDamageClass DamageClass = ERiverfrontDamageClass::SmallArms);
@@ -581,6 +587,7 @@ private:
     TArray<FRiverfrontBodyCapture> ActiveBodyCaptures;
     FRiverfrontCASMission CASMission;
     FRiverfrontQRFMission QRFMission;
+    FRiverfrontDistanceCullStats LastDistanceCullStats;
     float MeleeCinematicBlend = 0.0f;
     double LastMeleeSlowMoCueAt = -10.0;
     TWeakObjectPtr<ARiverfrontUnit> MortarSupportSquad;
@@ -657,6 +664,9 @@ private:
     bool bCaptureRescueProof = false;
     bool bCaptureAccountabilityProof = false;
     bool bCaptureCASQRFProof = false;
+    bool bCaptureGrenadeRPGProof = false;
+    bool bCaptureFogProof = false;
+    bool bFogProofHideHUD = false;
     bool bOppositionAlerted = false;
     bool bEncounterEnded = false;
     bool bBoundOrderMode = false;

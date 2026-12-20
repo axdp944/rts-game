@@ -12,7 +12,7 @@
 
 namespace
 {
-constexpr int32 MaxTrailPuffs = 192;
+constexpr int32 MaxTrailPuffs = 320;
 constexpr int32 VertsPerQuad = 4;
 constexpr float RPGHalfTurn = static_cast<float>(UE_PI);
 }
@@ -89,11 +89,21 @@ void ARiverfrontRPGRocket::Launch(const FVector& InStart, const FVector& InTarge
     StartPos = InStart;
     TargetPos = InTarget;
     FlightTime = FMath::Max(0.14, InFlightTime);
+    ArcHeightCm = 0.0;
     Elapsed = 0.0;
     NextPuffAt = 0.0;
     bImpacted = false;
 
-    const FVector Dir = (TargetPos - StartPos).GetSafeNormal();
+    const FVector Delta = TargetPos - StartPos;
+    const FVector Dir = Delta.GetSafeNormal();
+    // Subtle real-world PG-7V aerodynamic wind-weathercock weave at medium/long ranges (0 at muzzle & impact)
+    const double RangeCm = Delta.Size();
+    const FVector SideAxis = FVector::CrossProduct(Dir, FVector::UpVector).GetSafeNormal();
+    LateralWobbleAxis = SideAxis.IsNearlyZero() ? FVector(0.0, 1.0, 0.0) : SideAxis;
+    const double LongRangeFactor = FMath::Clamp((RangeCm - 3200.0) / 11000.0, 0.0, 1.0);
+    LateralWobbleAmpCm = (FMath::RandBool() ? 1.0 : -1.0) * FMath::Lerp(6.0, 52.0, LongRangeFactor) * FMath::FRandRange(0.75f, 1.25f);
+    LateralWobbleCycles = FMath::FRandRange(1.0f, 1.65f);
+
     SetActorLocationAndRotation(StartPos, Dir.Rotation());
     TrailMesh->SetWorldLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator);
 
@@ -140,6 +150,7 @@ void ARiverfrontRPGRocket::LaunchAT4(const FVector& InStart, const FVector& InTa
     Launch(InStart, InTarget, InFlightTime);
     bIsAT4 = true;
     RocketModel = ERiverfrontRocketModel::AT4;
+    LateralWobbleAmpCm = 0.0;
 }
 
 void ARiverfrontRPGRocket::LaunchHellfire(const FVector& InStart, const FVector& InTarget, double InFlightTime)
@@ -156,6 +167,7 @@ void ARiverfrontRPGRocket::LaunchHellfire(const FVector& InStart, const FVector&
     ExhaustLight->SetAttenuationRadius(1100.0f);
     Launch(InStart, InTarget, InFlightTime);
     RocketModel = ERiverfrontRocketModel::AGM114Hellfire;
+    LateralWobbleAmpCm = 0.0;
     SetLifeSpan(static_cast<float>(FlightTime + 1.35));
 }
 
@@ -173,7 +185,62 @@ void ARiverfrontRPGRocket::LaunchHydra(const FVector& InStart, const FVector& In
     ExhaustLight->SetAttenuationRadius(850.0f);
     Launch(InStart, InTarget, InFlightTime);
     RocketModel = ERiverfrontRocketModel::Hydra70;
+    LateralWobbleAmpCm = 0.0;
     SetLifeSpan(static_cast<float>(FlightTime + 1.15));
+}
+
+void ARiverfrontRPGRocket::Launch40mmGrenade(const FVector& InStart, const FVector& InTarget, double InFlightTime,
+    double InArcHeightCm, bool bHighVelocityMk19)
+{
+    AT4VisualScale = 1.0f;
+    const TCHAR* MeshPath = bHighVelocityMk19
+        ? TEXT("/Game/Riverfront/Infantry/SM_M430_40mm_Grenade.SM_M430_40mm_Grenade")
+        : TEXT("/Game/Riverfront/Infantry/SM_M406_40mm_Grenade.SM_M406_40mm_Grenade");
+    if (UStaticMesh* GrenMesh = LoadObject<UStaticMesh>(nullptr, MeshPath))
+    {
+        RocketMesh->SetStaticMesh(GrenMesh);
+    }
+    // Hero readability scale (~3.4x on 7.7-8.6 cm 40 mm round -> ~27-29 cm in flight so olive/gold ogive & rifling spin read clearly)
+    const double VisScale = bHighVelocityMk19 ? 3.55 : 3.35;
+    RocketMesh->SetRelativeScale3D(FVector(VisScale));
+    // 40 mm grenades are unpowered ballistic shells (NOT rockets) — disable flame cone & exhaust point light!
+    FlameMesh->SetVisibility(false);
+    ExhaustLight->SetIntensity(0.0f);
+    ExhaustLight->SetVisibility(false);
+
+    Launch(InStart, InTarget, InFlightTime);
+    RocketModel = bHighVelocityMk19 ? ERiverfrontRocketModel::M430Grenade : ERiverfrontRocketModel::M406Grenade;
+    ArcHeightCm = FMath::Max(0.0, InArcHeightCm);
+    LateralWobbleAmpCm = 0.0;
+
+    // Align immediately to initial ballistic departure tangent (matches elevated Mk 19 / M203 barrel!)
+    const FVector LaunchTangent = ((TargetPos - StartPos) + FVector(0.0, 0.0, ArcHeightCm)).GetSafeNormal();
+    if (!LaunchTangent.IsNearlyZero())
+    {
+        SetActorLocationAndRotation(StartPos, LaunchTangent.Rotation());
+    }
+
+    // Crisp, realistic 40 mm muzzle propellant smoke puff at departure (NO giant rocket backblast!)
+    for (int32 m = 0; m < 6; ++m)
+    {
+        const FVector PuffOrigin = StartPos + LaunchTangent * (8.0 + m * 14.0);
+        const FVector Drift = LaunchTangent * FMath::FRandRange(40.0f, 110.0f)
+            + FVector(FMath::FRandRange(-20.0f, 20.0f), FMath::FRandRange(-20.0f, 20.0f), FMath::FRandRange(14.0f, 38.0f));
+        Puffs.Add({
+            PuffOrigin,
+            Drift,
+            0.0,
+            FMath::FRandRange(0.42f, 0.66f),
+            bHighVelocityMk19 ? FMath::FRandRange(15.0f, 22.0f) : FMath::FRandRange(12.0f, 18.0f),
+            bHighVelocityMk19 ? FMath::FRandRange(52.0f, 76.0f) : FMath::FRandRange(40.0f, 60.0f),
+            FMath::FRandRange(-RPGHalfTurn, RPGHalfTurn),
+            FMath::FRand(),
+            false,
+            false,
+        });
+    }
+    SetLifeSpan(static_cast<float>(FlightTime + 0.80));
+    TrailMesh->SetBoundsScale(8.0f);
 }
 
 void ARiverfrontRPGRocket::Tick(float DeltaSeconds)
@@ -181,55 +248,100 @@ void ARiverfrontRPGRocket::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
     Elapsed += FMath::Min(DeltaSeconds, 0.05f);
 
-    if (!bImpacted)
-    {
-        const double Progress = FMath::Clamp(Elapsed / FlightTime, 0.0, 1.0);
-        // Razor-straight rocket trajectory (no lofted grenade arc!)
-        const FVector Pos = FMath::Lerp(StartPos, TargetPos, Progress);
-        const FVector Dir = (TargetPos - StartPos).GetSafeNormal();
-        SetActorLocationAndRotation(Pos, Dir.Rotation());
-        // Visible aerodynamic spin (Hellfire flies stabilized on cruciform wings; Hydra/AT4/RPG spin fast!)
-        const double SpinRate = (RocketModel == ERiverfrontRocketModel::AGM114Hellfire)
-            ? 90.0
-            : (bIsAT4 ? 1620.0 : 1440.0);
-        RocketMesh->SetRelativeRotation(FRotator(0.0, 0.0, FMath::Fmod(Elapsed * SpinRate, 360.0)));
+    const bool bIs40mmGrenade = (RocketModel == ERiverfrontRocketModel::M406Grenade || RocketModel == ERiverfrontRocketModel::M430Grenade);
 
-        // Sustained blazing propulsion flame cone streaming out of the rear nozzle!
-        const float Flicker = FMath::FRandRange(0.86f, 1.24f);
-        if (RocketModel == ERiverfrontRocketModel::AGM114Hellfire)
+    auto SampleTrajectory = [&](double T, FVector& OutPos, FVector& OutTangent)
+    {
+        const double ClampedT = FMath::Clamp(T, 0.0, 1.0);
+        if (bIs40mmGrenade)
         {
-            // Roaring AGM-114 solid rocket motor jet streaming behind the tail nozzle throughout flight
-            FlameMesh->SetRelativeScale3D(FVector(0.19f * Flicker, 0.19f * Flicker, 1.85f * Flicker));
-            ExhaustLight->SetIntensity(20000.0f * Flicker);
-        }
-        else if (RocketModel == ERiverfrontRocketModel::Hydra70)
-        {
-            // Bright streaming Mk 66 2.75" rocket motor propulsion flame throughout flight
-            FlameMesh->SetRelativeScale3D(FVector(0.14f * Flicker, 0.14f * Flicker, 1.38f * Flicker));
-            ExhaustLight->SetIntensity(13500.0f * Flicker);
-        }
-        else if (bIsAT4)
-        {
-            const float Burn = static_cast<float>(FMath::Clamp(1.0 - Elapsed / 0.34, 0.0, 1.0));
-            const float GlowS = FMath::Max(0.36f, Burn);
-            FlameMesh->SetRelativeScale3D(FVector(0.058 * GlowS * Flicker, 0.058 * GlowS * Flicker, 0.36 * GlowS * Flicker));
-            ExhaustLight->SetIntensity((1600.0f + 6800.0f * Burn) * AT4VisualScale * Flicker);
+            OutPos = FMath::Lerp(StartPos, TargetPos, ClampedT)
+                + FVector(0.0, 0.0, ArcHeightCm * ClampedT * (1.0 - ClampedT));
+            OutTangent = ((TargetPos - StartPos)
+                + FVector(0.0, 0.0, ArcHeightCm * (1.0 - 2.0 * ClampedT))).GetSafeNormal();
         }
         else
         {
-            FlameMesh->SetRelativeScale3D(FVector(0.072 * Flicker, 0.072 * Flicker, 0.44 * Flicker));
-            ExhaustLight->SetIntensity(8500.0f * Flicker);
+            const double WobbleEnv = FMath::Sin(ClampedT * UE_PI);
+            const double Wobble = LateralWobbleAmpCm * WobbleEnv * FMath::Sin(ClampedT * UE_PI * LateralWobbleCycles);
+            OutPos = FMath::Lerp(StartPos, TargetPos, ClampedT) + LateralWobbleAxis * Wobble;
+            OutTangent = (TargetPos - StartPos).GetSafeNormal();
+        }
+    };
+
+    if (!bImpacted)
+    {
+        const double Progress = FMath::Clamp(Elapsed / FlightTime, 0.0, 1.0);
+        FVector Pos, Dir;
+        SampleTrajectory(Progress, Pos, Dir);
+        SetActorLocationAndRotation(Pos, Dir.Rotation());
+        // Visible aerodynamic spin (Hellfire flies stabilized on cruciform wings; 40 mm grenades & rockets spin fast!)
+        const double SpinRate = (RocketModel == ERiverfrontRocketModel::AGM114Hellfire)
+            ? 90.0
+            : (RocketModel == ERiverfrontRocketModel::M430Grenade ? 2450.0
+            : (RocketModel == ERiverfrontRocketModel::M406Grenade ? 1850.0
+            : (bIsAT4 ? 1620.0 : 1440.0)));
+        RocketMesh->SetRelativeRotation(FRotator(0.0, 0.0, FMath::Fmod(Elapsed * SpinRate, 360.0)));
+
+        // Sustained blazing propulsion flame cone for powered rockets/missiles only (NEVER on 40 mm grenades!)
+        if (!bIs40mmGrenade)
+        {
+            const float Flicker = FMath::FRandRange(0.86f, 1.24f);
+            if (RocketModel == ERiverfrontRocketModel::AGM114Hellfire)
+            {
+                FlameMesh->SetRelativeScale3D(FVector(0.19f * Flicker, 0.19f * Flicker, 1.85f * Flicker));
+                ExhaustLight->SetIntensity(20000.0f * Flicker);
+            }
+            else if (RocketModel == ERiverfrontRocketModel::Hydra70)
+            {
+                FlameMesh->SetRelativeScale3D(FVector(0.14f * Flicker, 0.14f * Flicker, 1.38f * Flicker));
+                ExhaustLight->SetIntensity(13500.0f * Flicker);
+            }
+            else if (bIsAT4)
+            {
+                const float Burn = static_cast<float>(FMath::Clamp(1.0 - Elapsed / 0.34, 0.0, 1.0));
+                const float GlowS = FMath::Max(0.36f, Burn);
+                FlameMesh->SetRelativeScale3D(FVector(0.058 * GlowS * Flicker, 0.058 * GlowS * Flicker, 0.36 * GlowS * Flicker));
+                ExhaustLight->SetIntensity((1600.0f + 6800.0f * Burn) * AT4VisualScale * Flicker);
+            }
+            else
+            {
+                FlameMesh->SetRelativeScale3D(FVector(0.072 * Flicker, 0.072 * Flicker, 0.44 * Flicker));
+                ExhaustLight->SetIntensity(8500.0f * Flicker);
+            }
         }
 
-        // Emit continuous propulsion flame-core & billowing smoke trail all the way until impact!
+        // Emit continuous trail puffs along the exact trajectory
         while (Elapsed >= NextPuffAt && Puffs.Num() < MaxTrailPuffs)
         {
             const double T = FMath::Clamp(NextPuffAt / FlightTime, 0.0, 1.0);
-            if (RocketModel == ERiverfrontRocketModel::AGM114Hellfire || RocketModel == ERiverfrontRocketModel::Hydra70)
+            FVector SamplePos, SampleDir;
+            SampleTrajectory(T, SamplePos, SampleDir);
+            if (bIs40mmGrenade)
+            {
+                // Continuous, delicate wispy pale ballistic vapor / air-wake ribbon trailing the spinning 40 mm grenade
+                const bool bMk19 = (RocketModel == ERiverfrontRocketModel::M430Grenade);
+                const FVector VaporPos = SamplePos - SampleDir * 14.0;
+                const bool bAirShimmer = (Puffs.Num() % 4 == 2);
+                Puffs.Add({
+                    VaporPos,
+                    FVector(FMath::FRandRange(-6.0f, 6.0f), FMath::FRandRange(-6.0f, 6.0f), FMath::FRandRange(4.0f, 11.0f)),
+                    NextPuffAt,
+                    bAirShimmer ? FMath::FRandRange(0.32f, 0.46f) : FMath::FRandRange(0.44f, 0.64f),
+                    bMk19 ? FMath::FRandRange(7.8f, 10.8f) : FMath::FRandRange(6.4f, 9.0f),
+                    bMk19 ? FMath::FRandRange(19.0f, 29.0f) : FMath::FRandRange(15.5f, 23.0f),
+                    FMath::FRandRange(-RPGHalfTurn, RPGHalfTurn),
+                    FMath::FRand(),
+                    bAirShimmer,
+                    false,
+                });
+                NextPuffAt += bMk19 ? 0.0055 : 0.0065;
+            }
+            else if (RocketModel == ERiverfrontRocketModel::AGM114Hellfire || RocketModel == ERiverfrontRocketModel::Hydra70)
             {
                 const bool bHF = (RocketModel == ERiverfrontRocketModel::AGM114Hellfire);
                 const double TailBack = bHF ? 132.0 : 98.0;
-                const FVector NozzlePos = FMath::Lerp(StartPos, TargetPos, T) - Dir * TailBack;
+                const FVector NozzlePos = SamplePos - SampleDir * TailBack;
                 // Alternate hot orange-gold propulsion fire-tail puffs with thick billowing white-grey exhaust smoke!
                 const bool bFire = (Puffs.Num() % 3 == 0);
                 Puffs.Add({
@@ -248,7 +360,7 @@ void ARiverfrontRPGRocket::Tick(float DeltaSeconds)
             }
             else if (bIsAT4)
             {
-                const FVector PuffPos = FMath::Lerp(StartPos, TargetPos, T) - Dir * 26.0;
+                const FVector PuffPos = SamplePos - SampleDir * 26.0;
                 // Alternate delicate white-silver vapor wisps with subtle translucent air-distortion shimmer waves
                 const bool bShimmerWave = (Puffs.Num() % 2 == 1);
                 Puffs.Add({
@@ -267,7 +379,7 @@ void ARiverfrontRPGRocket::Tick(float DeltaSeconds)
             }
             else
             {
-                const FVector PuffPos = FMath::Lerp(StartPos, TargetPos, T) - Dir * 26.0;
+                const FVector PuffPos = SamplePos - SampleDir * 26.0;
                 Puffs.Add({
                     PuffPos,
                     FVector(FMath::FRandRange(-14.0f, 14.0f), FMath::FRandRange(-14.0f, 14.0f), FMath::FRandRange(10.0f, 26.0f)),
@@ -339,27 +451,36 @@ void ARiverfrontRPGRocket::Tick(float DeltaSeconds)
         }
         else if (Puff.bShimmer)
         {
-            // Rippling supersonic heat/air-distortion shimmer wake trailing the spinning 84mm projectile
+            // Subtle aerodynamic vapor / heat shimmer wake trailing spinning projectiles
             const double Wave = FMath::Sin(Age * 30.0 + Puff.Seed * 18.0);
-            Center += (Up * Wave + Right * FMath::Cos(Age * 24.0 + Puff.Seed * 14.0)) * (4.5 * (1.0 - P));
+            Center += (Up * Wave + Right * FMath::Cos(Age * 24.0 + Puff.Seed * 14.0)) * ((bIs40mmGrenade ? 2.2 : 4.5) * (1.0 - P));
             AX = (Right * FMath::Cos(Roll) + Up * FMath::Sin(Roll)) * (Size * 1.15);
-            AY = (-Right * FMath::Sin(Roll) + Up * FMath::Cos(Roll)) * (Size * 0.48);
-            const float RippleAlpha = 0.14f + 0.08f * static_cast<float>(FMath::Abs(Wave));
+            AY = (-Right * FMath::Sin(Roll) + Up * FMath::Cos(Roll)) * (Size * 0.52);
+            const float RippleAlpha = bIs40mmGrenade
+                ? (0.10f + 0.04f * static_cast<float>(FMath::Abs(Wave)))
+                : (0.14f + 0.08f * static_cast<float>(FMath::Abs(Wave)));
             Alpha = RippleAlpha * FMath::Min(1.0, Age / 0.018) * FMath::Pow(1.0 - P, 1.35);
-            Col = FLinearColor(0.90f, 0.96f, 1.00f, Alpha);
-            HdrLift = 0.075;
+            Col = FLinearColor(0.90f, 0.94f, 0.98f, Alpha);
+            HdrLift = bIs40mmGrenade ? 0.02 : 0.075;
         }
         else
         {
             AX = (Right * FMath::Cos(Roll) + Up * FMath::Sin(Roll)) * Size;
             AY = (-Right * FMath::Sin(Roll) + Up * FMath::Cos(Roll)) * Size;
             const bool bAirOrdnance = (RocketModel == ERiverfrontRocketModel::AGM114Hellfire || RocketModel == ERiverfrontRocketModel::Hydra70);
-            const float BaseAlpha = bAirOrdnance ? 0.56f : (bIsAT4 ? 0.30f : 0.38f);
+            const bool bMuzzlePuff = bIs40mmGrenade && (Puff.Born <= 0.001);
+            const float BaseAlpha = bAirOrdnance
+                ? 0.56f
+                : (bIs40mmGrenade
+                    ? (bMuzzlePuff ? 0.48f : (RocketModel == ERiverfrontRocketModel::M430Grenade ? 0.30f : 0.26f))
+                    : (bIsAT4 ? 0.30f : 0.38f));
             Alpha = BaseAlpha * FMath::Min(1.0, Age / 0.02) * FMath::Pow(1.0 - P, 1.30);
             Col = bAirOrdnance
                 ? FLinearColor(0.92f, 0.90f, 0.87f, Alpha)
-                : (bIsAT4 ? FLinearColor(0.92f, 0.94f, 0.96f, Alpha) : FLinearColor(0.84f, 0.83f, 0.80f, Alpha));
-            HdrLift = bAirOrdnance ? (0.14 * (1.0 - P)) : (bIsAT4 ? 0.05 : 0.0);
+                : (bIs40mmGrenade
+                    ? (bMuzzlePuff ? FLinearColor(0.86f, 0.85f, 0.82f, Alpha) : FLinearColor(0.93f, 0.95f, 0.97f, Alpha))
+                    : (bIsAT4 ? FLinearColor(0.92f, 0.94f, 0.96f, Alpha) : FLinearColor(0.84f, 0.83f, 0.80f, Alpha)));
+            HdrLift = bAirOrdnance ? (0.14 * (1.0 - P)) : (bIs40mmGrenade ? (bMuzzlePuff ? 0.04 : 0.035) : (bIsAT4 ? 0.05 : 0.0));
         }
         const FVector2D Meta(Puff.Seed, HdrLift);
 

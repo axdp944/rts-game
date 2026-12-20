@@ -354,6 +354,7 @@ void ARiverfrontEnvironment::ResizeSandbox(double NewSizeMetres)
     PlayableBounds = FBox2D(FVector2D(-Half, -Half), FVector2D(Half, Half));
     BuildSandboxTerrain();
     BuildSandboxGrid();
+    ConfigureAtmosphericFog(FRiverfrontAtmosphericFogConfig::ForBiome(MapKind, SandboxSize));
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SANDBOX_RESIZED size=%.0fm"), SandboxSize);
 }
 
@@ -1882,6 +1883,7 @@ void ARiverfrontEnvironment::FlushSandboxPropBatches()
             Pair.Value->BuildTreeIfOutdated(false, true);
         }
     }
+    SyncEnvironmentDistanceCulling();
 }
 
 bool ARiverfrontEnvironment::AddSandboxCoverWall(FVector2D Center, bool bNorthSouth)
@@ -3101,10 +3103,11 @@ void ARiverfrontEnvironment::BuildLighting()
 
     AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 120.0), FRotator::ZeroRotator);
     UExponentialHeightFogComponent* Mist = Fog->GetComponent();
-    Mist->SetFogDensity(0.043f);
+    Mist->SetFogDensity(0.0022f);
     Mist->SetFogHeightFalloff(0.18f);
-    Mist->SetFogInscatteringColor(FLinearColor(0.41f, 0.49f, 0.55f));
-    Mist->SetStartDistance(6800.0f);
+    Mist->SetFogInscatteringColor(FLinearColor(0.54f, 0.64f, 0.73f));
+    Mist->SetStartDistance(9200.0f);
+    AtmosphericHeightFog = Mist;
 
     AVolumetricCloud* Clouds = World->SpawnActor<AVolumetricCloud>();
     if (UVolumetricCloudComponent* Layer = Clouds->FindComponentByClass<UVolumetricCloudComponent>())
@@ -3121,6 +3124,9 @@ void ARiverfrontEnvironment::BuildLighting()
     GradeVolume->Settings.ColorSaturation = FVector4(0.87f, 0.91f, 0.88f, 1.0f);
     GradeVolume->Settings.bOverride_VignetteIntensity = true;
     GradeVolume->Settings.VignetteIntensity = 0.18f;
+    AtmosphericPostProcess = GradeVolume;
+
+    ConfigureAtmosphericFog(FRiverfrontAtmosphericFogConfig::ForBiome(MapKind, SandboxSize));
 }
 
 void ARiverfrontEnvironment::BuildAfghanVillageTerrain()
@@ -3866,10 +3872,11 @@ void ARiverfrontEnvironment::BuildAfghanVillageLighting()
 
     AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 140.0), FRotator::ZeroRotator);
     UExponentialHeightFogComponent* Mist = Fog->GetComponent();
-    Mist->SetFogDensity(0.028f);
+    Mist->SetFogDensity(0.0022f);
     Mist->SetFogHeightFalloff(0.16f);
-    Mist->SetFogInscatteringColor(FLinearColor(0.62f, 0.56f, 0.45f));
-    Mist->SetStartDistance(8500.0f);
+    Mist->SetFogInscatteringColor(FLinearColor(0.76f, 0.72f, 0.64f));
+    Mist->SetStartDistance(9500.0f);
+    AtmosphericHeightFog = Mist;
 
     AVolumetricCloud* Clouds = World->SpawnActor<AVolumetricCloud>();
     if (UVolumetricCloudComponent* Layer = Clouds->FindComponentByClass<UVolumetricCloudComponent>())
@@ -3886,4 +3893,162 @@ void ARiverfrontEnvironment::BuildAfghanVillageLighting()
     GradeVolume->Settings.ColorSaturation = FVector4(0.92f, 0.91f, 0.86f, 1.0f);
     GradeVolume->Settings.bOverride_VignetteIntensity = true;
     GradeVolume->Settings.VignetteIntensity = 0.16f;
+    AtmosphericPostProcess = GradeVolume;
+
+    ConfigureAtmosphericFog(FRiverfrontAtmosphericFogConfig::ForBiome(MapKind, SandboxSize));
+}
+
+void ARiverfrontEnvironment::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    FogViewExtension.Reset();
+    Super::EndPlay(EndPlayReason);
+}
+
+void ARiverfrontEnvironment::ConfigureAtmosphericFog(const FRiverfrontAtmosphericFogConfig& InConfig)
+{
+    AtmosphericFogConfig = InConfig;
+
+    const float FogStartCm = AtmosphericFogConfig.GetFogStartCm();
+    const float FogEndCm = AtmosphericFogConfig.GetFogEndCm();
+    const float FarClipCm = AtmosphericFogConfig.GetFarClipCm();
+    const float DensityPerCm = AtmosphericFogConfig.GetEffectiveDensityPerCm();
+
+    // 1) Update per-fragment post-process distance fog shader (BL_SceneColorBeforeDOF)
+    if (AtmosphericPostProcess)
+    {
+        if (!FogPostProcessMID)
+        {
+            if (UMaterialInterface* FogBaseMat = LoadObject<UMaterialInterface>(
+                nullptr, TEXT("/Game/Riverfront/Effects/M_RiverfrontDistanceFog.M_RiverfrontDistanceFog")))
+            {
+                FogPostProcessMID = UMaterialInstanceDynamic::Create(FogBaseMat, this);
+                if (FogPostProcessMID)
+                {
+                    AtmosphericPostProcess->Settings.WeightedBlendables.Array.Add(
+                        FWeightedBlendable(AtmosphericFogConfig.bEnabled ? 1.0f : 0.0f, FogPostProcessMID));
+                }
+            }
+            else
+            {
+                UE_LOG(LogTemp, Warning, TEXT("RIVERFRONT_FOG_SHADER_MISSING /Game/Riverfront/Effects/M_RiverfrontDistanceFog"));
+            }
+        }
+
+        if (FogPostProcessMID)
+        {
+            FogPostProcessMID->SetScalarParameterValue(TEXT("FogFalloffMode"), static_cast<float>(AtmosphericFogConfig.FalloffModel));
+            FogPostProcessMID->SetScalarParameterValue(TEXT("FogStart"), FogStartCm);
+            FogPostProcessMID->SetScalarParameterValue(TEXT("FogEnd"), FogEndCm);
+            FogPostProcessMID->SetScalarParameterValue(TEXT("FogDensity"), DensityPerCm);
+            FogPostProcessMID->SetScalarParameterValue(TEXT("FarClipDist"), FarClipCm);
+            FogPostProcessMID->SetScalarParameterValue(TEXT("SkyHorizonHeight"), AtmosphericFogConfig.SkyHorizonHeight);
+            FogPostProcessMID->SetVectorParameterValue(TEXT("FogColor"), AtmosphericFogConfig.FogColor);
+
+            for (FWeightedBlendable& Blendable : AtmosphericPostProcess->Settings.WeightedBlendables.Array)
+            {
+                if (Blendable.Object == FogPostProcessMID)
+                {
+                    Blendable.Weight = AtmosphericFogConfig.bEnabled ? 1.0f : 0.0f;
+                }
+            }
+        }
+    }
+
+    // 2) Keep lightweight height fog synced for subtle translucent smoke/particle depth integration
+    //    without double-fogging opaque surfaces (which are handled authoritatively by M_RiverfrontDistanceFog).
+    if (AtmosphericHeightFog)
+    {
+        AtmosphericHeightFog->SetFogDensity(AtmosphericFogConfig.bEnabled ? 0.0020f : 0.0f);
+        AtmosphericHeightFog->SetFogMaxOpacity(AtmosphericFogConfig.bEnabled ? 0.25f : 0.0f);
+        AtmosphericHeightFog->SetStartDistance(FogStartCm);
+        AtmosphericHeightFog->SetFogInscatteringColor(AtmosphericFogConfig.FogColor);
+    }
+
+    // 3) Synchronize camera hardware far-clipping plane & UE 6-plane ViewFrustum culling
+    if (UWorld* World = GetWorld())
+    {
+        if (!FogViewExtension.IsValid())
+        {
+            FogViewExtension = FSceneViewExtensions::NewExtension<FRiverfrontFogViewExtension>(World);
+        }
+        if (FogViewExtension.IsValid())
+        {
+            FogViewExtension->SetFarClipConfig(AtmosphericFogConfig.bEnabled, FarClipCm);
+        }
+    }
+
+    // 4) Synchronize CPU HISM cluster culling & static prop draw distances with FogEnd
+    const int32 SyncedBatches = SyncEnvironmentDistanceCulling();
+
+    UE_LOG(LogTemp, Display,
+        TEXT("RIVERFRONT_ATMOSPHERIC_FOG enabled=%d mode=%s start=%.1fm end=%.1fm far_clip=%.1fm density=%.6f color=(%.2f,%.2f,%.2f) hism_synced=%d"),
+        AtmosphericFogConfig.bEnabled ? 1 : 0,
+        AtmosphericFogConfig.GetFalloffLabel(),
+        AtmosphericFogConfig.FogStartMetres,
+        AtmosphericFogConfig.FogEndMetres,
+        FarClipCm / 100.0f,
+        DensityPerCm,
+        AtmosphericFogConfig.FogColor.R,
+        AtmosphericFogConfig.FogColor.G,
+        AtmosphericFogConfig.FogColor.B,
+        SyncedBatches);
+}
+
+int32 ARiverfrontEnvironment::SyncEnvironmentDistanceCulling()
+{
+    const bool bEnable = AtmosphericFogConfig.bEnabled;
+    const float FogStartCm = AtmosphericFogConfig.GetFogStartCm();
+    const float FogEndCm = AtmosphericFogConfig.GetFogEndCm();
+    const float BandCm = FMath::Max(500.0f, FogEndCm - FogStartCm);
+
+    // Full-size props & buildings cull right past 100%-opaque FogEnd (zero visible pop-in)
+    const int32 StandardStartCull = bEnable ? FMath::RoundToInt(FogStartCm + BandCm * 0.88f) : 0;
+    const int32 StandardEndCull = bEnable ? FMath::RoundToInt(FogEndCm + 150.0f) : 0;
+
+    // Small ground clutter (grass tufts, bullet pockmarks, craters) culls earlier inside dense fog for extra perf
+    const int32 DetailStartCull = bEnable ? FMath::RoundToInt(FogStartCm + BandCm * 0.45f) : 0;
+    const int32 DetailEndCull = bEnable ? FMath::RoundToInt(FogStartCm + BandCm * 0.78f) : 0;
+
+    int32 Count = 0;
+    auto ApplyToHism = [&](UHierarchicalInstancedStaticMeshComponent* Comp, bool bSmallDetail)
+    {
+        if (!Comp)
+        {
+            return;
+        }
+        const int32 StartC = bSmallDetail ? DetailStartCull : StandardStartCull;
+        const int32 EndC = bSmallDetail ? DetailEndCull : StandardEndCull;
+        Comp->SetCullDistances(StartC, EndC);
+        Comp->SetCachedMaxDrawDistance(bEnable ? static_cast<float>(EndC) : 0.0f);
+        ++Count;
+    };
+
+    for (auto& Pair : Batches)
+    {
+        ApplyToHism(Pair.Value, false);
+    }
+    ApplyToHism(DetailedTrees, false);
+    ApplyToHism(SandboxGridMesh, false);
+    ApplyToHism(SandboxBorderMesh, false);
+    ApplyToHism(SandboxWallMesh, false);
+    ApplyToHism(SandboxWallCapMesh, false);
+    for (auto& Pair : SandboxPropBatches)
+    {
+        ApplyToHism(Pair.Value, false);
+    }
+    for (auto& Pair : SandboxCoverBatches)
+    {
+        ApplyToHism(Pair.Value, false);
+    }
+    for (auto& Pair : SandboxCustomMeshBatches)
+    {
+        const bool bFoliageClutter = (Pair.Key == FName("SM_DryGrassClump") || Pair.Key == FName("SM_DenseBrush") || Pair.Key == FName("SM_Cornfield"));
+        ApplyToHism(Pair.Value, bFoliageClutter);
+    }
+    ApplyToHism(BulletPockmarkOuterMesh, true);
+    ApplyToHism(BulletPockmarkCoreMesh, true);
+    ApplyToHism(BlastCraterMesh, true);
+
+    LastSyncedHismBatchCount = Count;
+    return Count;
 }

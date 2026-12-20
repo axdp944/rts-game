@@ -373,6 +373,8 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         bCaptureRescueProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontRescueProof"));
         bCaptureAccountabilityProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontAccountabilityProof"));
         bCaptureCASQRFProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontCASQRFProof"));
+        bCaptureGrenadeRPGProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontGrenadeRPGProof"));
+        bCaptureFogProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontFogProof"));
         Shipment.TotalTravelTime = 6.5;
         Shipment.TimeRemaining = Shipment.TotalTravelTime;
     }
@@ -1933,10 +1935,12 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
     }
     TickCombat();
     RunCapture(DeltaSeconds);
-    if (!(bCaptureCASQRFProof && bCASChaseCamInit && CASMission.Apache.IsValid() && CASMission.Apache->IsAlive()))
+    if (!(bCaptureCASQRFProof && bCASChaseCamInit && CASMission.Apache.IsValid() && CASMission.Apache->IsAlive())
+        && !bCaptureFogProof && !bCaptureGrenadeRPGProof)
     {
         UpdateCamera(DeltaSeconds);
     }
+    UpdateAtmosphericDistanceCulling(GetWorld()->GetTimeSeconds());
 
     FVector2D HoverCenter, HoverAlong, HoverNormal;
     double HoverLen = 0.0;
@@ -2627,6 +2631,435 @@ void ARiverfrontController::RunCASQRFProofCapture()
     }
 }
 
+void ARiverfrontController::UpdateAtmosphericDistanceCulling(double Now)
+{
+    LastDistanceCullStats = FRiverfrontDistanceCullStats();
+    if (!Environment || !TacticalCamera)
+    {
+        return;
+    }
+
+    const FRiverfrontAtmosphericFogConfig& FogCfg = Environment->GetAtmosphericFogConfig();
+    LastDistanceCullStats.bEnabled = FogCfg.bEnabled;
+    LastDistanceCullStats.FalloffModel = FogCfg.FalloffModel;
+    LastDistanceCullStats.FogStartMetres = FogCfg.FogStartMetres;
+    LastDistanceCullStats.FogEndMetres = FogCfg.FogEndMetres;
+    LastDistanceCullStats.FarClipMetres = FogCfg.GetFarClipCm() / 100.0f;
+    LastDistanceCullStats.HismBatchesSynced = Environment->GetLastSyncedHismBatchCount();
+
+    const FVector CamPos = TacticalCamera->GetActorLocation();
+    const ARiverfrontUnit* ChaseBird = (bCaptureCASQRFProof && CASMission.Apache.IsValid()) ? CASMission.Apache.Get() : nullptr;
+
+    for (ARiverfrontUnit* Unit : Units)
+    {
+        if (!Unit || Unit->IsEmbarked())
+        {
+            continue;
+        }
+        LastDistanceCullStats.TotalUnits++;
+        const float DistCm = static_cast<float>(FVector::Distance(CamPos, Unit->CombatAimPoint()));
+        const bool bForceVisible = (Unit == ChaseBird);
+        Unit->ApplyDistanceCullingAndLOD(DistCm, FogCfg, Now, bForceVisible);
+        if (Unit->IsDistanceCulled())
+        {
+            LastDistanceCullStats.DistanceCulledUnits++;
+        }
+        else
+        {
+            LastDistanceCullStats.VisibleUnits++;
+            if (Unit->AreFogShadowsDisabled())
+            {
+                LastDistanceCullStats.ShadowsDisabledUnits++;
+            }
+            if (Unit->GetFogAnimLod() == 1)
+            {
+                LastDistanceCullStats.AnimLod1Units++;
+            }
+            else if (Unit->GetFogAnimLod() == 2)
+            {
+                LastDistanceCullStats.AnimLod2Units++;
+            }
+        }
+    }
+}
+
+void ARiverfrontController::RunGrenadeRPGProofCapture()
+{
+    // HUD-free cinematic showcase + quantitative proof of:
+    //  Act 1 (0..8.5s):  Mk 19 40x53 mm Humvee burst -> spinning 3D SM_M430_40mm_Grenade + muzzle smoke + subtle vapor trail (NO fake 2D tracer!)
+    //  Act 2 (8.5..16s): M203 40x46 mm US Infantry grenadiers -> spinning 3D SM_M406_40mm_Grenade + gold dome + subtle vapor trail
+    //  Act 3 (16..26s):  Soviet-era Taliban RPG-7 graduated range inaccuracy across Short (~50m), Mid (~130m), and Long (~240m)!
+    if (!Environment || !TacticalCamera)
+    {
+        return;
+    }
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (CaptureStage == 0)
+    {
+        if (IsSandboxMode())
+        {
+            Environment->SetSandboxGridVisible(false);
+            Environment->ClearSandboxWalls();
+            ClearAllSandboxUnits();
+
+            // Natural scenic valley props
+            Environment->AddSandboxCover(FVector2D(-54.0, 2.0), true, ERiverfrontCoverType::SandbagEmplacement, 1);
+            Environment->AddSandboxCover(FVector2D(42.0, -4.0), true, ERiverfrontCoverType::SandbagEmplacement, -1);
+            Environment->AddSandboxConcealment(FVector2D(-35.0, -20.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(15.0, 22.0), false, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(62.0, -22.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(-10.0, 14.0), true, ERiverfrontConcealmentType::TallGrass);
+            Environment->AddSandboxConcealment(FVector2D(28.0, -14.0), false, ERiverfrontConcealmentType::DenseBrush);
+
+            // Units:
+            // [0] Mk19 Humvee at (-70, -8) facing East
+            // [1] US Infantry M203 squad at (-60, 4) facing East
+            // [2] OPFOR Target A (Short RPG ~52 m from OPFOR_RPG, ~110 m from US) at (5, -4)
+            // [3] OPFOR RPG Team at (30, -4) firing West at:
+            //       - US Short Target [4] at (4, -18)  -> ~56 m tactical
+            //       - US Mid Target   [5] at (-36, -18) -> ~134 m tactical
+            //       - US Long Target  [6] at (-90, -18) -> ~242 m tactical
+            ARiverfrontUnit* Mk19 = SpawnSandboxUnit(ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, FVector2D(-70.0, -6.0));
+            ARiverfrontUnit* USInf = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-58.0, 4.0));
+            ARiverfrontUnit* OpTarget = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(0.0, -2.0));
+            ARiverfrontUnit* OpRPG = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(40.0, -18.0));
+            ARiverfrontUnit* UsShort = SpawnSandboxUnit(ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, FVector2D(14.0, -18.0));
+            ARiverfrontUnit* UsMid = SpawnSandboxUnit(ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, FVector2D(-26.0, -18.0));
+            ARiverfrontUnit* UsLong = SpawnSandboxUnit(ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, FVector2D(-82.0, -18.0));
+            if (Mk19 && OpTarget) Mk19->OrderAttack(*OpTarget);
+            if (USInf && OpTarget) USInf->OrderAttack(*OpTarget);
+            (void)OpRPG;
+            (void)UsShort;
+            (void)UsMid;
+            (void)UsLong;
+
+            bSandboxAIEnabled = false;
+            bOppositionAlerted = false;
+            Selected = Mk19;
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_GRENADE_RPG_PROOF_START"));
+        }
+        NextFrameCapture = 0.0;
+        CaptureStage = 1;
+        return;
+    }
+
+    auto GetUnitByIdx = [&](int32 Idx) -> ARiverfrontUnit*
+    {
+        return Units.IsValidIndex(Idx) ? Units[Idx] : nullptr;
+    };
+    ARiverfrontUnit* Mk19 = GetUnitByIdx(0);
+    ARiverfrontUnit* USInf = GetUnitByIdx(1);
+    ARiverfrontUnit* OpTarget = GetUnitByIdx(2);
+    ARiverfrontUnit* OpRPG = GetUnitByIdx(3);
+    ARiverfrontUnit* UsShort = GetUnitByIdx(4);
+    ARiverfrontUnit* UsMid = GetUnitByIdx(5);
+    ARiverfrontUnit* UsLong = GetUnitByIdx(6);
+
+    // Smooth cinematic camera staging across all 3 acts
+    FVector CamPos = FVector::ZeroVector;
+    FVector CamLook = FVector::ZeroVector;
+    if (CaptureTime < 8.5)
+    {
+        // Act 1: Close-3/4 behind Mk 19 Humvee (clearly visible in lower-left foreground!) following the 3D M430 arc + vapor ribbon!
+        const double T = FMath::Clamp((CaptureTime - 1.8) / 5.5, 0.0, 1.0);
+        CamPos = FMath::Lerp(FVector(-8150.0, -1450.0, 440.0), FVector(-5400.0, -1750.0, 820.0), T);
+        CamLook = FMath::Lerp(FVector(-5600.0, -520.0, 420.0), FVector(-1400.0, -250.0, 420.0), T);
+    }
+    else if (CaptureTime < 16.0)
+    {
+        // Act 2: Close-3/4 over US M203 grenadiers -> watch spinning gold-dome 3D M406 grenades arc with pale vapor trails!
+        const double T = FMath::Clamp((CaptureTime - 9.5) / 5.2, 0.0, 1.0);
+        CamPos = FMath::Lerp(FVector(-6650.0, 1080.0, 480.0), FVector(-3900.0, 1450.0, 820.0), T);
+        CamLook = FMath::Lerp(FVector(-4600.0, 220.0, 480.0), FVector(-800.0, -150.0, 380.0), T);
+    }
+    else
+    {
+        // Act 3: Elevated tactical side-angle showing Taliban RPG-7 firing at Short (52m), Mid (132m), and Long (244m) targets!
+        const double T = FMath::Clamp((CaptureTime - 16.2) / 8.5, 0.0, 1.0);
+        CamPos = FMath::Lerp(FVector(2800.0, -4600.0, 1750.0), FVector(-3600.0, -6800.0, 2950.0), T);
+        CamLook = FMath::Lerp(FVector(1800.0, -1800.0, 240.0), FVector(-5400.0, -1800.0, 220.0), T);
+    }
+    TacticalCamera->SetActorLocationAndRotation(CamPos, (CamLook - CamPos).Rotation());
+
+    // Scripted launches synchronized with camera beats (and statistical RPG sweep at short/mid/long ranges!)
+    if (CaptureStage == 1 && CaptureTime >= 1.1 && Mk19 && OpTarget)
+    {
+        LaunchGrenade(*Mk19, *OpTarget, 0, Now, 4);
+        CaptureStage = 2;
+    }
+    else if (CaptureStage == 2 && CaptureTime >= 1.55 && Mk19 && OpTarget)
+    {
+        LaunchGrenade(*Mk19, *OpTarget, 0, Now, 4);
+        CaptureStage = 3;
+    }
+    else if (CaptureStage == 3 && CaptureTime >= 2.00 && Mk19 && OpTarget)
+    {
+        LaunchGrenade(*Mk19, *OpTarget, 0, Now, 4);
+        CaptureStage = 4;
+    }
+    else if (CaptureStage == 4 && CaptureTime >= 2.45 && Mk19 && OpTarget)
+    {
+        LaunchGrenade(*Mk19, *OpTarget, 0, Now, 4);
+        CaptureStage = 5;
+    }
+    else if (CaptureStage == 5 && CaptureTime >= 4.2 && Mk19 && OpTarget)
+    {
+        // Second tight Mk 19 burst mid-pan so both close muzzle departure and mid-flight 3D arc are super clear
+        LaunchGrenade(*Mk19, *OpTarget, 0, Now, 4);
+        CaptureStage = 6;
+    }
+    else if (CaptureStage == 6 && CaptureTime >= 4.65 && Mk19 && OpTarget)
+    {
+        LaunchGrenade(*Mk19, *OpTarget, 0, Now, 4);
+        CaptureStage = 7;
+    }
+    else if (CaptureStage == 7 && CaptureTime >= 9.4 && USInf && OpTarget)
+    {
+        // Act 2: Alpha & Bravo M203 grenadiers fire spinning 3D M406 grenades!
+        LaunchGrenade(*USInf, *OpTarget, 5, Now, 4);
+        CaptureStage = 8;
+    }
+    else if (CaptureStage == 8 && CaptureTime >= 10.1 && USInf && OpTarget)
+    {
+        LaunchGrenade(*USInf, *OpTarget, 10, Now, 4);
+        CaptureStage = 9;
+    }
+    else if (CaptureStage == 9 && CaptureTime >= 12.2 && USInf && OpTarget)
+    {
+        LaunchGrenade(*USInf, *OpTarget, 5, Now, 4);
+        CaptureStage = 10;
+    }
+    else if (CaptureStage == 10 && CaptureTime >= 16.8 && OpRPG && UsShort)
+    {
+        // Act 3a: Short-range (~52 m) RPG-7 salvo (4 rounds for dispersion proof)
+        LaunchGrenade(*OpRPG, *UsShort, 5, Now, 6);
+        CaptureStage = 11;
+    }
+    else if (CaptureStage == 11 && CaptureTime >= 17.6 && OpRPG && UsShort)
+    {
+        LaunchGrenade(*OpRPG, *UsShort, 5, Now, 6);
+        LaunchGrenade(*OpRPG, *UsShort, 5, Now, 6);
+        CaptureStage = 12;
+    }
+    else if (CaptureStage == 12 && CaptureTime >= 19.6 && OpRPG && UsMid)
+    {
+        // Act 3b: Medium-range (~132 m) RPG-7 salvo (3 rounds)
+        LaunchGrenade(*OpRPG, *UsMid, 5, Now, 6);
+        CaptureStage = 13;
+    }
+    else if (CaptureStage == 13 && CaptureTime >= 20.4 && OpRPG && UsMid)
+    {
+        LaunchGrenade(*OpRPG, *UsMid, 5, Now, 6);
+        LaunchGrenade(*OpRPG, *UsMid, 5, Now, 6);
+        CaptureStage = 14;
+    }
+    else if (CaptureStage == 14 && CaptureTime >= 22.4 && OpRPG && UsLong)
+    {
+        // Act 3c: Long-range (~244 m) RPG-7 salvo (4 rounds — visually scattering wide/short/long!)
+        LaunchGrenade(*OpRPG, *UsLong, 5, Now, 6);
+        CaptureStage = 15;
+    }
+    else if (CaptureStage == 15 && CaptureTime >= 23.1 && OpRPG && UsLong)
+    {
+        LaunchGrenade(*OpRPG, *UsLong, 5, Now, 6);
+        CaptureStage = 16;
+    }
+    else if (CaptureStage == 16 && CaptureTime >= 23.8 && OpRPG && UsLong)
+    {
+        LaunchGrenade(*OpRPG, *UsLong, 5, Now, 6);
+        LaunchGrenade(*OpRPG, *UsLong, 5, Now, 6);
+        CaptureStage = 17;
+    }
+
+    if (CaptureTime >= NextFrameCapture && !FScreenshotRequest::IsScreenshotRequested())
+    {
+        Capture(FString::Printf(TEXT("grenrpg-%04d"), FrameIndex++));
+        NextFrameCapture = CaptureTime + 0.099; // 10 fps synced 1:1 with mixed audio!
+    }
+    if (CaptureTime >= 26.2)
+    {
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_GRENADE_RPG_PROOF_DONE frames=%d t=%.2f"), FrameIndex, CaptureTime);
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        CaptureStage = 99;
+    }
+}
+
+void ARiverfrontController::RunFogProofCapture()
+{
+    if (!Environment || !TacticalCamera)
+    {
+        return;
+    }
+
+    // Place a crisp horizon-level vista looking east across the populated Afghan valley so objects span
+    // 35 m (clear foreground) -> 90..185 m (mid-fog LOD & shadow cull) -> 200..280 m (CPU culled & far-clipped)!
+    auto SetVistaCamera = [&](double CamXMetres, double CamYMetres)
+    {
+        const double GroundZ = Environment->SurfaceZ(FVector2D(CamXMetres, CamYMetres));
+        const FVector CamLoc(CamXMetres * Metre, CamYMetres * Metre, (GroundZ + 11.0) * Metre);
+        const FRotator CamRot(-3.6, 4.5, 0.0);
+        TacticalCamera->SetActorLocationAndRotation(CamLoc, CamRot);
+        Focus = FVector2D(CamXMetres + 55.0, CamYMetres + 4.0);
+    };
+
+    if (CaptureStage == 0)
+    {
+        // Distribute additional units from near foreground (35 m) to deep far horizon (265 m)
+        struct FFogSampleUnit { const TCHAR* Name; FVector2D Pos; ERiverfrontUnitType Type; ERiverfrontSide Side; };
+        static const FFogSampleUnit Samples[] = {
+            {TEXT("FOG_NEAR_1"), {-82.0, -8.0}, ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied},
+            {TEXT("FOG_NEAR_2"), {-64.0, -1.0}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied},
+            {TEXT("FOG_MID_1"), {-20.0, -7.0}, ERiverfrontUnitType::Armor, ERiverfrontSide::Allied},
+            {TEXT("FOG_MID_2"), {20.0, -3.0}, ERiverfrontUnitType::Technical, ERiverfrontSide::Opfor},
+            {TEXT("FOG_DEEP_1"), {54.0, -5.0}, ERiverfrontUnitType::Armor, ERiverfrontSide::Opfor},
+            {TEXT("FOG_FAR_1"), {94.0, 0.0}, ERiverfrontUnitType::Armor, ERiverfrontSide::Opfor},
+            {TEXT("FOG_FAR_2"), {118.0, -6.0}, ERiverfrontUnitType::Technical, ERiverfrontSide::Opfor},
+            {TEXT("FOG_FAR_3"), {134.0, 4.0}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
+        };
+        for (const FFogSampleUnit& S : Samples)
+        {
+            if (ARiverfrontUnit* U = GetWorld()->SpawnActor<ARiverfrontUnit>())
+            {
+                U->Initialize(Environment, S.Name, S.Pos, S.Type, S.Side);
+                Units.Add(U);
+            }
+        }
+        bOppositionAlerted = false;
+        bSandboxAIEnabled = false;
+
+        // Warmup with baseline OFF so all shaders/PSOs & textures stream cleanly before frame 0
+        FRiverfrontAtmosphericFogConfig OffCfg = Environment->GetAtmosphericFogConfig();
+        OffCfg.bEnabled = false;
+        Environment->ConfigureAtmosphericFog(OffCfg);
+        bFogProofHideHUD = true;
+        SetVistaCamera(-122.0, -9.0);
+        UpdateAtmosphericDistanceCulling(GetWorld()->GetTimeSeconds());
+        NextFrameCapture = CaptureTime + 2.20;
+        CaptureStage = 1;
+        return;
+    }
+
+    if (CaptureTime < NextFrameCapture || FScreenshotRequest::IsScreenshotRequested())
+    {
+        return;
+    }
+
+    auto LogStageStats = [&](const TCHAR* StageName)
+    {
+        UpdateAtmosphericDistanceCulling(GetWorld()->GetTimeSeconds());
+        const FRiverfrontDistanceCullStats& St = LastDistanceCullStats;
+        UE_LOG(LogTemp, Display,
+            TEXT("RIVERFRONT_FOG_PROOF stage=%s enabled=%d mode=%d start=%.1fm end=%.1fm far_clip=%.1fm total=%d visible=%d culled=%d shadows_off=%d lod1=%d lod2=%d hism=%d"),
+            StageName, St.bEnabled ? 1 : 0, static_cast<int32>(St.FalloffModel),
+            St.FogStartMetres, St.FogEndMetres, St.FarClipMetres,
+            St.TotalUnits, St.VisibleUnits, St.DistanceCulledUnits,
+            St.ShadowsDisabledUnits, St.AnimLod1Units, St.AnimLod2Units, St.HismBatchesSynced);
+    };
+
+    // Odd stages capture the already-settled frame; even stages configure the next mode/camera & let TSR/motion vectors settle!
+    if (CaptureStage == 1)
+    {
+        LogStageStats(TEXT("baseline_off"));
+        Capture(TEXT("fog-0000-baseline-off"));
+        NextFrameCapture = CaptureTime + 0.15;
+        CaptureStage = 2;
+    }
+    else if (CaptureStage == 2)
+    {
+        FRiverfrontAtmosphericFogConfig Cfg = FRiverfrontAtmosphericFogConfig::ForBiome(ERiverfrontMapKind::AfghanVillage);
+        Cfg.bEnabled = true;
+        Cfg.FalloffModel = ERiverfrontFogFalloff::ExponentialSquared;
+        Cfg.FogStartMetres = 75.0f;
+        Cfg.FogEndMetres = 190.0f;
+        Cfg.FarClipMarginMetres = 6.0f;
+        Environment->ConfigureAtmosphericFog(Cfg);
+        NextFrameCapture = CaptureTime + 0.45;
+        CaptureStage = 3;
+    }
+    else if (CaptureStage == 3)
+    {
+        LogStageStats(TEXT("exp2"));
+        Capture(TEXT("fog-0001-exp2"));
+        NextFrameCapture = CaptureTime + 0.15;
+        CaptureStage = 4;
+    }
+    else if (CaptureStage == 4)
+    {
+        FRiverfrontAtmosphericFogConfig Cfg = Environment->GetAtmosphericFogConfig();
+        Cfg.FalloffModel = ERiverfrontFogFalloff::Linear;
+        Environment->ConfigureAtmosphericFog(Cfg);
+        NextFrameCapture = CaptureTime + 0.45;
+        CaptureStage = 5;
+    }
+    else if (CaptureStage == 5)
+    {
+        LogStageStats(TEXT("linear"));
+        Capture(TEXT("fog-0002-linear"));
+        NextFrameCapture = CaptureTime + 0.15;
+        CaptureStage = 6;
+    }
+    else if (CaptureStage == 6)
+    {
+        FRiverfrontAtmosphericFogConfig Cfg = Environment->GetAtmosphericFogConfig();
+        Cfg.FalloffModel = ERiverfrontFogFalloff::Exponential;
+        Environment->ConfigureAtmosphericFog(Cfg);
+        NextFrameCapture = CaptureTime + 0.45;
+        CaptureStage = 7;
+    }
+    else if (CaptureStage == 7)
+    {
+        LogStageStats(TEXT("exp"));
+        Capture(TEXT("fog-0003-exp"));
+        NextFrameCapture = CaptureTime + 0.15;
+        CaptureStage = 8;
+    }
+    else if (CaptureStage == 8)
+    {
+        // Advance camera +55 m forward under Exp2 to prove zero pop-in as culled units enter from behind fog
+        FRiverfrontAtmosphericFogConfig Cfg = Environment->GetAtmosphericFogConfig();
+        Cfg.FalloffModel = ERiverfrontFogFalloff::ExponentialSquared;
+        Environment->ConfigureAtmosphericFog(Cfg);
+        SetVistaCamera(-67.0, -7.0);
+        NextFrameCapture = CaptureTime + 0.55;
+        CaptureStage = 9;
+    }
+    else if (CaptureStage == 9)
+    {
+        LogStageStats(TEXT("exp2_advance"));
+        Capture(TEXT("fog-0004-exp2-advance"));
+        NextFrameCapture = CaptureTime + 0.15;
+        CaptureStage = 10;
+    }
+    else if (CaptureStage == 10)
+    {
+        // Translucent M18 smoke cloud + full tactical HUD UI composited cleanly over fogged horizon!
+        SetVistaCamera(-122.0, -9.0);
+        bFogProofHideHUD = false;
+        const FVector2D SmokePos(-76.0, -7.0);
+        const FVector SmokeWorld(SmokePos.X * Metre, SmokePos.Y * Metre, Environment->SurfaceZ(SmokePos) * Metre + 25.0);
+        if (ARiverfrontSmokeCloud* Smoke = GetWorld()->SpawnActor<ARiverfrontSmokeCloud>(SmokeWorld, FRotator::ZeroRotator))
+        {
+            Smoke->Initialize(Environment, SmokeWorld, FVector2D(1.0, 0.0));
+        }
+        Notice = TEXT("Atmospheric Fog Active: Exp2 | Start 75m | End 190m | FarClip 196m | CPU & Frustum Culling ON");
+        NextFrameCapture = CaptureTime + 1.80;
+        CaptureStage = 11;
+    }
+    else if (CaptureStage == 11)
+    {
+        LogStageStats(TEXT("translucent_and_ui"));
+        Capture(TEXT("fog-0005-translucent-ui"));
+        NextFrameCapture = CaptureTime + 0.30;
+        CaptureStage = 12;
+    }
+    else if (CaptureStage == 12)
+    {
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FOG_PROOF_DONE"));
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        CaptureStage = 99;
+    }
+}
+
 void ARiverfrontController::RunCapture(float DeltaSeconds)
 {
     if (CaptureDirectory.IsEmpty())
@@ -2644,6 +3077,16 @@ void ARiverfrontController::RunCapture(float DeltaSeconds)
     }
 
     CaptureTime += DeltaSeconds;
+    if (bCaptureFogProof)
+    {
+        RunFogProofCapture();
+        return;
+    }
+    if (bCaptureGrenadeRPGProof)
+    {
+        RunGrenadeRPGProofCapture();
+        return;
+    }
     if (bCaptureCASQRFProof)
     {
         RunCASQRFProofCapture();
@@ -2917,7 +3360,8 @@ void ARiverfrontHUD::DrawHUD()
     {
         return;
     }
-    if (Controller->IsProgressDemoCapture() || Controller->IsCQCShowcaseCapture() || Controller->IsCASQRFProofCapture())
+    if (Controller->IsProgressDemoCapture() || Controller->IsCQCShowcaseCapture()
+        || Controller->IsCASQRFProofCapture() || Controller->IsGrenadeRPGProofCapture() || Controller->IsFogProofHUDHidden())
     {
         // Pure HUD-free showcase: render world tracers/arcs only, zero UI panels/bars/text!
         DrawShotEffects(*Controller);
@@ -2965,6 +3409,10 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
 
     for (const ARiverfrontUnit* Unit : Controller.GetUnits())
     {
+        if (!Unit || Unit->IsDistanceCulled())
+        {
+            continue;
+        }
         FVector2D Reserve;
         if (Unit->IsAlive() && Unit->IsMortarSplit() &&
             Controller.ProjectWorldLocationToScreen(Unit->MortarReserveMarker(), Reserve) &&

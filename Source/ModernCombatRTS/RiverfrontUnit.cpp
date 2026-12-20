@@ -1,8 +1,10 @@
 #include "RiverfrontUnit.h"
 
 #include "Components/AudioComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "RiverfrontAtmosphericFog.h"
 #include "RiverfrontEnvironment.h"
 #include "RiverfrontNavigation.h"
 
@@ -729,7 +731,7 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
     if (bBoundingOverwatch)
     {
         TickBoundingOverwatch(Now, DeltaSeconds);
-        if (!Soldiers.IsEmpty())
+        if (!Soldiers.IsEmpty() && ShouldRunCosmeticAnimation(Now))
         {
             AnimateSquad(Now, DeltaSeconds, bBoundTeamMoving);
         }
@@ -1048,7 +1050,10 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
             HumveeWheelPitch = FMath::Fmod(HumveeWheelPitch - FMath::RadiansToDegrees(ActualDist / 0.50), 360.0);
         }
 
-        AnimateHumvee(Now, DeltaSeconds, MoveDir);
+        if (ShouldRunCosmeticAnimation(Now))
+        {
+            AnimateHumvee(Now, DeltaSeconds, MoveDir);
+        }
         return;
     }
 
@@ -1154,7 +1159,10 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
 
         SetActorRotation(FRotator(0.0, NewYaw, 0.0));
         SetActorLocation(FVector(GroundPosition.X, GroundPosition.Y, Environment->SurfaceZ(GroundPosition)) * Centimeters);
-        AnimateSupportUnit(Now, DeltaSeconds, ApacheCurrentSpeed > 0.35 ? (ApacheVelocity2D / ApacheCurrentSpeed) : NoseFwd);
+        if (ShouldRunCosmeticAnimation(Now))
+        {
+            AnimateSupportUnit(Now, DeltaSeconds, ApacheCurrentSpeed > 0.35 ? (ApacheVelocity2D / ApacheCurrentSpeed) : NoseFwd);
+        }
         return;
     }
 
@@ -1204,34 +1212,136 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
             TechnicalWheelPitch = FMath::Fmod(TechnicalWheelPitch - FMath::RadiansToDegrees(DistanceTravelled / 0.39), 360.0);
         }
     }
+    const bool bRunCosmeticAnim = ShouldRunCosmeticAnimation(Now);
     if (IsMortar())
     {
         if (!Direction.IsNearlyZero())
         {
             MortarReadyAt = Now + 0.85;
         }
-        UpdateMortarVisual(Now);
+        if (bRunCosmeticAnim)
+        {
+            UpdateMortarVisual(Now);
+        }
     }
-    if (IsApache() || IsDShK())
+    if (bRunCosmeticAnim)
     {
-        AnimateSupportUnit(Now, DeltaSeconds, Direction);
+        if (IsApache() || IsDShK())
+        {
+            AnimateSupportUnit(Now, DeltaSeconds, Direction);
+        }
+        else if (IsBlackHawk())
+        {
+            AnimateBlackHawk(Now, DeltaSeconds, Direction);
+        }
+        else if (IsTechnical())
+        {
+            AnimateTechnical(Now, DeltaSeconds, Direction);
+        }
+        else if (IsVehicle())
+        {
+            AnimateVehicle(Now, DeltaSeconds);
+        }
+        else if (!Soldiers.IsEmpty())
+        {
+            AnimateSquad(Now, DeltaSeconds, !Direction.IsNearlyZero());
+        }
     }
-    else if (IsBlackHawk())
+}
+
+void ARiverfrontUnit::ApplyDistanceCullingAndLOD(float DistanceCm, const FRiverfrontAtmosphericFogConfig& FogConfig, double Now, bool bForceVisible)
+{
+    // Never touch embarked squads or dead non-technical vehicles that already hid themselves upon destruction
+    if (bEmbarked || (!IsAlive() && Soldiers.IsEmpty() && !IsTechnical()))
     {
-        AnimateBlackHawk(Now, DeltaSeconds, Direction);
+        return;
     }
-    else if (IsTechnical())
+
+    // Per-object CPU distance culling past 100%-opaque fogEnd threshold:
+    // skips all primitive submission & expensive animation on CPU while keeping simulation intact.
+    const float CullThresholdCm = FogConfig.GetFogEndCm() + 120.0f;
+    const bool bShouldCull = FogConfig.bEnabled && !bForceVisible && (DistanceCm > CullThresholdCm);
+    if (bShouldCull != bDistanceCulled)
     {
-        AnimateTechnical(Now, DeltaSeconds, Direction);
+        bDistanceCulled = bShouldCull;
+        SetActorHiddenInGame(bDistanceCulled);
+        if (!bDistanceCulled)
+        {
+            NextFogAnimUpdateAt = 0.0; // Immediately refresh pose on re-entry
+        }
     }
-    else if (IsVehicle())
+
+    const float FogAlpha = (FogConfig.bEnabled && !bForceVisible) ? FogConfig.EvaluateFogAlpha(DistanceCm) : 0.0f;
+
+    // Disable expensive dynamic shadow casting once deep enough in the fog band,
+    // recording only primitives that originally cast shadows so non-shadowing FX/glass stay untouched.
+    const bool bDisableShadows = bDistanceCulled || (FogConfig.bEnabled && !bForceVisible && FogAlpha >= FogConfig.ShadowCullFogAlpha);
+    if (bDisableShadows != bFogShadowsDisabled)
     {
-        AnimateVehicle(Now, DeltaSeconds);
+        bFogShadowsDisabled = bDisableShadows;
+        if (bFogShadowsDisabled)
+        {
+            FogShadowDisabledPrims.Reset();
+            TInlineComponentArray<UPrimitiveComponent*> Primitives(this);
+            for (UPrimitiveComponent* Prim : Primitives)
+            {
+                if (Prim && Prim->CastShadow)
+                {
+                    FogShadowDisabledPrims.Add(Prim);
+                    Prim->SetCastShadow(false);
+                }
+            }
+        }
+        else
+        {
+            for (const TWeakObjectPtr<UPrimitiveComponent>& WeakPrim : FogShadowDisabledPrims)
+            {
+                if (UPrimitiveComponent* Prim = WeakPrim.Get())
+                {
+                    Prim->SetCastShadow(true);
+                }
+            }
+            FogShadowDisabledPrims.Reset();
+        }
     }
-    else if (!Soldiers.IsEmpty())
+
+    // Progressive animation LOD scaling across the fogStart -> fogEnd band
+    if (bDistanceCulled)
     {
-        AnimateSquad(Now, DeltaSeconds, !Direction.IsNearlyZero());
+        FogAnimLod = 3;
     }
+    else if (FogConfig.bEnabled && !bForceVisible && FogAlpha >= FogConfig.Lod2FogAlpha)
+    {
+        FogAnimLod = 2;
+    }
+    else if (FogConfig.bEnabled && !bForceVisible && FogAlpha >= FogConfig.Lod1FogAlpha)
+    {
+        FogAnimLod = 1;
+    }
+    else
+    {
+        FogAnimLod = 0;
+    }
+    (void)Now;
+}
+
+bool ARiverfrontUnit::ShouldRunCosmeticAnimation(double Now)
+{
+    if (bDistanceCulled || FogAnimLod >= 3)
+    {
+        return false;
+    }
+    if (FogAnimLod == 0)
+    {
+        return true;
+    }
+    const double MinInterval = (FogAnimLod == 1) ? 0.066 : 0.165; // ~15 Hz mid-fog, ~6 Hz deep-fog
+    if (Now < NextFogAnimUpdateAt)
+    {
+        return false;
+    }
+    NextFogAnimUpdateAt = Now + MinInterval;
+    return true;
 }
 
 void ARiverfrontUnit::AnimateVehicle(double Now, float DeltaSeconds)

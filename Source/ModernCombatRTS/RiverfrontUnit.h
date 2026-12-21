@@ -52,6 +52,8 @@ public:
     ARiverfrontUnit();
     void Initialize(ARiverfrontEnvironment* InEnvironment, FString Name, FVector2D Position, ERiverfrontUnitType InType, ERiverfrontSide InSide);
     bool OrderMove(FVector2D Destination);
+    bool OrderMoveToCover(FVector2D Destination, FVector2D FacingDir, bool bNaturalCover);
+    void SetCoverThreatHint(FVector2D Dir);
     bool OrderBoundMove(FVector2D Destination);
     bool OrderDigFoxhole(double Now);
     bool OrderBuddyAid();
@@ -127,6 +129,7 @@ public:
     void SetOpforPosture(ERiverfrontOpforPosture NewPosture, double Now);
     double GetPostureChangedAt() const { return PostureChangedAt; }
     double GetLastDamagedAt() const { return LastDamagedAt; }
+    int32 GetActiveIdleRestSoldier() const { return ActiveIdleRestSoldier; }
     double GetNextAITickAt() const { return NextAITickAt; }
     void SetNextAITickAt(double NextAt) { NextAITickAt = NextAt; }
     FVector2D GetPatrolHome() const { return PatrolHome; }
@@ -151,7 +154,15 @@ public:
     bool CanSoldierFireAt(int32 SoldierIndex, const ARiverfrontUnit& Target) const;
     bool CanSoldierFireAtPoint(int32 SoldierIndex, FVector2D TargetGround, bool bTargetAircraft = false) const;
     int32 FireAt(const ARiverfrontUnit& Target, double Now);
-    int32 TakeReadyGrenadier(double Now, const ARiverfrontUnit* Target = nullptr);
+    bool IsVolleyReady(double Now) const;
+    void DeferVolleyCooldown(double Now, double DelaySeconds);
+    bool HasReadyGrenadier(double Now, const ARiverfrontUnit* Target = nullptr);
+    void DeferM203Launch(double Now, double DelaySeconds);
+    int32 TakeReadyGrenadier(double Now, const ARiverfrontUnit* Target = nullptr, bool bDeconflictedRetarget = false);
+    ARiverfrontUnit* GetAutoEngagementTarget() const { return AutoEngagementTarget.Get(); }
+    double GetAutoTargetHoldUntil() const { return AutoTargetHoldUntil; }
+    void SetAutoEngagementTarget(ARiverfrontUnit* InTarget, double HoldUntil) { AutoEngagementTarget = InTarget; AutoTargetHoldUntil = HoldUntil; }
+    ARiverfrontUnit* GetEffectiveEngagementTarget() const { return AttackTarget ? AttackTarget.Get() : AutoEngagementTarget.Get(); }
     void AdvanceAutomaticBurst(double NextAt);
     bool TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Source, bool bExplosive = false,
         ERiverfrontDamageClass DamageClass = ERiverfrontDamageClass::SmallArms);
@@ -541,10 +552,18 @@ private:
     double LastFiredAt = -10.0;
     double AlertUntil = 0.0;
     double AimYaw = 0.0;
-    double IdleSince = -3.0;
+    double IdleSince = 0.0;
+    bool bIdleSinceInitialized = false;
+    int32 ActiveIdleRestSoldier = INDEX_NONE;
+    double NextIdleRestAt = 0.0;
+    double IdleRestEndAt = 0.0;
     double TurretAimYaw = 0.0;
     double NextAttackPlanAt = 0.0;
     bool bAttackRouteBlocked = false;
+    bool bHasOrderedCoverFacing = false;
+    bool bOrderedNaturalCover = false;
+    FVector2D OrderedCoverFacingDir = FVector2D::ZeroVector;
+    FVector2D CoverThreatHint = FVector2D::ZeroVector;
     FString Callsign;
     FVector2D GroundPosition = FVector2D::ZeroVector;
     TArray<FVector2D> Path;
@@ -598,6 +617,11 @@ private:
     float SuppressionPressure = 0.0f;
     double M203TargetLockUntil = 0.0;
     TWeakObjectPtr<const ARiverfrontUnit> LastM203Target;
+    double NextSquadM203At = -10.0;
+    TWeakObjectPtr<ARiverfrontUnit> AutoEngagementTarget;
+    double AutoTargetHoldUntil = -10.0;
+    TWeakObjectPtr<const ARiverfrontUnit> LastHumveeTarget;
+    double HumveeTargetAcquireUntil = -10.0;
     ERiverfrontOpforPosture OpforPosture = ERiverfrontOpforPosture::Patrol;
     FVector2D PatrolHome = FVector2D::ZeroVector;
     TArray<FVector2D> PatrolWaypoints;

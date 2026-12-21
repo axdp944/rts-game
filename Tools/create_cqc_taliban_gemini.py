@@ -10,6 +10,7 @@ Run with:
 from __future__ import annotations
 
 import base64
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -18,6 +19,7 @@ from google import genai
 ROOT = Path(__file__).resolve().parents[1]
 ENV_FILE = ROOT / ".env"
 OUT_DIR = ROOT / "AudioSamples" / "CQC"
+PROFILES_FILE = ROOT / "Tools" / "RiverfrontAudio" / "voice_profiles.json"
 FFMPEG = ROOT / "Intermediate" / "RiverfrontMedia" / "imageio_ffmpeg" / "binaries" / "ffmpeg-win-x86_64-v9.0.2.exe"
 MODEL = "gemini-3.8-flash-tts"
 
@@ -52,24 +54,18 @@ def to_48k_mono_pcm(raw_wav: Path, dst_wav: Path) -> None:
         raw_wav.replace(dst_wav)
 
 
-def create_persona(client: genai.Client, display_name: str, language_code: str, prompt: str, fallback_voice: str) -> str:
-    try:
-        created = client.voices.create(
-            store=True,
-            voice={
-                "model": MODEL,
-                "type": "prompted",
-                "display_name": display_name,
-                "gender": "male",
-                "language_code": language_code,
-                "prompted": {"input": prompt},
-            },
-        )
-        print(f"Designed voice '{display_name}' -> {created.id}", flush=True)
-        return created.id
-    except Exception as exc:
-        print(f"Voice Design fallback for '{display_name}' ({exc}); using built-in voice '{fallback_voice}'", flush=True)
-        return fallback_voice
+def resolve_locked_voice(client: genai.Client, key: str) -> str:
+    """Load and verify a locked Taliban Gemini voice ID from voice_profiles.json."""
+    if not PROFILES_FILE.is_file():
+        raise FileNotFoundError(f"Missing locked voice registry: {PROFILES_FILE}")
+    profiles = json.loads(PROFILES_FILE.read_text(encoding="utf-8"))
+    entry = profiles["units"]["taliban_cqc_gemini"]["voices"][key]
+    vid = (entry.get("voice_id") or "").strip()
+    if not vid:
+        raise RuntimeError(f"No locked voice_id for taliban_cqc_gemini.{key} in {PROFILES_FILE}")
+    client.voices.get(id=vid)
+    print(f"Using locked voice '{key}' -> {vid}", flush=True)
+    return vid
 
 
 def synthesize(client: genai.Client, voice_id: str, text: str, style: str, out_name: str) -> Path:
@@ -109,28 +105,8 @@ def main() -> None:
     api_key = load_api_key()
     client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
 
-    voice_afghan_en = create_persona(
-        client,
-        display_name="Afghan Fighter Accented English",
-        language_code="en-US",
-        prompt=(
-            "A 35-year-old Afghan Pashtun mountain fighter with a harsh, raspy, weathered "
-            "baritone voice and a very thick, authentic Afghan Pashto and Dari accent when "
-            "speaking English, with guttural consonants and rolled Rs, shouting furiously outdoors."
-        ),
-        fallback_voice="Charon",
-    )
-
-    voice_dari_fa = create_persona(
-        client,
-        display_name="Afghan Dari Persian Fighter",
-        language_code="fa-IR",
-        prompt=(
-            "A 30-year-old Afghan Dari-speaking insurgent fighter with a gritty, rough, "
-            "battle-hardened male voice screaming urgently in close-quarters combat outdoors."
-        ),
-        fallback_voice="Fenrir",
-    )
+    voice_afghan_en = resolve_locked_voice(client, "afghan_en")
+    voice_dari_fa = resolve_locked_voice(client, "dari_fighter")
 
     samples = [
         (

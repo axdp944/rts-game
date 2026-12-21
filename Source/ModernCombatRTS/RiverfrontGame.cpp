@@ -394,6 +394,7 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         bCaptureAccountabilityProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontAccountabilityProof"));
         bCaptureCASQRFProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontCASQRFProof"));
         bCaptureGrenadeRPGProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontGrenadeRPGProof"));
+        bCapture40mmTimingProof = FParse::Param(FCommandLine::Get(), TEXT("Riverfront40mmTimingProof"));
         bCaptureTerrainProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontTerrainProof"));
         if (bCaptureTerrainProof)
         {
@@ -1040,9 +1041,14 @@ bool ARiverfrontController::GetGroundPointAtCursor(FVector2D& OutGround) const
 }
 
 bool ARiverfrontController::GetHoverCoverInfo(FVector2D& OutCoverCenter, FVector2D& OutAlongWall,
-    FVector2D& OutSafeNormal, double& OutWallLength, bool& bOutIsBuildingWall) const
+    FVector2D& OutSafeNormal, double& OutWallLength, bool& bOutIsBuildingWall,
+    ERiverfrontHoverCoverKind* OutCoverKind) const
 {
     bOutIsBuildingWall = false;
+    if (OutCoverKind)
+    {
+        *OutCoverKind = ERiverfrontHoverCoverKind::None;
+    }
     if (bBoardMenu || bOperational || bEncounterEnded || !Environment || !Selected || !Selected->IsAlive() || !Selected->IsInfantry())
     {
         return false;
@@ -1068,33 +1074,39 @@ bool ARiverfrontController::GetHoverCoverInfo(FVector2D& OutCoverCenter, FVector
     {
         return false;
     }
-    const FVector Fwd3 = Selected->GetActorRotation().Vector();
-    const FVector2D PrimaryThreat = FVector2D(Fwd3.X, Fwd3.Y).GetSafeNormal();
-    const FVector2D ThreatDirs[] = {
-        PrimaryThreat.IsNearlyZero() ? FVector2D(1.0, 0.0) : PrimaryThreat,
-        FVector2D(1.0, 0.0),
-        FVector2D(0.0, 1.0),
-    };
-    for (const FVector2D& ThreatDir : ThreatDirs)
+    // Prefer nearest alive enemy direction within 180m as threat hint for hover cover orientation
+    FVector2D PreferredThreat = FVector2D::ZeroVector;
+    double BestEnemyDistSq = FMath::Square(180.0);
+    for (const ARiverfrontUnit* Other : Units)
     {
-        FBox2D Barrier;
-        if (Environment->FindCoverWallNear(Ground, ThreatDir, Barrier, OutCoverCenter, OutSafeNormal, OutAlongWall, OutWallLength))
+        if (!Other || !Other->IsAlive() || Other->IsEmbarked() || !Selected->IsOpponent(*Other))
         {
-            if (FVector2D::Distance(Ground, OutCoverCenter) <= 4.0)
-            {
-                bOutIsBuildingWall = false;
-                return true;
-            }
+            continue;
+        }
+        const double DSq = FVector2D::DistSquared(Ground, Other->GetGroundPosition());
+        if (DSq < BestEnemyDistSq && DSq > 1.0)
+        {
+            BestEnemyDistSq = DSq;
+            PreferredThreat = (Other->GetGroundPosition() - Ground).GetSafeNormal();
         }
     }
-    FBox2D Building;
-    if (Environment->FindBuildingWallNear(Ground, Selected->GetGroundPosition(), Building,
-        OutSafeNormal, OutAlongWall, OutCoverCenter, OutWallLength))
+    if (PreferredThreat.IsNearlyZero())
     {
-        bOutIsBuildingWall = true;
-        return true;
+        const FVector Fwd3 = Selected->GetActorRotation().Vector();
+        PreferredThreat = FVector2D(Fwd3.X, Fwd3.Y).GetSafeNormal();
     }
-    return false;
+    ERiverfrontHoverCoverKind Kind = ERiverfrontHoverCoverKind::None;
+    if (!Environment->FindHoverCoverNear(Ground, PreferredThreat, Selected->GetGroundPosition(),
+        OutCoverCenter, OutAlongWall, OutSafeNormal, OutWallLength, Kind))
+    {
+        return false;
+    }
+    bOutIsBuildingWall = (Kind == ERiverfrontHoverCoverKind::BuildingWall);
+    if (OutCoverKind)
+    {
+        *OutCoverKind = Kind;
+    }
+    return true;
 }
 
 void ARiverfrontController::SelectUnit()
@@ -1509,6 +1521,25 @@ void ARiverfrontController::OrderAtCursor()
     }
     else
     {
+        if (Selected->IsInfantry())
+        {
+            FVector2D CoverCenter, CoverAlong, CoverNormal;
+            double CoverLen = 0.0;
+            bool bBuildingCover = false;
+            ERiverfrontHoverCoverKind CoverKind = ERiverfrontHoverCoverKind::None;
+            if (GetHoverCoverInfo(CoverCenter, CoverAlong, CoverNormal, CoverLen, bBuildingCover, &CoverKind)
+                && Selected->OrderMoveToCover(CoverCenter, -CoverNormal,
+                    CoverKind == ERiverfrontHoverCoverKind::TreeLine || CoverKind == ERiverfrontHoverCoverKind::Rock))
+            {
+                Notice.Reset();
+                const TCHAR* KindLabel = (CoverKind == ERiverfrontHoverCoverKind::BuildingWall) ? TEXT("building")
+                    : (CoverKind == ERiverfrontHoverCoverKind::TreeLine ? TEXT("treeline")
+                        : (CoverKind == ERiverfrontHoverCoverKind::Rock ? TEXT("rock") : TEXT("cover")));
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MOVE_ACCEPTED unit=%s x=%.1f y=%.1f cover=%s"),
+                    *Selected->GetCallsign(), CoverCenter.X, CoverCenter.Y, KindLabel);
+                return;
+            }
+        }
         IssueMove(Ground);
     }
 }
@@ -2006,7 +2037,8 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
     TickCombat();
     RunCapture(DeltaSeconds);
     if (!(bCaptureCASQRFProof && bCASChaseCamInit && CASMission.Apache.IsValid() && CASMission.Apache->IsAlive())
-        && !bCaptureFogProof && !bCaptureGrenadeRPGProof && !bCaptureTerrainProof)
+        && !bCaptureFogProof && !bCaptureGrenadeRPGProof && !bCapture40mmTimingProof && !bCaptureTerrainProof
+        && !FParse::Param(FCommandLine::Get(), TEXT("RiverfrontFourFaceCoverProof")))
     {
         UpdateCamera(DeltaSeconds);
     }
@@ -2954,6 +2986,44 @@ void ARiverfrontController::RunGrenadeRPGProofCapture()
     }
 }
 
+void ARiverfrontController::Run40mmTimingProofCapture()
+{
+    if (CaptureStage == 0)
+    {
+        if (IsSandboxMode() && Environment)
+        {
+            SetSandboxArenaSize(260.0);
+            Environment->SetSandboxGridVisible(false);
+            Environment->ClearSandboxWalls();
+            ClearAllSandboxUnits();
+
+            // 2 US infantry squads (4x M203) + 2 MK19 Humvees vs 4 spread-out OPFOR squads (~110-145 m tactical range)
+            SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-26.0, -16.0));
+            SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-26.0, 16.0));
+            SpawnSandboxUnit(ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, FVector2D(-34.0, -24.0));
+            SpawnSandboxUnit(ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, FVector2D(-34.0, 24.0));
+
+            SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(28.0, -30.0));
+            SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(34.0, -10.0));
+            SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(34.0, 10.0));
+            SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(28.0, 30.0));
+
+            bSandboxAIEnabled = true;
+            bOppositionAlerted = true;
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_40MM_TIMING_PROOF_START units=%d"), Units.Num());
+        }
+        CaptureStage = 1;
+        return;
+    }
+
+    if (CaptureTime >= 38.0)
+    {
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_40MM_TIMING_PROOF_DONE t=%.2f"), CaptureTime);
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        CaptureStage = 99;
+    }
+}
+
 void ARiverfrontController::RunTerrainProofCapture()
 {
     // HUD-free showcase + quantitative proof of the UE 5.8 NaturalValley Landscape System:
@@ -3356,6 +3426,201 @@ void ARiverfrontController::RunCapture(float DeltaSeconds)
     if (bCaptureTerrainProof)
     {
         RunTerrainProofCapture();
+        return;
+    }
+    if (FParse::Param(FCommandLine::Get(), TEXT("RiverfrontFourFaceCoverProof")) && Environment && TacticalCamera)
+    {
+        static int32 FFStage = 0;
+        static double FFStart = -1.0;
+        static FVector2D FFTreeSpot(-12.0, 36.0);
+        static FVector2D FFT72Spot(-10.1, 29.4);
+        static TWeakObjectPtr<ARiverfrontUnit> FFSquadT72;
+        static TWeakObjectPtr<ARiverfrontUnit> FFSquadTrees;
+        static TWeakObjectPtr<ARiverfrontUnit> FFOpfor;
+        if (FFStage == 0)
+        {
+            FFStart = CaptureTime;
+            bHudCollapsed = true;
+            bSandboxAIEnabled = false;
+            bOppositionAlerted = false;
+            bEncounterEnded = false;
+            const FVector2D ThreatUpRoad(1.0, 0.0);
+
+            struct FProbe { const TCHAR* Name; FVector2D Query; };
+            const FProbe Probes[] = {
+                {TEXT("Rubble_MinusX"), FVector2D(-18.0, 16.0)},
+                {TEXT("Hilux_MinusX"),  FVector2D(7.2, 19.6)},
+                {TEXT("T72_MinusX"),    FVector2D(-10.6, 29.4)},
+                {TEXT("BMP2_MinusX"),   FVector2D(-76.5, 15.6)},
+            };
+            int32 WallPass = 0, HoverPass = 0;
+            for (const FProbe& P : Probes)
+            {
+                FBox2D Bar;
+                FVector2D SC, SN, AL;
+                double WL = 0.0;
+                const bool bWallOk = Environment->FindCoverWallNear(P.Query, ThreatUpRoad, Bar, SC, SN, AL, WL);
+                if (bWallOk) ++WallPass;
+                FVector2D HC, HA, HN;
+                double HL = 0.0;
+                ERiverfrontHoverCoverKind HK = ERiverfrontHoverCoverKind::None;
+                const bool bHoverOk = Environment->FindHoverCoverNear(P.Query, ThreatUpRoad, P.Query - FVector2D(4.0, 0.0), HC, HA, HN, HL, HK);
+                if (bHoverOk && HK == ERiverfrontHoverCoverKind::LowCover && HN.X < -0.5) ++HoverPass;
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FOURFACE_COVER_PROOF probe=%s wall_ok=%d wall_len=%.2f wall_n=(%.2f,%.2f) wall_pos=(%.1f,%.1f) hover_ok=%d hover_kind=%d hover_n=(%.2f,%.2f) hover_pos=(%.1f,%.1f)"),
+                    P.Name, bWallOk ? 1 : 0, WL, SN.X, SN.Y, SC.X, SC.Y, bHoverOk ? 1 : 0, static_cast<int32>(HK), HN.X, HN.Y, HC.X, HC.Y);
+                if (FCString::Strcmp(P.Name, TEXT("T72_MinusX")) == 0 && bWallOk)
+                {
+                    FFT72Spot = SC;
+                }
+            }
+
+            // Probe a harvested tree grove cleanly separated from ALPHA-T72 (X in [-28, -14], Y in [33, 46])
+            bool bFoundTreeHover = false;
+            FVector2D TreeHoverCenter(-26.5, 35.3);
+            double BestTreeDist = 1e9;
+            for (double X = -28.0; X <= -14.0; X += 2.0)
+            {
+                for (double Y = 33.0; Y <= 46.0; Y += 2.0)
+                {
+                    FVector2D HC, HA, HN;
+                    double HL = 0.0;
+                    ERiverfrontHoverCoverKind HK = ERiverfrontHoverCoverKind::None;
+                    const FVector2D Q(X, Y);
+                    if (Environment->FindHoverCoverNear(Q, ThreatUpRoad, FVector2D(-32.0, 35.0), HC, HA, HN, HL, HK)
+                        && HK == ERiverfrontHoverCoverKind::TreeLine)
+                    {
+                        const double D = FVector2D::Distance(Q, FVector2D(-26.0, 35.0));
+                        if (D < BestTreeDist)
+                        {
+                            BestTreeDist = D;
+                            TreeHoverCenter = HC;
+                            bFoundTreeHover = true;
+                            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FOURFACE_COVER_PROOF tree_cand=(%.1f,%.1f) len=%.2f n=(%.2f,%.2f) center=(%.1f,%.1f)"),
+                                Q.X, Q.Y, HL, HN.X, HN.Y, HC.X, HC.Y);
+                        }
+                    }
+                }
+            }
+            FFTreeSpot = TreeHoverCenter;
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FOURFACE_COVER_PROOF summary wall_pass=%d/4 hover_pass=%d/4 tree_hover_ok=%d tree_center=(%.1f,%.1f)"),
+                WallPass, HoverPass, bFoundTreeHover ? 1 : 0, FFTreeSpot.X, FFTreeSpot.Y);
+
+            // Spawn clean test units: Taliban up the road along +X, US squad behind T-72 -X rear, US squad behind tree grove!
+            for (ARiverfrontUnit* U : Units)
+            {
+                if (U)
+                {
+                    U->SetActorHiddenInGame(true);
+                    U->SetActorEnableCollision(false);
+                    U->SetActorTickEnabled(false);
+                }
+            }
+            if (ARiverfrontUnit* Op = GetWorld()->SpawnActor<ARiverfrontUnit>(FVector::ZeroVector, FRotator::ZeroRotator))
+            {
+                Op->Initialize(Environment, TEXT("OPFOR-ROAD"), FVector2D(26.0, 24.0), ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor);
+                FFOpfor = Op;
+                Units.Add(Op);
+            }
+            if (ARiverfrontUnit* Sq1 = GetWorld()->SpawnActor<ARiverfrontUnit>(FVector::ZeroVector, FRotator::ZeroRotator))
+            {
+                Sq1->Initialize(Environment, TEXT("ALPHA-T72"), FFT72Spot, ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied);
+                Sq1->OrderMoveToCover(FFT72Spot, ThreatUpRoad, false);
+                FFSquadT72 = Sq1;
+                Units.Add(Sq1);
+            }
+            if (ARiverfrontUnit* Sq2 = GetWorld()->SpawnActor<ARiverfrontUnit>(FVector::ZeroVector, FRotator::ZeroRotator))
+            {
+                Sq2->Initialize(Environment, TEXT("BRAVO-TREES"), FFTreeSpot, ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied);
+                Sq2->OrderMoveToCover(FFTreeSpot, ThreatUpRoad, true);
+                FFSquadTrees = Sq2;
+                Units.Add(Sq2);
+            }
+            CaptureDirectory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Captures/FourFaceCover"));
+            IFileManager::Get().MakeDirectory(*CaptureDirectory, true);
+            FFStage = 1;
+            return;
+        }
+        const double Elapsed = CaptureTime - FFStart;
+        if (Elapsed < 6.0)
+        {
+            const FVector CamPos(FFT72Spot.X * 100.0 - 1100.0, FFT72Spot.Y * 100.0 + 450.0, Environment->SurfaceZ(FFT72Spot) * 100.0 + 520.0);
+            const FVector LookAt(FFT72Spot.X * 100.0 + 250.0, FFT72Spot.Y * 100.0, Environment->SurfaceZ(FFT72Spot) * 100.0 + 90.0);
+            TacticalCamera->SetActorLocationAndRotation(CamPos, (LookAt - CamPos).Rotation());
+            return;
+        }
+        if (FFStage == 1)
+        {
+            Capture(TEXT("fourface-t72"));
+            if (FFSquadTrees.IsValid() && FFOpfor.IsValid())
+            {
+                FFSquadTrees->OrderAttack(*FFOpfor);
+            }
+            FFStage = 2;
+            return;
+        }
+        if (Elapsed < 10.2)
+        {
+            // Wide angle of all 4 trees in the grove during active engagement against OPFOR-ROAD
+            const FVector CamPos(FFTreeSpot.X * 100.0 - 1080.0, FFTreeSpot.Y * 100.0 + 680.0, Environment->SurfaceZ(FFTreeSpot) * 100.0 + 460.0);
+            const FVector LookAt(FFTreeSpot.X * 100.0 + 260.0, FFTreeSpot.Y * 100.0 - 60.0, Environment->SurfaceZ(FFTreeSpot) * 100.0 + 110.0);
+            TacticalCamera->SetActorLocationAndRotation(CamPos, (LookAt - CamPos).Rotation());
+            return;
+        }
+        if (FFStage == 2)
+        {
+            Capture(TEXT("fourface-trees"));
+            FFStage = 3;
+            return;
+        }
+        if (Elapsed < 12.2)
+        {
+            // Tight close-up on the nearest living BRAVO-TREES soldier tucked right up against a broadleaf trunk!
+            FVector CloseLook(FFTreeSpot.X * 100.0, FFTreeSpot.Y * 100.0, Environment->SurfaceZ(FFTreeSpot) * 100.0 + 115.0);
+            if (FFSquadTrees.IsValid())
+            {
+                const FVector2D SPos = FFSquadTrees->GetSoldierWorldPos2D(0);
+                CloseLook = FVector(SPos.X * 100.0 + 35.0, SPos.Y * 100.0, Environment->SurfaceZ(SPos) * 100.0 + 108.0);
+            }
+            const FVector CamPos = CloseLook + FVector(-340.0, 290.0, 125.0);
+            TacticalCamera->SetActorLocationAndRotation(CamPos, (CloseLook - CamPos).Rotation());
+            return;
+        }
+        if (FFStage == 3)
+        {
+            Capture(TEXT("fourface-trees-closeup"));
+            FFStage = 4;
+            return;
+        }
+        if (Elapsed < 13.5)
+        {
+            return;
+        }
+        if (FFSquadT72.IsValid() && FFSquadTrees.IsValid())
+        {
+            const FIntVector P1 = FFSquadT72->CountCombatPoses();
+            const FIntVector P2 = FFSquadTrees->CountCombatPoses();
+            int32 TreeSoldiers = 0;
+            const FVector2D EnemyPos = FFOpfor.IsValid() ? FFOpfor->GetGroundPosition() : FVector2D(26.0, 24.0);
+            for (int32 S = 0; S < FFSquadTrees->GetSoldierCount(); ++S)
+            {
+                if (FFSquadTrees->IsSoldierDown(S)) continue;
+                const FVector2D SP = FFSquadTrees->GetSoldierWorldPos2D(S);
+                ERiverfrontCoverType CovType = ERiverfrontCoverType::TreeTrunk;
+                float SmallMult = 1.0f, BlastMult = 1.0f;
+                if (Environment->EvaluateCover(SP, EnemyPos, CovType, SmallMult, BlastMult))
+                {
+                    ++TreeSoldiers;
+                }
+            }
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FOURFACE_COVER_PROOF tree_cover_soldiers=%d/%d poses_t72=(cover=%d,conceal=%d,prone=%d) poses_trees=(cover=%d,conceal=%d,prone=%d)"),
+                TreeSoldiers, FFSquadTrees->GetSoldierCount(), P1.X, P1.Y, P1.Z, P2.X, P2.Y, P2.Z);
+        }
+        FGenericPlatformMisc::RequestExit(false);
+        return;
+    }
+    if (bCapture40mmTimingProof)
+    {
+        Run40mmTimingProofCapture();
         return;
     }
     if (bCaptureGrenadeRPGProof)
@@ -4729,8 +4994,9 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
             FVector2D CoverCenter, CoverAlong, CoverNormal;
             double CoverLen = 0.0;
             bool bBuildingCover = false;
+            ERiverfrontHoverCoverKind CoverKind = ERiverfrontHoverCoverKind::None;
             FVector2D Mouse;
-            if (Controller.GetHoverCoverInfo(CoverCenter, CoverAlong, CoverNormal, CoverLen, bBuildingCover)
+            if (Controller.GetHoverCoverInfo(CoverCenter, CoverAlong, CoverNormal, CoverLen, bBuildingCover, &CoverKind)
                 && Controller.GetMousePosition(Mouse.X, Mouse.Y))
             {
                 const FLinearColor CoverIconCol(0.24f, 0.94f, 0.68f, 1.0f);
@@ -4762,7 +5028,10 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
                 DrawLine(CX - 4.5f, CY - 5.5f, CX, CY - 0.5f, Pale, 1.8f);
                 DrawLine(CX + 4.5f, CY - 5.5f, CX, CY - 0.5f, Pale, 1.8f);
                 DrawLine(CX - 5.0f, CY + 2.8f, CX + 5.0f, CY + 2.8f, CoverIconCol, 1.8f);
-                Text(bBuildingCover ? TEXT("STACK") : TEXT("COVER"), {CX, CY + 15.0}, CoverIconCol, 0.85f, true);
+                const TCHAR* CoverLabel = (CoverKind == ERiverfrontHoverCoverKind::BuildingWall) ? TEXT("STACK")
+                    : (CoverKind == ERiverfrontHoverCoverKind::TreeLine ? TEXT("TREE COVER")
+                        : (CoverKind == ERiverfrontHoverCoverKind::Rock ? TEXT("ROCK COVER") : TEXT("COVER")));
+                Text(CoverLabel, {CX, CY + 15.0}, CoverIconCol, 0.85f, true);
             }
         }
     }

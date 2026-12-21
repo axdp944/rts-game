@@ -19,6 +19,15 @@ class USkeletalMesh;
 
 enum class ERiverShape : uint8 { Box, Cylinder, Sphere, Cone };
 enum class ERiverfrontShelter : uint8 { Open, Cover, Concealment };
+enum class ERiverfrontHoverCoverKind : uint8 { None, LowCover, BuildingWall, TreeLine, Rock };
+enum class ERiverfrontNaturalStance : uint8
+{
+    Default,
+    RockProne,
+    TreeStand,
+    TreeKneel,
+    TreeProne,
+};
 enum class ERiverfrontMapKind : uint8 { Riverfront, Sandbox, AfghanVillage, NaturalValley };
 
 enum class ERiverfrontCoverType : uint8
@@ -31,6 +40,9 @@ enum class ERiverfrontCoverType : uint8
     T72Wreck,
     BMP2Wreck,
     Foxhole,
+    TreeTrunk,
+    NaturalBoulder,
+    FallenTrunk,
 };
 
 enum class ERiverfrontConcealmentType : uint8
@@ -54,6 +66,7 @@ struct FRiverfrontCoverEntry
     float SmallArmsMult = 0.50f;
     float BlastMult = 1.00f;
     bool bOmnidirectional = false;
+    bool bBlocksMovement = true;
     float HeightM = 1.20f;
     int32 MaxHitPoints = 0;
     int32 HitPoints = 0;
@@ -86,6 +99,8 @@ struct FRiverfrontShelterSpot
 {
     FVector2D Position;
     ERiverfrontShelter Kind = ERiverfrontShelter::Open;
+    ERiverfrontNaturalStance NaturalStance = ERiverfrontNaturalStance::Default;
+    double LeanSide = 0.0;
 };
 
 struct FRiverfrontBarrierCrossInfo
@@ -171,6 +186,9 @@ public:
         FBox2D& OutBarrier, FVector2D& OutSafeCenter, FVector2D& OutSafeNormal, FVector2D& OutAlongWall, double& OutWallLength) const;
     bool FindBuildingWallNear(FVector2D TargetPos, FVector2D ApproachFrom, FBox2D& OutBuilding,
         FVector2D& OutWallNormal, FVector2D& OutAlongWall, FVector2D& OutWallCenter, double& OutWallLength) const;
+    bool FindHoverCoverNear(FVector2D CursorPos, FVector2D PreferredThreatDir, FVector2D ApproachFrom,
+        FVector2D& OutCoverCenter, FVector2D& OutAlongWall, FVector2D& OutSafeNormal,
+        double& OutWallLength, ERiverfrontHoverCoverKind& OutKind) const;
     bool FindCoverWallAheadOnLane(FVector2D TeamPos, FVector2D RouteOrigin, FVector2D Forward, FVector2D Right,
         double LaneSign, double MinForward, double MaxForward, FVector2D& OutAnchor, double& OutRouteAdvance) const;
     bool FindBarrierBetween(FVector2D From, FVector2D To, FRiverfrontBarrierCrossInfo& OutInfo) const;
@@ -190,7 +208,8 @@ public:
     bool HasLandscapeNanite() const;
     bool HasActiveRVT() const;
     const TCHAR* GetLastPhysMatName() const { return *LastPhysMatName; }
-    FRiverfrontShelterSpot FindInfantryShelter(FVector2D Position, FVector2D Facing) const;
+    FRiverfrontShelterSpot FindInfantryShelter(FVector2D Position, FVector2D Facing,
+        int32 SoldierSeed = 0, const TArray<FVector2D>* ClaimedSpots = nullptr) const;
     UMaterialInterface* GetSurface(FName Name) const;
     USkeletalMesh* GetUSInfantryBody() const { return USInfantryBody; }
     UStaticMesh* GetUSInfantryHead(int32 Index) const { return USInfantryHeads[Index]; }
@@ -234,6 +253,9 @@ private:
     void SandboxCoverPiece(ERiverShape Shape, FName Surface, FVector Position, FVector Size, FRotator Rotation = FRotator::ZeroRotator);
     void EmitCoverEntryVisuals(const FRiverfrontCoverEntry& Entry);
     void RebuildDestructibleCover();
+    void PopulateNaturalValleyBattlefieldCover();
+    void HarvestNaturalValleyFoliageGameplay();
+    void PopulateNaturalValleyRoadsideCover();
     void SandboxCustomMesh(FName MeshKey, FVector Position, FRotator Rotation = FRotator::ZeroRotator, FVector Scale = FVector::OneVector);
     void FlushSandboxPropBatches();
     void Box(FName Surface, FVector Position, FVector Size, FRotator Rotation = FRotator::ZeroRotator);

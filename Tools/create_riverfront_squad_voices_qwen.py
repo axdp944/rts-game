@@ -11,6 +11,8 @@ Run with:
 
 from __future__ import annotations
 
+import argparse
+import json
 from pathlib import Path
 import numpy as np
 import soundfile as sf
@@ -20,24 +22,14 @@ from qwen_tts import Qwen3TTSModel
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "Intermediate/RiverfrontSources/Audio"
 ARCHIVE = ROOT / "ReferenceArchive/Riverfront/Shared-weapon-audio/squad-chatter-qwen"
+PROFILES_FILE = ROOT / "Tools/RiverfrontAudio/voice_profiles.json"
 MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
 TARGET_RATE = 48_000
 
-VOICE_ALPHA = (
-    "28-year-old American male US Army infantry squad leader with a low-mid, "
-    "slightly raspy, weathered voice shouting urgently outdoors during a firefight. "
-    "Projected, taut, breathless combat energy, clipped military cadence, natural "
-    "grit and strain. Close dry speech only: no music, no room reverb, no static, "
-    "no sound effects. Never sound like a studio announcer or narrator."
-)
-
-VOICE_BRAVO = (
-    "23-year-old American male US Army infantry team leader with a firm mid-pitch, "
-    "focused, slightly rough voice calling out sharply across a yard under fire. "
-    "Fast, direct, high-adrenaline tactical callout, crisp consonants, natural "
-    "unpolished soldier delivery. Close dry speech only: no reverb, no echo, no "
-    "static, no sound effects. Not an announcer."
-)
+_SQUAD_VOICES = json.loads(PROFILES_FILE.read_text(encoding="utf-8"))["units"]["us_infantry_squad_chatter"]["voices"]
+VOICE_ALPHA = _SQUAD_VOICES["VOICE_ALPHA"]
+VOICE_BRAVO = _SQUAD_VOICES["VOICE_BRAVO"]
+VOICE_CHARLIE = _SQUAD_VOICES["VOICE_CHARLIE"]
 
 LINES = [
     ("SW_SquadCall01", "Suppressing! Keep your heads down!", VOICE_ALPHA, 9101),
@@ -52,6 +44,33 @@ LINES = [
     ("SW_SquadReply05", "Copy, shifting right!", VOICE_BRAVO, 9110),
     ("SW_SquadCall06", "Keep that SAW talking!", VOICE_BRAVO, 9111),
     ("SW_SquadReply06", "Roger, pouring it on!", VOICE_ALPHA, 9112),
+    # Pair 07 (HealthyOnly)
+    ("SW_SquadCall07", "Alpha, status check — everybody up?", VOICE_BRAVO, 9113),
+    ("SW_SquadReply07", "All green over here! Keep pressing!", VOICE_ALPHA, 9114),
+    # Pairs 08-13 (General tactical firefight)
+    ("SW_SquadCall08", "Watch the right flank! They're trying to wrap us!", VOICE_ALPHA, 9115),
+    ("SW_SquadReply08", "On it! Cutting 'em off!", VOICE_CHARLIE, 9116),
+    ("SW_SquadCall09", "Frag out! Watch your front!", VOICE_CHARLIE, 9117),
+    ("SW_SquadReply09", "Covering you! Hit 'em!", VOICE_BRAVO, 9118),
+    ("SW_SquadCall10", "Shooter on the high ground! Twelve o'clock!", VOICE_BRAVO, 9119),
+    ("SW_SquadReply10", "I see him! Lighting him up!", VOICE_ALPHA, 9120),
+    ("SW_SquadCall11", "Put rounds on that treeline! Don't let 'em move!", VOICE_ALPHA, 9121),
+    ("SW_SquadReply11", "Sending it! Keeping their heads down!", VOICE_CHARLIE, 9122),
+    ("SW_SquadCall12", "Changing mags! Watch my lane!", VOICE_CHARLIE, 9123),
+    ("SW_SquadReply12", "I got your sector! Reload!", VOICE_BRAVO, 9124),
+    ("SW_SquadCall13", "Popping smoke! Screen our movement!", VOICE_ALPHA, 9125),
+    ("SW_SquadReply13", "Copy! Shifting on your mark!", VOICE_BRAVO, 9126),
+    # Pairs 14-18 (UnderPressure / Taking Casualties)
+    ("SW_SquadCall14", "Bravo, talk to me — how bad is it?!", VOICE_ALPHA, 9127),
+    ("SW_SquadReply14", "We're getting chewed up over here! Need more fire!", VOICE_BRAVO, 9128),
+    ("SW_SquadCall15", "Taking heavy fire! Stay down!", VOICE_CHARLIE, 9129),
+    ("SW_SquadReply15", "We're pinned! Somebody suppress that position!", VOICE_ALPHA, 9130),
+    ("SW_SquadCall16", "We got guys hit! Hold that line!", VOICE_ALPHA, 9131),
+    ("SW_SquadReply16", "Copy! Covering you — don't let 'em push through!", VOICE_BRAVO, 9132),
+    ("SW_SquadCall17", "They're dialing us in! Tighten up!", VOICE_BRAVO, 9133),
+    ("SW_SquadReply17", "Returning fire! Keep 'em off our wounded!", VOICE_CHARLIE, 9134),
+    ("SW_SquadCall18", "We're losing guys! Pour everything you got on 'em!", VOICE_ALPHA, 9135),
+    ("SW_SquadReply18", "Roger! Laying it down!", VOICE_CHARLIE, 9136),
 ]
 
 
@@ -82,22 +101,50 @@ def trim_silence(audio: np.ndarray, rate: int, thresh: float = 0.012) -> np.ndar
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Generate US infantry squad chatter WAV cues.")
+    parser.add_argument(
+        "--only-missing",
+        action="store_true",
+        help="Skip cues whose WAV already exists in Intermediate/RiverfrontSources/Audio.",
+    )
+    parser.add_argument(
+        "--cues",
+        nargs="*",
+        help="Optional explicit cue names (e.g., SW_SquadCall09) to regenerate.",
+    )
+    args = parser.parse_args()
+
     OUTPUT.mkdir(parents=True, exist_ok=True)
     ARCHIVE.mkdir(parents=True, exist_ok=True)
 
+    explicit = set(args.cues) if args.cues else None
+    todo = []
+    for entry in LINES:
+        name = entry[0]
+        if explicit is not None and name not in explicit:
+            continue
+        if explicit is None and args.only_missing and (OUTPUT / f"{name}.wav").is_file():
+            print(f"Skipping existing {name}.wav", flush=True)
+            continue
+        todo.append(entry)
+
+    if not todo:
+        print("No squad chatter cues to generate.", flush=True)
+        return
+
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
     dtype = torch.float16 if device.startswith("cuda") else torch.float32
-    print(f"Loading {MODEL} on {device} ({dtype})...", flush=True)
+    print(f"Loading {MODEL} on {device} ({dtype}) for {len(todo)} cues...", flush=True)
     model = Qwen3TTSModel.from_pretrained(
         MODEL, device_map=device, dtype=dtype, attn_implementation="sdpa"
     )
 
-    for name, text, instruct, seed in LINES:
+    for name, text, instruct, seed in todo:
         torch.manual_seed(seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
         waves, rate = model.generate_voice_design(
-            text=text, language="English", instruct=instruct, max_new_tokens=140
+            text=text, language="English", instruct=instruct, max_new_tokens=160
         )
         audio = np.asarray(waves[0], dtype=np.float32)
         audio = trim_silence(audio, rate)
@@ -110,7 +157,7 @@ def main():
         sf.write(ARCHIVE / f"{name}.wav", audio, TARGET_RATE, subtype="PCM_16")
         print(f"Generated {name}.wav ({len(audio) / TARGET_RATE:.2f}s): {text}", flush=True)
 
-    print("All 12 infantry squad chatter cues generated.", flush=True)
+    print(f"Done: generated {len(todo)} infantry squad chatter cues.", flush=True)
 
 
 if __name__ == "__main__":

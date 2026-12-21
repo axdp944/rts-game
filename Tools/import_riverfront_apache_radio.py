@@ -14,6 +14,7 @@ FILES = [
     "SW_AR_HitHydraulics.wav",
     "SW_AR_OutOfAmmo.wav",
     "SW_AR_LowFuel.wav",
+    "SW_AR_KillboxClear.wav",
 ]
 
 recordings = Path(__file__).resolve().with_name("RiverfrontAudio") / "ApacheRadio"

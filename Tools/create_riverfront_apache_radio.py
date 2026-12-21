@@ -9,8 +9,10 @@ Run with:
 
 from __future__ import annotations
 
+import argparse
 import array
 import base64
+import json
 import math
 import os
 import random
@@ -23,6 +25,7 @@ from google import genai
 ROOT = Path(__file__).resolve().parents[1]
 ENV_FILE = ROOT / ".env"
 OUT_DIR = ROOT / "Tools" / "RiverfrontAudio" / "ApacheRadio"
+PROFILES_FILE = ROOT / "Tools" / "RiverfrontAudio" / "voice_profiles.json"
 FFMPEG = ROOT / "Intermediate" / "RiverfrontMedia" / "imageio_ffmpeg" / "binaries" / "ffmpeg-win-x86_64-v9.0.2.exe"
 MODEL = "gemini-3.8-flash-tts"
 
@@ -71,6 +74,11 @@ LINES = [
         "SW_AR_LowFuel",
         "Viper-1, running low on fuel. Returning to base.",
         "Calm, businesslike US Army Apache pilot calling bingo fuel over tactical radio, clear steady aviation cadence",
+    ),
+    (
+        "SW_AR_KillboxClear",
+        "Viper-1, killbox is clear. Climbing out and returning to base.",
+        "Calm, professional US Army AH-64 Apache pilot confirming the target area is clear and climbing out for RTB over cockpit radio, crisp matter-of-fact aviation cadence",
     ),
 ]
 
@@ -176,30 +184,46 @@ def process_cockpit_radio(raw_wav: Path, dst_wav: Path, seed: int) -> None:
         wf.writeframes(out.tobytes())
 
 
-def create_pilot_persona(client: genai.Client) -> str:
-    try:
-        created = client.voices.create(
-            store=True,
-            voice={
-                "model": MODEL,
-                "type": "prompted",
-                "display_name": "US Army Apache Pilot Viper-1",
-                "gender": "male",
-                "language_code": "en-US",
-                "prompted": {
-                    "input": (
-                        "A 32-year-old US Army AH-64 Apache attack helicopter pilot with a crisp, "
-                        "confident, steady American baritone voice, speaking clearly and concisely "
-                        "into a cockpit helmet boom microphone over military aviation radio."
-                    )
-                },
-            },
+def load_profiles() -> dict:
+    if not PROFILES_FILE.is_file():
+        raise FileNotFoundError(f"Missing locked voice registry: {PROFILES_FILE}")
+    return json.loads(PROFILES_FILE.read_text(encoding="utf-8"))
+
+
+def resolve_pilot_voice(client: genai.Client, allow_create_new: bool = False) -> str:
+    """Reuse the locked Viper-1 stored voice ID. Never silently create a new voice."""
+    profiles = load_profiles()
+    profile = profiles["units"]["apache_viper1"]
+    locked_id = (profile.get("voice_id") or "").strip()
+
+    if locked_id and not allow_create_new:
+        voice = client.voices.get(id=locked_id)
+        if not voice:
+            raise RuntimeError(f"Locked Viper-1 voice '{locked_id}' could not be retrieved from Gemini API.")
+        print(f"Using locked Viper-1 voice -> {locked_id}", flush=True)
+        return locked_id
+
+    if not allow_create_new:
+        raise RuntimeError(
+            "No locked voice_id configured for apache_viper1 in voice_profiles.json. "
+            "Pass --create-new-voice only when intentionally creating a replacement persona."
         )
-        print(f"Designed Viper-1 voice -> {created.id}", flush=True)
-        return created.id
-    except Exception as exc:
-        print(f"Voice Design fallback ({exc}); using built-in voice 'Orus'", flush=True)
-        return "Orus"
+
+    created = client.voices.create(
+        store=True,
+        voice={
+            "model": profile.get("model", MODEL),
+            "type": "prompted",
+            "display_name": profile.get("display_name", "US Army Apache Pilot Viper-1"),
+            "gender": profile.get("gender", "male"),
+            "language_code": profile.get("language_code", "en-US"),
+            "prompted": {"input": profile["prompt"]},
+        },
+    )
+    profile["voice_id"] = created.id
+    PROFILES_FILE.write_text(json.dumps(profiles, indent=2) + "\n", encoding="utf-8")
+    print(f"Created and locked NEW Viper-1 voice -> {created.id}", flush=True)
+    return created.id
 
 
 def synthesize_line(client: genai.Client, voice_id: str, name: str, text: str, style: str, seed: int) -> Path:
@@ -233,13 +257,46 @@ def synthesize_line(client: genai.Client, voice_id: str, name: str, text: str, s
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate Viper-1 Apache cockpit radio WAVs.")
+    parser.add_argument(
+        "--only-missing",
+        action="store_true",
+        help="Skip cues whose WAV already exists in Tools/RiverfrontAudio/ApacheRadio.",
+    )
+    parser.add_argument(
+        "--cues",
+        nargs="*",
+        help="Optional explicit cue names (e.g., SW_AR_KillboxClear) to regenerate.",
+    )
+    parser.add_argument(
+        "--create-new-voice",
+        action="store_true",
+        help="Intentionally design and lock a brand-new Viper-1 voice (replaces voice_id in voice_profiles.json).",
+    )
+    args = parser.parse_args()
+
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    explicit = set(args.cues) if args.cues else None
+    todo = []
+    for idx, entry in enumerate(LINES, start=1):
+        name = entry[0]
+        if explicit is not None and name not in explicit:
+            continue
+        if explicit is None and args.only_missing and (OUT_DIR / f"{name}.wav").is_file():
+            print(f"Skipping existing {name}.wav", flush=True)
+            continue
+        todo.append((idx, entry))
+
+    if not todo:
+        print("No Apache radio WAVs to generate.", flush=True)
+        return
+
     api_key = load_api_key()
     client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
-    voice_id = create_pilot_persona(client)
-    for idx, (name, text, style) in enumerate(LINES, start=1):
+    voice_id = resolve_pilot_voice(client, allow_create_new=args.create_new_voice)
+    for idx, (name, text, style) in todo:
         synthesize_line(client, voice_id, name, text, style, seed=4100 + idx * 37)
-    print(f"All {len(LINES)} Viper-1 cockpit radio WAVs generated in {OUT_DIR}", flush=True)
+    print(f"Generated {len(todo)} Viper-1 cockpit radio WAV(s) in {OUT_DIR}", flush=True)
 
 
 if __name__ == "__main__":

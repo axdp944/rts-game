@@ -58,6 +58,8 @@ void ARiverfrontUnit::Initialize(ARiverfrontEnvironment* InEnvironment, FString 
         Combat.Damage = 6;
         Combat.Range = 1000.0f; // Mk 19 40 mm AGL: 2,000 m tactical area-suppression max range
         Combat.Interval = 4.2;
+        const double SpawnNow = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+        Combat.NextVolley = SpawnNow + FMath::FRandRange(0.7f, 2.9f);
     }
     else if (IsTechnical())
     {
@@ -321,6 +323,9 @@ bool ARiverfrontUnit::OrderMove(FVector2D Destination)
     }
     AttackTarget = nullptr;
     bAttackRouteBlocked = false;
+    bHasOrderedCoverFacing = false;
+    bOrderedNaturalCover = false;
+    OrderedCoverFacingDir = FVector2D::ZeroVector;
     bBoundingOverwatch = false;
     bBoundTeamMoving = false;
     bRenderingAid = false;
@@ -342,6 +347,49 @@ bool ARiverfrontUnit::OrderMove(FVector2D Destination)
     QRFTargetSquad.Reset();
     ++OrderRevision;
     return true;
+}
+
+bool ARiverfrontUnit::OrderMoveToCover(FVector2D Destination, FVector2D FacingDir, bool bNaturalCover)
+{
+    if (!IsAlive())
+    {
+        return false;
+    }
+    if (!PlanMove(Destination))
+    {
+        return false;
+    }
+    AttackTarget = nullptr;
+    bAttackRouteBlocked = false;
+    bBoundingOverwatch = false;
+    bBoundTeamMoving = false;
+    bRenderingAid = false;
+    AidMedicIndex = INDEX_NONE;
+    AidPatientIndex = INDEX_NONE;
+    AidProgress = 0.0;
+    bAidMedicArrived = false;
+    CancelHandGrenadeOrder();
+    CancelAT4Order();
+    CancelSuppressiveFire();
+    if (IsBlackHawk())
+    {
+        PendingBoardingSquad.Reset();
+        bBlackHawkPendingUnload = false;
+        CasevacTargetSquad.Reset();
+        bCasevacReturning = false;
+        CasevacLoadStartAt = -10.0;
+    }
+    QRFTargetSquad.Reset();
+    bHasOrderedCoverFacing = !FacingDir.IsNearlyZero();
+    OrderedCoverFacingDir = bHasOrderedCoverFacing ? FacingDir.GetSafeNormal() : FVector2D::ZeroVector;
+    bOrderedNaturalCover = bNaturalCover;
+    ++OrderRevision;
+    return true;
+}
+
+void ARiverfrontUnit::SetCoverThreatHint(FVector2D Dir)
+{
+    CoverThreatHint = Dir.IsNearlyZero() ? FVector2D::ZeroVector : Dir.GetSafeNormal();
 }
 
 bool ARiverfrontUnit::OrderBoundMove(FVector2D Destination)
@@ -370,6 +418,9 @@ bool ARiverfrontUnit::OrderBoundMove(FVector2D Destination)
         return false;
     }
     StopOrders();
+    bHasOrderedCoverFacing = false;
+    bOrderedNaturalCover = false;
+    OrderedCoverFacingDir = FVector2D::ZeroVector;
     if (bWasOnBuildingWall)
     {
         const FVector2D MoveDir = (Destination - GroundPosition).GetSafeNormal();
@@ -1356,13 +1407,16 @@ void ARiverfrontUnit::AnimateVehicle(double Now, float DeltaSeconds)
     {
         TurretAimYaw = GetActorRotation().Yaw;
     }
-    else if (IsHumvee() && AttackTarget && AttackTarget->IsAlive())
+    else if (IsHumvee())
     {
-        // Pre-slew the cupola toward the engaged target while stopped
-        const FVector2D ToTarget = AttackTarget->GetGroundPosition() - GroundPosition;
-        if (!ToTarget.IsNearlyZero())
+        if (ARiverfrontUnit* AimTarget = GetEffectiveEngagementTarget(); AimTarget && AimTarget->IsAlive())
         {
-            TurretAimYaw = FVector(ToTarget.X, ToTarget.Y, 0.0).Rotation().Yaw;
+            // Pre-slew the cupola toward the engaged target while stopped
+            const FVector2D ToTarget = AimTarget->GetGroundPosition() - GroundPosition;
+            if (!ToTarget.IsNearlyZero())
+            {
+                TurretAimYaw = FVector(ToTarget.X, ToTarget.Y, 0.0).Rotation().Yaw;
+            }
         }
     }
     const double Aim = TurretAimYaw - GetActorRotation().Yaw;
@@ -1372,9 +1426,10 @@ void ARiverfrontUnit::AnimateVehicle(double Now, float DeltaSeconds)
     {
         // MK 19 elevates to the grenade lob angle while engaging, holds it briefly after the last shot, then lowers to level
         double Goal = 0.0;
-        if (!IsMoving() && AttackTarget && AttackTarget->IsAlive())
+        ARiverfrontUnit* AimTarget = GetEffectiveEngagementTarget();
+        if (!IsMoving() && AimTarget && AimTarget->IsAlive())
         {
-            HumveeGunPitchGoal = ComputeHumveeGunPitch(*AttackTarget);
+            HumveeGunPitchGoal = ComputeHumveeGunPitch(*AimTarget);
             Goal = HumveeGunPitchGoal;
         }
         else if (Now - LastFiredAt < 2.0)
@@ -2396,6 +2451,9 @@ bool ARiverfrontUnit::OrderAttack(ARiverfrontUnit& Target)
         return false;
     }
     StopOrders();
+    bHasOrderedCoverFacing = false;
+    bOrderedNaturalCover = false;
+    OrderedCoverFacingDir = FVector2D::ZeroVector;
     AttackTarget = &Target;
     NextAttackPlanAt = 0.0;
     return true;
@@ -2511,11 +2569,29 @@ int32 ARiverfrontUnit::FireAt(const ARiverfrontUnit& Target, double Now)
     {
         AimYaw = FVector(Heading.X, Heading.Y, 0).Rotation().Yaw;
     }
+    if (IsHumvee())
+    {
+        if (LastHumveeTarget.Get() != &Target)
+        {
+            LastHumveeTarget = &Target;
+            HumveeTargetAcquireUntil = Now + FMath::FRandRange(0.55f, 1.85f);
+            return 0;
+        }
+        if (Now < HumveeTargetAcquireUntil)
+        {
+            return 0;
+        }
+    }
     if (!Combat.TryVolley(Now))
     {
         return 0;
     }
-    if (IsInfantry() && IsPinned(Now))
+    if (IsHumvee())
+    {
+        // Organic MK 19 inter-burst rhythm instead of rigid 4.2 s clockwork
+        Combat.NextVolley = Now + FMath::FRandRange(3.4f, 5.9f);
+    }
+    else if (IsInfantry() && IsPinned(Now))
     {
         // Pinned squads duck deep behind cover: -70% return-fire rate (3.3x longer volley cycle)
         Combat.NextVolley = Now + Combat.Interval / static_cast<double>(RiverfrontPinnedFireRateMult);
@@ -2585,7 +2661,116 @@ int32 ARiverfrontUnit::FireAt(const ARiverfrontUnit& Target, double Now)
     return Combat.Damage;
 }
 
-int32 ARiverfrontUnit::TakeReadyGrenadier(double Now, const ARiverfrontUnit* Target)
+bool ARiverfrontUnit::IsVolleyReady(double Now) const
+{
+    if (!Combat.IsAlive() || Now < Combat.NextVolley)
+    {
+        return false;
+    }
+    if (IsHumvee() && Now < HumveeTargetAcquireUntil)
+    {
+        return false;
+    }
+    return true;
+}
+
+void ARiverfrontUnit::DeferVolleyCooldown(double Now, double DelaySeconds)
+{
+    Combat.NextVolley = FMath::Max(Combat.NextVolley, Now + DelaySeconds);
+}
+
+void ARiverfrontUnit::DeferM203Launch(double Now, double DelaySeconds)
+{
+    NextSquadM203At = FMath::Max(NextSquadM203At, Now + DelaySeconds);
+}
+
+bool ARiverfrontUnit::HasReadyGrenadier(double Now, const ARiverfrontUnit* Target)
+{
+    if (IsPinned(Now) || IsSuppressingFire(Now) || IsSuppressReloading(Now))
+    {
+        return false;
+    }
+    if (Target && Target->IsInfantry() && Target->IsAnySoldierInMelee())
+    {
+        return false;
+    }
+    if (Side == ERiverfrontSide::Allied && Target != nullptr && LastM203Target.Get() != Target)
+    {
+        LastM203Target = Target;
+        M203TargetLockUntil = Now + FMath::FRandRange(5.0f, 10.0f);
+    }
+    if (Side == ERiverfrontSide::Allied && Now < NextSquadM203At)
+    {
+        return false;
+    }
+
+    // Initialize any uninitialized grenadier timers with randomized staggered offsets so Alpha & Bravo never sync up
+    TArray<int32, TInlineAllocator<4>> Grenadiers;
+    bool bAnyUninitialized = false;
+    for (int32 Index = 0; Index < Soldiers.Num(); ++Index)
+    {
+        const FRiverfrontSoldierSpec& Spec = GetSoldierSpec(Index);
+        if (Spec.Role == ERiverfrontSquadRole::Grenadier || Spec.Role == ERiverfrontSquadRole::Launcher)
+        {
+            Grenadiers.Add(Index);
+            if (Soldiers[Index].GrenadeReadyAt < 0.0)
+            {
+                bAnyUninitialized = true;
+            }
+        }
+    }
+    if (bAnyUninitialized)
+    {
+        const bool bFlipOrder = FMath::RandBool();
+        if (bFlipOrder && Grenadiers.Num() > 1)
+        {
+            Grenadiers.Swap(0, 1);
+        }
+        double Cursor = Now + FMath::FRandRange(4.5f, 11.5f);
+        for (const int32 GIdx : Grenadiers)
+        {
+            FRiverfrontSoldierVisual& S = Soldiers[GIdx];
+            if (S.GrenadeReadyAt < 0.0)
+            {
+                const FRiverfrontSoldierSpec& GSpec = GetSoldierSpec(GIdx);
+                const double Extra = (GSpec.Role == ERiverfrontSquadRole::Launcher) ? 2.0 : 0.0;
+                S.GrenadeReadyAt = Cursor + Extra;
+                Cursor += FMath::FRandRange(7.5f, 15.0f);
+            }
+        }
+    }
+
+    for (int32 Index = 0; Index < Soldiers.Num(); ++Index)
+    {
+        if (Soldiers[Index].Health != ERiverfrontSoldierHealth::Healthy
+            || Soldiers[Index].bInMelee
+            || (bRenderingAid && Index == AidMedicIndex)
+            || IsSoldierBusyThrowing(Index, Now))
+        {
+            continue;
+        }
+        const FRiverfrontSoldierSpec& Spec = GetSoldierSpec(Index);
+        if (Spec.Role != ERiverfrontSquadRole::Grenadier && Spec.Role != ERiverfrontSquadRole::Launcher)
+        {
+            continue;
+        }
+        if (Spec.Role == ERiverfrontSquadRole::Grenadier && Side == ERiverfrontSide::Allied && Now < M203TargetLockUntil)
+        {
+            continue;
+        }
+        if (bBoundingOverwatch && Spec.Team == BoundingTeam)
+        {
+            continue;
+        }
+        if (Soldiers[Index].GrenadeReadyAt >= 0.0 && Now >= Soldiers[Index].GrenadeReadyAt)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+int32 ARiverfrontUnit::TakeReadyGrenadier(double Now, const ARiverfrontUnit* Target, bool bDeconflictedRetarget)
 {
     if (IsPinned(Now) || IsSuppressingFire(Now) || IsSuppressReloading(Now))
     {
@@ -2595,14 +2780,56 @@ int32 ARiverfrontUnit::TakeReadyGrenadier(double Now, const ARiverfrontUnit* Tar
     {
         return INDEX_NONE; // Never launch 40 mm M203 or RPG-7 explosives into a friendly hand-to-hand brawl!
     }
-    if (Side == ERiverfrontSide::Allied && Target != nullptr && LastM203Target.Get() != Target)
+    if (!bDeconflictedRetarget && Side == ERiverfrontSide::Allied && Target != nullptr && LastM203Target.Get() != Target)
     {
         // Enforce a 5-10 s random target-acquisition delay whenever US infantry spots/targets a new enemy before firing M203
         LastM203Target = Target;
         M203TargetLockUntil = Now + FMath::FRandRange(5.0f, 10.0f);
     }
+    if (Side == ERiverfrontSide::Allied && Now < NextSquadM203At)
+    {
+        return INDEX_NONE;
+    }
+
+    // Randomize iteration order across Alpha/Bravo grenadiers so both operators get natural turn-taking
+    bool bAnyUninitialized = false;
+    TArray<int32, TInlineAllocator<4>> AllLaunchers;
     for (int32 Index = 0; Index < Soldiers.Num(); ++Index)
     {
+        const FRiverfrontSoldierSpec& Spec = GetSoldierSpec(Index);
+        if (Spec.Role == ERiverfrontSquadRole::Grenadier || Spec.Role == ERiverfrontSquadRole::Launcher)
+        {
+            AllLaunchers.Add(Index);
+            if (Soldiers[Index].GrenadeReadyAt < 0.0)
+            {
+                bAnyUninitialized = true;
+            }
+        }
+    }
+    if (bAnyUninitialized)
+    {
+        if (FMath::RandBool() && AllLaunchers.Num() > 1)
+        {
+            AllLaunchers.Swap(0, 1);
+        }
+        double Cursor = Now + FMath::FRandRange(4.5f, 11.5f);
+        for (const int32 GIdx : AllLaunchers)
+        {
+            FRiverfrontSoldierVisual& S = Soldiers[GIdx];
+            if (S.GrenadeReadyAt < 0.0)
+            {
+                const FRiverfrontSoldierSpec& GSpec = GetSoldierSpec(GIdx);
+                const double Extra = (GSpec.Role == ERiverfrontSquadRole::Launcher) ? 2.0 : 0.0;
+                S.GrenadeReadyAt = Cursor + Extra;
+                Cursor += FMath::FRandRange(7.5f, 15.0f);
+            }
+        }
+    }
+
+    const int32 StartOffset = Soldiers.Num() > 0 ? FMath::RandHelper(Soldiers.Num()) : 0;
+    for (int32 Step = 0; Step < Soldiers.Num(); ++Step)
+    {
+        const int32 Index = (StartOffset + Step) % Soldiers.Num();
         // Specialist heavy launchers (M203 / RPG-7) require a Healthy, non-busy operator!
         if (Soldiers[Index].Health != ERiverfrontSoldierHealth::Healthy
             || Soldiers[Index].bInMelee
@@ -2625,16 +2852,16 @@ int32 ARiverfrontUnit::TakeReadyGrenadier(double Now, const ARiverfrontUnit* Tar
             continue;
         }
         FRiverfrontSoldierVisual& Soldier = Soldiers[Index];
-        if (Soldier.GrenadeReadyAt < 0.0)
-        {
-            const double Offset = Spec.Role == ERiverfrontSquadRole::Launcher ? 2.0 : (Spec.Team == ERiverfrontTeam::Alpha ? 0.0 : 4.5);
-            Soldier.GrenadeReadyAt = Now + FMath::FRandRange(6.5f, 12.0f) + Offset;
-        }
-        else if (Now >= Soldier.GrenadeReadyAt)
+        if (Soldier.GrenadeReadyAt >= 0.0 && Now >= Soldier.GrenadeReadyAt)
         {
             const float MinWait = Spec.Role == ERiverfrontSquadRole::Launcher ? 18.0f : RiverfrontGrenadeMinDelay;
-            const float MaxWait = Spec.Role == ERiverfrontSquadRole::Launcher ? 28.0f : RiverfrontGrenadeMaxDelay;
+            const float MaxWait = Spec.Role == ERiverfrontSquadRole::Launcher ? 28.0f : (RiverfrontGrenadeMaxDelay + 6.0f);
             Soldier.GrenadeReadyAt = Now + FMath::FRandRange(MinWait, MaxWait);
+            if (Spec.Role == ERiverfrontSquadRole::Grenadier && Side == ERiverfrontSide::Allied)
+            {
+                // Guarantee the other grenadier in this same squad cannot launch right on top of this shot
+                NextSquadM203At = Now + FMath::FRandRange(5.5f, 11.5f);
+            }
             return Index;
         }
     }

@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "description": "Canonical locked voice settings for all voiced units. Reuse existing voice IDs, prompts, speakers, and DSP settings unchanged whenever adding or revising dialogue so units always sound like the same person.",
+  "units": {
+    "apache_viper1": {
+      "provider": "gemini-tts",
+      "model": "gemini-3.8-flash-tts",
+      "voice_id": "voice_0nqf3tq0texj",
+      "display_name": "US Army Apache Pilot Viper-1",
+      "gender": "male",
+      "language_code": "en-US",
+      "prompt": "A 32-year-old US Army AH-64 Apache attack helicopter pilot with a crisp, confident, steady American baritone voice, speaking clearly and concisely into a cockpit helmet boom microphone over military aviation radio.",
+      "sample_rate": 48000,
+      "dsp": "process_cockpit_radio",
+      "notes": "Original Viper-1 stored voice used for SW_AR_OnStation through SW_AR_LowFuel. Never call voices.create() when adding lines."
+    },
+    "taliban_cqc_gemini": {
+      "provider": "gemini-tts",
+      "model": "gemini-3.8-flash-tts",
+      "sample_rate": 48000,
+      "voices": {
+        "afghan_en": {
+          "voice_id": "voice_zkyob1civpr7",
+          "display_name": "Afghan Fighter Accented English",
+          "gender": "male",
+          "language_code": "en-US",
+          "prompt": "A 35-year-old Afghan Pashtun mountain fighter with a harsh, raspy, weathered baritone voice and a very thick, authentic Afghan Pashto and Dari accent when speaking English, with guttural consonants and rolled Rs, shouting furiously outdoors."
+        },
+        "dari_fighter": {
+          "voice_id": "voice_vl6plg8jlfkl",
+          "display_name": "Afghan Dari Persian Fighter",
+          "gender": "male",
+          "language_code": "fa-IR",
+          "prompt": "A 30-year-old Afghan Dari-speaking insurgent fighter with a gritty, rough, battle-hardened male voice screaming urgently in close-quarters combat outdoors."
+        },
+        "dari_screaming": {
+          "voice_id": "voice_cyyxlljq3ylk",
+          "display_name": "Afghan Dari Screaming Fighter",
+          "gender": "male",
+          "language_code": "fa-IR"
+        },
+        "dari_veteran": {
+          "voice_id": "voice_q7mdm9c7ylxs",
+          "display_name": "Dari Veteran Action Voice",
+          "gender": "male",
+          "language_code": "fa-IR"
+        },
+        "dari_young": {
+          "voice_id": "voice_2z46ehnhni69",
+          "display_name": "Dari Young Action Voice",
+          "gender": "male",
+          "language_code": "fa-IR"
+        },
+        "dari_heavy": {
+          "voice_id": "voice_kruqd0yz2k42",
+          "display_name": "Dari Heavy Baritone Action Voice",
+          "gender": "male",
+          "language_code": "fa-IR"
+        }
+      }
+    },
+    "us_infantry_squad_chatter": {
+      "provider": "qwen3-tts-voicedesign",
+      "model": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+      "sample_rate": 48000,
+      "voices": {
+        "VOICE_ALPHA": "28-year-old American male US Army infantry squad leader with a low-mid, slightly raspy, weathered voice shouting urgently outdoors during a firefight. Projected, taut, breathless combat energy, clipped military cadence, natural grit and strain. Close dry speech only: no music, no room reverb, no static, no sound effects. Never sound like a studio announcer or narrator.",
+        "VOICE_BRAVO": "23-year-old American male US Army infantry team leader with a firm mid-pitch, focused, slightly rough voice calling out sharply across a yard under fire. Fast, direct, high-adrenaline tactical callout, crisp consonants, natural unpolished soldier delivery. Close dry speech only: no reverb, no echo, no static, no sound effects. Not an announcer.",
+        "VOICE_CHARLIE": "25-year-old American male US Army infantry grenadier with a slightly deeper, gritty chest voice shouting urgently outdoors over gunfire. Clipped, tense, raw combat stress, fast realistic soldier delivery. Close dry speech only: no music, no room reverb, no echo, no static, no sound effects. Not a narrator."
+      }
+    },
+    "us_mortar_radio": {
+      "provider": "qwen3-tts-customvoice",
+      "cast": {
+        "Alpha": {
+          "speaker": "Ryan",
+          "instruct": "American English. Low, chesty and slightly hoarse. A field leader talking over his shoulder to one colleague. Put weight on the last important word."
+        },
+        "Bravo": {
+          "speaker": "Vivian",
+          "instruct": "Conversational English. A field leader speaking quietly but firmly into a mic. Dry, alert delivery, quick starts and a falling cadence."
+        },
+        "Charlie": {
+          "speaker": "Aiden",
+          "instruct": "American English. A young field leader catching his breath outdoors. Speak in short uneven bursts, then drop your voice at the end. Understated urgency."
+        },
+        "Section": {
+          "speaker": "Uncle_Fu",
+          "instruct": "Conversational English. A seasoned radio operator, low and unhurried. Make it sound like an offhand answer to a person who just spoke. Compact and matter of fact."
+        }
+      },
+      "handsets_dsp": {
+        "Alpha": [360, 3250, 1760, 1.50, 0.009],
+        "Bravo": [510, 2850, 1330, 1.75, 0.013],
+        "Charlie": [430, 3100, 2020, 1.65, 0.011],
+        "Section": [290, 3550, 1530, 1.22, 0.005]
+      }
+    },
+    "cqc_qwen_voices": {
+      "provider": "qwen3-tts-voicedesign",
+      "model": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+      "sample_rate": 48000,
+      "voices": {
+        "VOICE_US_1": "26-year-old American male US Army infantryman with a raw, strained, raspy voice screaming furiously while wrestling in brutal close-quarters hand-to-hand combat. Desperate, ferocious, breathless shouting outdoors with vocal grit and anger. Dry close speech only: no music, no echo, no radio static, no sound effects.",
+        "VOICE_US_2": "30-year-old American male US Marine sergeant with a deep, gravelly, aggressive voice shouting at full volume as he rushes in to save a downed teammate in close combat. High-adrenaline, clipped, furious battlefield bark. Dry close speech only: no music, no studio reverb, no static, no sound effects.",
+        "VOICE_US_A": "26-year-old American male US Army infantryman with a raw, strained, raspy voice screaming furiously and viciously in brutal hand-to-hand combat. Extreme urgency, rage, mean aggressive snarling, breathless outdoor shouting with vocal grit. Dry close speech only: no music, no echo, no radio static, no sound effects.",
+        "VOICE_US_B": "31-year-old American male US Marine sergeant with a deep, gravelly, intimidating voice bellowing in fury during close-quarters combat. Mean, relentless, high-adrenaline battlefield rage, barking commands at full outdoor volume. Dry close speech only: no music, no studio reverb, no static, no sound effects.",
+        "VOICE_US_C": "24-year-old American male US infantry rifleman with a tense, sharp, gritty mid-pitch voice yelling aggressively with panic and fury while fighting for his life up close. Fast, mean, breathless combat roar. Dry close speech only: no music, no echo, no static, no sound effects.",
+        "VOICE_AFGHAN_A": "36-year-old Afghan Pashtun male mountain fighter speaking English with a thick, heavy Pashto-Afghan accent, harsh rolled Rs, guttural consonants, and a weathered raspy baritone. Screaming with fierce anger and battlefield fury outdoors during close combat. Dry close speech only: no music, no echo, no radio static, no sound effects.",
+        "VOICE_AFGHAN_B": "27-year-old Afghan male insurgent speaking English with a strong, thick Afghan Dari-Pashto accent and a rough, strained, intense voice. Snarling and shouting furiously in a brutal close-quarters fight, desperate and vicious outdoor yelling. Dry close speech only: no music, no reverb, no static, no sound effects."
+      }
+    }
+  }
+}

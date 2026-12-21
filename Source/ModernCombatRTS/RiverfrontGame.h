@@ -149,6 +149,7 @@ enum class EApacheRadioEvent : uint8
     HitHydraulics,
     OutOfAmmo,
     LowFuel,
+    KillboxClear,
     Count
 };
 
@@ -225,6 +226,13 @@ struct FRiverfrontPendingApacheRocket
     TWeakObjectPtr<ARiverfrontUnit> Target;
     FVector2D AimCenter = FVector2D::ZeroVector;
     double FireAt = 0.0;
+};
+
+enum class ERiverfrontSquadVoiceMood : uint8
+{
+    HealthyOnly,   // Only when 0 casualties, not suppressed, and not recently damaged
+    General,       // Any active firefight
+    UnderPressure  // Prioritized when taking casualties, suppressed, or recently damaged
 };
 
 UCLASS()
@@ -308,7 +316,7 @@ public:
     ERiverfrontUnitType GetSandboxSpawnType() const { return SandboxSpawnType; }
     bool GetGroundPointAtCursor(FVector2D& OutGround) const;
     bool GetHoverCoverInfo(FVector2D& OutCoverCenter, FVector2D& OutAlongWall, FVector2D& OutSafeNormal,
-        double& OutWallLength, bool& bOutIsBuildingWall) const;
+        double& OutWallLength, bool& bOutIsBuildingWall, ERiverfrontHoverCoverKind* OutCoverKind = nullptr) const;
     int32 SoldierAtCursor(const ARiverfrontUnit& Unit) const;
     ERiverfrontMortarMode GetMortarMode() const { return MortarMode; }
     int32 GetMortarAmmo() const { return MortarAmmo; }
@@ -403,6 +411,8 @@ private:
     double QueueMortarRadio(EMortarRadioEvent Event, const ARiverfrontUnit* Speaker, double Now);
     void TickMortarRadio(double Now);
     void ClearQueuedMortarRadio(double Now);
+    static void ConfigureNonSpatialRadioSound(USoundBase* Sound);
+    bool PlayTacticalRadio2D(USoundBase* Sound, float Volume = 1.0f);
     void LoadApacheRadio();
     void QueueApacheRadio(EApacheRadioEvent Event, double Now);
     void TickApacheRadio(double Now);
@@ -419,6 +429,7 @@ private:
     void RunAccountabilityProofCapture();
     void RunCASQRFProofCapture();
     void RunGrenadeRPGProofCapture();
+    void Run40mmTimingProofCapture();
     void RunTerrainProofCapture();
     void RunFogProofCapture();
     void UpdateAtmosphericDistanceCulling(double Now);
@@ -426,6 +437,10 @@ private:
     void ApplyCombatDamage(ARiverfrontUnit& Target, const ARiverfrontUnit* Source, int32 Damage,
         bool bExplosive = false, ERiverfrontDamageClass DamageClass = ERiverfrontDamageClass::SmallArms);
     void LoadWeaponAudio();
+    static bool IsSquadDoingWellForVoice(const ARiverfrontUnit& Squad, double Now);
+    static bool IsSquadUnderPressureForVoice(const ARiverfrontUnit& Squad, double Now);
+    int32 PickSquadVoicePair(const ARiverfrontUnit& Squad, double Now);
+    int32 FindSquadVoicePairByNumber(int32 PairNumber) const;
     USoundBase* PlaySpatialTake(const TArray<TObjectPtr<USoundBase>>& Bank, int32& Last,
         const FVector& Position, float Volume, USoundAttenuation* Attenuation);
     void PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverfrontUnit& Target, double Now);
@@ -442,6 +457,12 @@ private:
     void DispenseApacheFlareSalvo(ARiverfrontUnit& Apache, int32 Count, double Now);
     void SpawnSingleApacheFlare(ARiverfrontUnit& Apache, bool bStarboard, double Now);
     void ResolveGrenadeImpacts(double Now);
+    bool IsTargetVisibleToUnit(const ARiverfrontUnit& Unit, const ARiverfrontUnit& Candidate, double Now) const;
+    int32 CountFriendly40mmInFlightOn(ERiverfrontSide Side, const ARiverfrontUnit& Target) const;
+    double TimeSinceSide40mmOn(ERiverfrontSide Side, const ARiverfrontUnit& Target, double Now) const;
+    void RecordSide40mmLaunch(ERiverfrontSide Side, const ARiverfrontUnit& Target, double Now, bool bMounted);
+    ARiverfrontUnit* Select40mmTargetForUnit(const ARiverfrontUnit& Unit, ARiverfrontUnit* PrimaryTarget, double Now) const;
+    bool ShouldDefer40mmLaunch(const ARiverfrontUnit& Unit, const ARiverfrontUnit& Target, double Now, bool bMounted) const;
     ARiverfrontUnit* FindGuardTarget(const ARiverfrontUnit& Unit) const;
 
     UPROPERTY()
@@ -554,6 +575,10 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<USoundBase>> SquadVoiceReplies;
 
+    TArray<ERiverfrontSquadVoiceMood> SquadVoiceMoods;
+    TArray<int32> SquadVoicePairNumbers;
+    TArray<int32> RecentSquadVoicePairs;
+
     UPROPERTY()
     TArray<TObjectPtr<USoundBase>> USMeleeClashSounds;
 
@@ -586,6 +611,10 @@ private:
     TArray<FRiverfrontPendingShot> PendingShots;
     TArray<FRiverfrontPendingBulletImpact> PendingBulletImpacts;
     TArray<FRiverfrontPendingGrenade> PendingGrenades;
+    TMap<TWeakObjectPtr<const ARiverfrontUnit>, double> Last40mmLaunchOnTarget[2];
+    double LastSide40mmLaunchAt[2] = {-100.0, -100.0};
+    double LastSideM203LaunchAt[2] = {-100.0, -100.0};
+    double LastSideHumveeBurstAt[2] = {-100.0, -100.0};
     TArray<FRiverfrontPendingApacheRocket> PendingApacheRockets;
     TArray<FRiverfrontPendingApacheFlare> PendingApacheFlares;
     TArray<FRiverfrontMeleeDuel> ActiveMeleeDuels;
@@ -671,6 +700,7 @@ private:
     bool bCaptureAccountabilityProof = false;
     bool bCaptureCASQRFProof = false;
     bool bCaptureGrenadeRPGProof = false;
+    bool bCapture40mmTimingProof = false;
     bool bCaptureTerrainProof = false;
     bool bCaptureFogProof = false;
     bool bFogProofHideHUD = false;

@@ -148,7 +148,12 @@ void ARiverfrontController::LoadWeaponAudio()
     LoadMortarBank(TEXT("Launch"), MortarLaunchSounds);
     LoadMortarBank(TEXT("Impact"), MortarImpactSounds);
     LoadMortarBank(TEXT("Local"), MortarLocalVoices);
-    for (int32 Pair = 1; Pair <= 6; ++Pair)
+    SquadVoiceCalls.Reset();
+    SquadVoiceReplies.Reset();
+    SquadVoiceMoods.Reset();
+    SquadVoicePairNumbers.Reset();
+    RecentSquadVoicePairs.Reset();
+    for (int32 Pair = 1; Pair <= 18; ++Pair)
     {
         const FString Call = FString::Printf(TEXT("/Game/Riverfront/Audio/SW_SquadCall%02d.SW_SquadCall%02d"), Pair, Pair);
         const FString Reply = FString::Printf(TEXT("/Game/Riverfront/Audio/SW_SquadReply%02d.SW_SquadReply%02d"), Pair, Pair);
@@ -156,8 +161,19 @@ void ARiverfrontController::LoadWeaponAudio()
         USoundBase* ReplySound = LoadObject<USoundBase>(nullptr, *Reply);
         if (CallSound && ReplySound)
         {
+            ERiverfrontSquadVoiceMood Mood = ERiverfrontSquadVoiceMood::General;
+            if (Pair == 3 || Pair == 7)
+            {
+                Mood = ERiverfrontSquadVoiceMood::HealthyOnly;
+            }
+            else if (Pair >= 14 && Pair <= 18)
+            {
+                Mood = ERiverfrontSquadVoiceMood::UnderPressure;
+            }
             SquadVoiceCalls.Add(CallSound);
             SquadVoiceReplies.Add(ReplySound);
+            SquadVoiceMoods.Add(Mood);
+            SquadVoicePairNumbers.Add(Pair);
         }
     }
     for (int32 Take = 1; Take <= 6; ++Take)
@@ -385,14 +401,129 @@ void ARiverfrontController::PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverf
     if (Attacker.GetSide() == ERiverfrontSide::Allied && ActiveMeleeDuels.IsEmpty()
         && Now >= NextChatterAt && VoiceClock >= MeleeVoiceBusyUntil && !SquadVoiceCalls.IsEmpty())
     {
-        SpeakingSquad = &Attacker;
-        const int32 PairCount = SquadVoiceCalls.Num();
-        VoicePair = VoicePair == INDEX_NONE ? FMath::RandRange(0, PairCount - 1)
-            : (VoicePair + FMath::RandRange(1, FMath::Max(1, PairCount - 1))) % PairCount;
-        bVoiceReply = false;
-        NextVoiceLineAt = Now + FMath::FRandRange(0.55f, 0.95f);
-        NextChatterAt = Now + FMath::FRandRange(6.0f, 8.8f);
+        const int32 ChosenPair = PickSquadVoicePair(Attacker, Now);
+        if (ChosenPair != INDEX_NONE)
+        {
+            SpeakingSquad = &Attacker;
+            VoicePair = ChosenPair;
+            bVoiceReply = false;
+            NextVoiceLineAt = Now + FMath::FRandRange(0.55f, 0.95f);
+            NextChatterAt = Now + FMath::FRandRange(6.0f, 8.8f);
+        }
     }
+}
+
+bool ARiverfrontController::IsSquadDoingWellForVoice(const ARiverfrontUnit& Squad, double Now)
+{
+    return Squad.GetKilledSoldierCount() == 0
+        && Squad.GetWoundedSoldierCount() == 0
+        && Squad.GetIncapacitatedSoldierCount() == 0
+        && !Squad.IsSuppressed(Now)
+        && (Now - Squad.GetLastDamagedAt()) >= 8.0;
+}
+
+bool ARiverfrontController::IsSquadUnderPressureForVoice(const ARiverfrontUnit& Squad, double Now)
+{
+    return Squad.GetKilledSoldierCount() > 0
+        || Squad.GetWoundedSoldierCount() > 0
+        || Squad.GetIncapacitatedSoldierCount() > 0
+        || Squad.IsSuppressed(Now)
+        || (Now - Squad.GetLastDamagedAt()) < 5.0;
+}
+
+int32 ARiverfrontController::FindSquadVoicePairByNumber(int32 PairNumber) const
+{
+    for (int32 Idx = 0; Idx < SquadVoicePairNumbers.Num(); ++Idx)
+    {
+        if (SquadVoicePairNumbers[Idx] == PairNumber)
+        {
+            return Idx;
+        }
+    }
+    return INDEX_NONE;
+}
+
+int32 ARiverfrontController::PickSquadVoicePair(const ARiverfrontUnit& Squad, double Now)
+{
+    const int32 PairCount = FMath::Min(SquadVoiceCalls.Num(), SquadVoiceMoods.Num());
+    if (PairCount <= 0)
+    {
+        return INDEX_NONE;
+    }
+
+    TArray<int32> HealthyCandidates;
+    TArray<int32> GeneralCandidates;
+    TArray<int32> PressureCandidates;
+    for (int32 Idx = 0; Idx < PairCount; ++Idx)
+    {
+        switch (SquadVoiceMoods[Idx])
+        {
+        case ERiverfrontSquadVoiceMood::HealthyOnly:
+            HealthyCandidates.Add(Idx);
+            break;
+        case ERiverfrontSquadVoiceMood::UnderPressure:
+            PressureCandidates.Add(Idx);
+            break;
+        default:
+            GeneralCandidates.Add(Idx);
+            break;
+        }
+    }
+
+    const bool bDoingWell = IsSquadDoingWellForVoice(Squad, Now);
+    const bool bHasCasualties = Squad.GetKilledSoldierCount() > 0
+        || Squad.GetWoundedSoldierCount() > 0
+        || Squad.GetIncapacitatedSoldierCount() > 0;
+    const bool bUnderPressure = IsSquadUnderPressureForVoice(Squad, Now);
+
+    TArray<int32> Pool;
+    if (bUnderPressure && !PressureCandidates.IsEmpty())
+    {
+        const float PressureChance = bHasCasualties ? 0.68f : 0.50f;
+        if (FMath::FRand() < PressureChance || GeneralCandidates.IsEmpty())
+        {
+            Pool = PressureCandidates;
+        }
+        else
+        {
+            Pool = GeneralCandidates;
+        }
+    }
+    else if (bDoingWell)
+    {
+        Pool = GeneralCandidates;
+        Pool.Append(HealthyCandidates);
+    }
+    else
+    {
+        Pool = GeneralCandidates;
+    }
+
+    if (Pool.IsEmpty())
+    {
+        Pool = GeneralCandidates;
+    }
+    if (Pool.IsEmpty())
+    {
+        return INDEX_NONE;
+    }
+
+    TArray<int32> Fresh;
+    for (int32 Idx : Pool)
+    {
+        if (!RecentSquadVoicePairs.Contains(Idx))
+        {
+            Fresh.Add(Idx);
+        }
+    }
+    const TArray<int32>& FinalPool = Fresh.IsEmpty() ? Pool : Fresh;
+    const int32 Chosen = FinalPool[FMath::RandHelper(FinalPool.Num())];
+    RecentSquadVoicePairs.Add(Chosen);
+    while (RecentSquadVoicePairs.Num() > 5)
+    {
+        RecentSquadVoicePairs.RemoveAt(0);
+    }
+    return Chosen;
 }
 
 int32 ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now)
@@ -606,12 +737,83 @@ void ARiverfrontController::UpdateCombatPresentation(double Now)
     {
         return;
     }
-    USoundBase* Voice = bVoiceReply ? SquadVoiceReplies[VoicePair].Get() : SquadVoiceCalls[VoicePair].Get();
+    if (!SquadVoiceCalls.IsValidIndex(VoicePair) || !SquadVoiceReplies.IsValidIndex(VoicePair) || !SquadVoiceMoods.IsValidIndex(VoicePair))
+    {
+        SpeakingSquad.Reset();
+        return;
+    }
+
+    const bool bDoingWell = IsSquadDoingWellForVoice(*Speaker, Now);
+    ERiverfrontSquadVoiceMood LoggedMood = SquadVoiceMoods[VoicePair];
+    USoundBase* Voice = nullptr;
+
+    if (!bVoiceReply)
+    {
+        if (SquadVoiceMoods[VoicePair] == ERiverfrontSquadVoiceMood::HealthyOnly && !bDoingWell)
+        {
+            const int32 Replacement = PickSquadVoicePair(*Speaker, Now);
+            if (Replacement == INDEX_NONE || !SquadVoiceCalls.IsValidIndex(Replacement))
+            {
+                SpeakingSquad.Reset();
+                return;
+            }
+            VoicePair = Replacement;
+            LoggedMood = SquadVoiceMoods[VoicePair];
+        }
+        Voice = SquadVoiceCalls[VoicePair].Get();
+    }
+    else
+    {
+        if (Speaker->GetLivingSoldierCount() < 2)
+        {
+            SpeakingSquad.Reset();
+            return;
+        }
+        if (SquadVoiceMoods[VoicePair] == ERiverfrontSquadVoiceMood::HealthyOnly && !bDoingWell)
+        {
+            const int32 UnderFireIdx = FindSquadVoicePairByNumber(14);
+            if (UnderFireIdx != INDEX_NONE && SquadVoiceReplies.IsValidIndex(UnderFireIdx))
+            {
+                Voice = SquadVoiceReplies[UnderFireIdx].Get();
+                LoggedMood = SquadVoiceMoods[UnderFireIdx];
+            }
+            else
+            {
+                SpeakingSquad.Reset();
+                return;
+            }
+        }
+        else
+        {
+            Voice = SquadVoiceReplies[VoicePair].Get();
+        }
+    }
+
+    if (!Voice)
+    {
+        SpeakingSquad.Reset();
+        return;
+    }
+
+    const TCHAR* MoodName = TEXT("General");
+    switch (LoggedMood)
+    {
+    case ERiverfrontSquadVoiceMood::HealthyOnly:
+        MoodName = TEXT("HealthyOnly");
+        break;
+    case ERiverfrontSquadVoiceMood::UnderPressure:
+        MoodName = TEXT("UnderPressure");
+        break;
+    default:
+        break;
+    }
+
     const int32 Leader = Speaker->GetTeamLeader(bVoiceReply ? ERiverfrontTeam::Bravo : ERiverfrontTeam::Alpha);
     UGameplayStatics::PlaySoundAtLocation(this, Voice, Speaker->SpeakerPosition(Leader), 0.95f, 1.0f, 0.0f, WeaponAttenuation);
     MeleeVoiceBusyUntil = FMath::Max(MeleeVoiceBusyUntil, VoiceClock + FMath::Max(0.85, static_cast<double>(Voice->GetDuration())) + 0.30);
-    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SQUAD_VOICE squad=%s speaker=%s cue=%s"),
-        *Speaker->GetCallsign(), bVoiceReply ? TEXT("BRAVO") : TEXT("ALPHA"), *Voice->GetName());
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SQUAD_VOICE squad=%s speaker=%s cue=%s mood=%s killed=%d wounded=%d incap=%d"),
+        *Speaker->GetCallsign(), bVoiceReply ? TEXT("BRAVO") : TEXT("ALPHA"), *Voice->GetName(), MoodName,
+        Speaker->GetKilledSoldierCount(), Speaker->GetWoundedSoldierCount(), Speaker->GetIncapacitatedSoldierCount());
     if (bVoiceReply)
     {
         SpeakingSquad.Reset();
@@ -1097,6 +1299,7 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
     constexpr double GrenadeArcHeightCm = 2160.0;
     ShotEffects.Add({Muzzle, Impact, Now, Attacker.GetSide(), ERiverfrontShotKind::Grenade, GrenadeFlightTime});
     PendingGrenades.Add({&Attacker, &Target, Impact, Now + GrenadeFlightTime, Damage});
+    RecordSide40mmLaunch(Attacker.GetSide(), Target, Now, bMounted);
 
     // Spawn dedicated authored 3D spinning 40 mm grenade (SM_M430_40mm_Grenade for Mk 19 / SM_M406_40mm_Grenade for M203)
     // with realistic muzzle smoke puff and subtle ballistic vapor trail (replaces fake 2D HUD tracer arc!)
@@ -1197,11 +1400,41 @@ void ARiverfrontController::LaunchHandGrenade(ARiverfrontUnit& Attacker, const F
     if (Attacker.GetSide() == ERiverfrontSide::Allied && ActiveMeleeDuels.IsEmpty()
         && VoiceClock >= MeleeVoiceBusyUntil && !SquadVoiceCalls.IsEmpty() && !SpeakingSquad.IsValid() && Now >= MortarRadioTail)
     {
-        USoundBase* Callout = SquadVoiceCalls[FMath::RandHelper(SquadVoiceCalls.Num())];
+        int32 CalloutIdx = FindSquadVoicePairByNumber(bIsSmoke ? 13 : 9);
+        if (CalloutIdx == INDEX_NONE || !SquadVoiceCalls.IsValidIndex(CalloutIdx))
+        {
+            TArray<int32> FallbackCandidates;
+            const bool bPressure = IsSquadUnderPressureForVoice(Attacker, Now);
+            for (int32 Idx = 0; Idx < FMath::Min(SquadVoiceCalls.Num(), SquadVoiceMoods.Num()); ++Idx)
+            {
+                if (SquadVoiceMoods[Idx] == ERiverfrontSquadVoiceMood::HealthyOnly)
+                {
+                    continue;
+                }
+                if (bPressure && SquadVoiceMoods[Idx] == ERiverfrontSquadVoiceMood::UnderPressure)
+                {
+                    FallbackCandidates.Add(Idx);
+                }
+                else if (SquadVoiceMoods[Idx] == ERiverfrontSquadVoiceMood::General)
+                {
+                    FallbackCandidates.Add(Idx);
+                }
+            }
+            if (!FallbackCandidates.IsEmpty())
+            {
+                CalloutIdx = FallbackCandidates[FMath::RandHelper(FallbackCandidates.Num())];
+            }
+        }
+        USoundBase* Callout = SquadVoiceCalls.IsValidIndex(CalloutIdx) ? SquadVoiceCalls[CalloutIdx].Get() : nullptr;
         if (Callout)
         {
+            const TCHAR* CalloutMood = (SquadVoiceMoods.IsValidIndex(CalloutIdx) && SquadVoiceMoods[CalloutIdx] == ERiverfrontSquadVoiceMood::UnderPressure)
+                ? TEXT("UnderPressure") : TEXT("General");
             UGameplayStatics::PlaySoundAtLocation(this, Callout, ReleasePos, 0.85f, 1.04f, 0.0f, WeaponAttenuation);
             MeleeVoiceBusyUntil = FMath::Max(MeleeVoiceBusyUntil, VoiceClock + FMath::Max(0.85, static_cast<double>(Callout->GetDuration())) + 0.30);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SQUAD_VOICE squad=%s speaker=GRENADIER cue=%s mood=%s killed=%d wounded=%d incap=%d"),
+                *Attacker.GetCallsign(), *Callout->GetName(), CalloutMood,
+                Attacker.GetKilledSoldierCount(), Attacker.GetWoundedSoldierCount(), Attacker.GetIncapacitatedSoldierCount());
         }
     }
 

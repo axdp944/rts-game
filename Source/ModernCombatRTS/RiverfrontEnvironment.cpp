@@ -537,7 +537,7 @@ float ARiverfrontEnvironment::SurfaceZ(FVector2D Position) const
 
 bool ARiverfrontEnvironment::CanMoveTo(FVector2D Position, float Clearance) const
 {
-    if (IsSandbox() || IsAfghanVillage())
+    if (IsSandbox() || IsAfghanVillage() || IsNaturalValley())
     {
         if (Position.X < PlayableBounds.Min.X + Clearance || Position.X > PlayableBounds.Max.X - Clearance ||
             Position.Y < PlayableBounds.Min.Y + Clearance || Position.Y > PlayableBounds.Max.Y - Clearance)
@@ -597,6 +597,9 @@ const TCHAR* ARiverfrontEnvironment::CoverTypeLabel(ERiverfrontCoverType Type)
     case ERiverfrontCoverType::T72Wreck: return TEXT("T-72 WRECK");
     case ERiverfrontCoverType::BMP2Wreck: return TEXT("BMP-2 WRECK");
     case ERiverfrontCoverType::Foxhole: return TEXT("FOXHOLE");
+    case ERiverfrontCoverType::TreeTrunk: return TEXT("TREE TRUNK");
+    case ERiverfrontCoverType::NaturalBoulder: return TEXT("BOULDER");
+    case ERiverfrontCoverType::FallenTrunk: return TEXT("FALLEN LOG");
     default: return TEXT("COVER");
     }
 }
@@ -633,8 +636,13 @@ bool ARiverfrontEnvironment::EvaluateCover(FVector2D DefenderPos, FVector2D Atta
         {
             continue;
         }
-        const bool bNear = Entry.Bounds.ExpandBy(3.8).IsInside(DefenderPos);
-        const bool bAttackerOutside = !Entry.Bounds.ExpandBy(1.5).IsInside(AttackerPos);
+        const bool bIsIndividualNatural = (Entry.Type == ERiverfrontCoverType::TreeTrunk
+            || Entry.Type == ERiverfrontCoverType::NaturalBoulder);
+        const double NearPad = bIsIndividualNatural ? 2.6 : 3.8;
+        const double HitPad = (Entry.Type == ERiverfrontCoverType::TreeTrunk) ? 0.42
+            : (Entry.Type == ERiverfrontCoverType::NaturalBoulder ? 0.24 : 0.06);
+        const bool bNear = Entry.Bounds.ExpandBy(NearPad).IsInside(DefenderPos);
+        const bool bAttackerOutside = !Entry.Bounds.ExpandBy(bIsIndividualNatural ? 0.8 : 1.5).IsInside(AttackerPos);
         if (!bNear || !bAttackerOutside)
         {
             continue;
@@ -642,7 +650,7 @@ bool ARiverfrontEnvironment::EvaluateCover(FVector2D DefenderPos, FVector2D Atta
         const bool bOppositeSide = Entry.bOmnidirectional
             || FVector2D::DotProduct(DefenderPos - Entry.Center, AttackerPos - Entry.Center) < 0.0;
         const bool bProtects = Entry.bOmnidirectional
-            || (bOppositeSide && RiverfrontSegmentHitsBox(AttackerPos, DefenderPos, Entry.Bounds.ExpandBy(0.06)));
+            || (bOppositeSide && RiverfrontSegmentHitsBox(AttackerPos, DefenderPos, Entry.Bounds.ExpandBy(HitPad)));
         if (bProtects && (!bFound || Entry.SmallArmsMult < OutSmallArmsMult))
         {
             bFound = true;
@@ -902,6 +910,29 @@ float ARiverfrontEnvironment::GetMovementSpeedMultiplier(FVector2D Position) con
     return 1.0f;
 }
 
+namespace
+{
+    struct FBarrierFace
+    {
+        FVector2D Center;
+        FVector2D Normal;
+        FVector2D Along;
+        double Len;
+    };
+
+    void GetBoxFaces(const FBox2D& Box, FBarrierFace (&OutFaces)[4])
+    {
+        const FVector2D C = Box.GetCenter();
+        const FVector2D S = Box.GetSize();
+        const double HX = S.X * 0.5;
+        const double HY = S.Y * 0.5;
+        OutFaces[0] = {{C.X - HX, C.Y}, {-1.0, 0.0}, {0.0, 1.0}, S.Y};
+        OutFaces[1] = {{C.X + HX, C.Y}, { 1.0, 0.0}, {0.0, 1.0}, S.Y};
+        OutFaces[2] = {{C.X, C.Y - HY}, {0.0, -1.0}, {1.0, 0.0}, S.X};
+        OutFaces[3] = {{C.X, C.Y + HY}, {0.0,  1.0}, {1.0, 0.0}, S.X};
+    }
+}
+
 bool ARiverfrontEnvironment::FindCoverWallNear(FVector2D AnchorPos, FVector2D ThreatDir, FBox2D& OutBarrier,
     FVector2D& OutSafeCenter, FVector2D& OutSafeNormal, FVector2D& OutAlongWall, double& OutWallLength) const
 {
@@ -911,35 +942,37 @@ bool ARiverfrontEnvironment::FindCoverWallNear(FVector2D AnchorPos, FVector2D Th
 
     for (const FBox2D& Barrier : LowCover)
     {
-        const FVector2D Center = Barrier.GetCenter();
-        const FVector2D Size = Barrier.GetSize();
-        const bool bLongY = Size.Y >= Size.X;
-        const double WallLen = bLongY ? Size.Y : Size.X;
-        const double HalfThick = (bLongY ? Size.X : Size.Y) * 0.5;
-        if (WallLen < 2.0)
+        FBarrierFace Faces[4];
+        GetBoxFaces(Barrier, Faces);
+        for (const FBarrierFace& Face : Faces)
         {
-            continue;
-        }
-        // Choose the wall face whose normal points AWAY from the threat direction
-        const FVector2D AxisNormal = bLongY ? FVector2D(1.0, 0.0) : FVector2D(0.0, 1.0);
-        const double Align = FVector2D::DotProduct(AxisNormal, Threat);
-        if (FMath::Abs(Align) < 0.25)
-        {
-            continue;
-        }
-        const FVector2D SafeNormal = (Align > 0.0) ? -AxisNormal : AxisNormal;
-        const FVector2D Along = bLongY ? FVector2D(0.0, 1.0) : FVector2D(1.0, 0.0);
-        const FVector2D SafeCenter = Center + SafeNormal * (HalfThick + 0.64);
-        const double DistSq = FVector2D::DistSquared(AnchorPos, SafeCenter);
-        if (DistSq < BestDistSq && CanMoveTo(SafeCenter, 0.25f))
-        {
-            BestDistSq = DistSq;
-            OutBarrier = Barrier;
-            OutSafeCenter = SafeCenter;
-            OutSafeNormal = SafeNormal;
-            OutAlongWall = Along;
-            OutWallLength = WallLen;
-            bFound = true;
+            // Admit wide wreck/rubble short ends (T-72 3.55m, BMP-2 3.10m, Hilux 2.05m, Rubble 1.55m, Sandbags 1.40m)
+            // while excluding razor-thin Jersey wall (0.78m) and Hesco (1.18m) ends.
+            if (Face.Len < 1.35)
+            {
+                continue;
+            }
+            if (FVector2D::DotProduct(Face.Normal, Threat) > -0.25)
+            {
+                continue;
+            }
+            const double PerpThick = (FMath::Abs(Face.Normal.X) > 0.5) ? Barrier.GetSize().X : Barrier.GetSize().Y;
+            const double FaceStandoff = (PerpThick >= 1.50) ? 0.86 : 0.64;
+            const FVector2D SafeCenter = Face.Center + Face.Normal * FaceStandoff;
+            const double AlongProj = FMath::Clamp(FVector2D::DotProduct(AnchorPos - SafeCenter, Face.Along),
+                -Face.Len * 0.5, Face.Len * 0.5);
+            const FVector2D Closest = SafeCenter + Face.Along * AlongProj;
+            const double DistSq = FVector2D::DistSquared(AnchorPos, Closest);
+            if (DistSq < BestDistSq && (CanMoveTo(SafeCenter, 0.22f) || CanMoveTo(Closest, 0.22f)))
+            {
+                BestDistSq = DistSq;
+                OutBarrier = Barrier;
+                OutSafeCenter = SafeCenter;
+                OutSafeNormal = Face.Normal;
+                OutAlongWall = Face.Along;
+                OutWallLength = Face.Len;
+                bFound = true;
+            }
         }
     }
     return bFound;
@@ -956,38 +989,39 @@ bool ARiverfrontEnvironment::FindAlternateCoverWallNear(FVector2D AnchorPos, FVe
 
     for (const FBox2D& Barrier : LowCover)
     {
-        const FVector2D Center = Barrier.GetCenter();
-        const FVector2D Size = Barrier.GetSize();
-        const bool bLongY = Size.Y >= Size.X;
-        const double WallLen = bLongY ? Size.Y : Size.X;
-        const double HalfThick = (bLongY ? Size.X : Size.Y) * 0.5;
-        if (WallLen < 2.0)
+        FBarrierFace Faces[4];
+        GetBoxFaces(Barrier, Faces);
+        for (const FBarrierFace& Face : Faces)
         {
-            continue;
-        }
-        const FVector2D AxisNormal = bLongY ? FVector2D(1.0, 0.0) : FVector2D(0.0, 1.0);
-        const double Align = FVector2D::DotProduct(AxisNormal, Threat);
-        if (FMath::Abs(Align) < 0.25)
-        {
-            continue;
-        }
-        const FVector2D SafeNormal = (Align > 0.0) ? -AxisNormal : AxisNormal;
-        const FVector2D Along = bLongY ? FVector2D(0.0, 1.0) : FVector2D(1.0, 0.0);
-        const FVector2D SafeCenter = Center + SafeNormal * (HalfThick + 0.64);
-        if (FVector2D::DistSquared(SafeCenter, ExcludeCenter) < ExcludeDistSq)
-        {
-            continue;
-        }
-        const double DistSq = FVector2D::DistSquared(AnchorPos, SafeCenter);
-        if (DistSq < BestDistSq && CanMoveTo(SafeCenter, 0.25f))
-        {
-            BestDistSq = DistSq;
-            OutBarrier = Barrier;
-            OutSafeCenter = SafeCenter;
-            OutSafeNormal = SafeNormal;
-            OutAlongWall = Along;
-            OutWallLength = WallLen;
-            bFound = true;
+            if (Face.Len < 1.35)
+            {
+                continue;
+            }
+            if (FVector2D::DotProduct(Face.Normal, Threat) > -0.25)
+            {
+                continue;
+            }
+            const double PerpThick = (FMath::Abs(Face.Normal.X) > 0.5) ? Barrier.GetSize().X : Barrier.GetSize().Y;
+            const double FaceStandoff = (PerpThick >= 1.50) ? 0.86 : 0.64;
+            const FVector2D SafeCenter = Face.Center + Face.Normal * FaceStandoff;
+            if (FVector2D::DistSquared(SafeCenter, ExcludeCenter) < ExcludeDistSq)
+            {
+                continue;
+            }
+            const double AlongProj = FMath::Clamp(FVector2D::DotProduct(AnchorPos - SafeCenter, Face.Along),
+                -Face.Len * 0.5, Face.Len * 0.5);
+            const FVector2D Closest = SafeCenter + Face.Along * AlongProj;
+            const double DistSq = FVector2D::DistSquared(AnchorPos, Closest);
+            if (DistSq < BestDistSq && (CanMoveTo(SafeCenter, 0.22f) || CanMoveTo(Closest, 0.22f)))
+            {
+                BestDistSq = DistSq;
+                OutBarrier = Barrier;
+                OutSafeCenter = SafeCenter;
+                OutSafeNormal = Face.Normal;
+                OutAlongWall = Face.Along;
+                OutWallLength = Face.Len;
+                bFound = true;
+            }
         }
     }
     return bFound;
@@ -1046,6 +1080,182 @@ bool ARiverfrontEnvironment::FindBuildingWallNear(FVector2D TargetPos, FVector2D
     return bFound;
 }
 
+bool ARiverfrontEnvironment::FindHoverCoverNear(FVector2D CursorPos, FVector2D PreferredThreatDir, FVector2D ApproachFrom,
+    FVector2D& OutCoverCenter, FVector2D& OutAlongWall, FVector2D& OutSafeNormal,
+    double& OutWallLength, ERiverfrontHoverCoverKind& OutKind) const
+{
+    OutKind = ERiverfrontHoverCoverKind::None;
+    const FVector2D NormThreat = PreferredThreatDir.IsNearlyZero() ? FVector2D::ZeroVector : PreferredThreatDir.GetSafeNormal();
+
+    double BestScore = TNumericLimits<double>::Max();
+    double BestRawDist = TNumericLimits<double>::Max();
+    bool bFound = false;
+
+    // Candidate 1: All 4 usable faces (long sides & short ends >= 1.35m) of every LowCover barrier/wreck/rubble
+    for (const FBox2D& Barrier : LowCover)
+    {
+        FBarrierFace Faces[4];
+        GetBoxFaces(Barrier, Faces);
+        for (const FBarrierFace& Face : Faces)
+        {
+            if (Face.Len < 1.35)
+            {
+                continue;
+            }
+            const double SideDot = FVector2D::DotProduct(CursorPos - Face.Center, Face.Normal);
+            if (SideDot <= -0.45)
+            {
+                continue;
+            }
+            const double AlongProj = FMath::Clamp(FVector2D::DotProduct(CursorPos - Face.Center, Face.Along),
+                -Face.Len * 0.5, Face.Len * 0.5);
+            const FVector2D ClosestOnFace = Face.Center + Face.Along * AlongProj;
+            const double RawDist = FVector2D::Distance(CursorPos, ClosestOnFace);
+            if (RawDist > 3.8)
+            {
+                continue;
+            }
+            const double PerpThick = (FMath::Abs(Face.Normal.X) > 0.5) ? Barrier.GetSize().X : Barrier.GetSize().Y;
+            const double FaceStandoff = (PerpThick >= 1.50) ? 0.86 : 0.64;
+            const FVector2D SafeCenter = Face.Center + Face.Normal * FaceStandoff;
+            const FVector2D SafeClosest = ClosestOnFace + Face.Normal * FaceStandoff;
+            if (!CanMoveTo(SafeCenter, 0.20f) && !CanMoveTo(SafeClosest, 0.20f))
+            {
+                continue;
+            }
+            const double ThreatBonus = (!NormThreat.IsNearlyZero() && FVector2D::DotProduct(Face.Normal, NormThreat) < -0.25) ? 0.35 : 0.0;
+            const double Score = RawDist - ThreatBonus;
+            if (Score < BestScore)
+            {
+                BestScore = Score;
+                BestRawDist = RawDist;
+                OutCoverCenter = SafeCenter;
+                OutAlongWall = Face.Along;
+                OutSafeNormal = Face.Normal;
+                OutWallLength = Face.Len;
+                OutKind = ERiverfrontHoverCoverKind::LowCover;
+                bFound = true;
+            }
+        }
+    }
+
+    // Candidate 2: Building exterior wall stack
+    {
+        FBox2D Building;
+        FVector2D BNormal, BAlong, BCenter;
+        double BLen = 0.0;
+        if (FindBuildingWallNear(CursorPos, ApproachFrom, Building, BNormal, BAlong, BCenter, BLen))
+        {
+            const double AlongProj = FMath::Clamp(FVector2D::DotProduct(CursorPos - BCenter, BAlong), -BLen * 0.5, BLen * 0.5);
+            const double BDist = FVector2D::Distance(CursorPos, BCenter + BAlong * AlongProj);
+            if (!bFound || BDist + 0.15 < BestRawDist)
+            {
+                BestRawDist = BDist;
+                OutCoverCenter = BCenter;
+                OutAlongWall = BAlong;
+                OutSafeNormal = BNormal;
+                OutWallLength = BLen;
+                OutKind = ERiverfrontHoverCoverKind::BuildingWall;
+                bFound = true;
+            }
+        }
+    }
+
+    // If a solid LowCover wreck/rubble/wall or Building wall is right under the cursor (<= 2.6m), prefer it.
+    if (bFound && BestRawDist <= 2.6)
+    {
+        return true;
+    }
+
+    // Candidate 3: TreeTrunk treeline/grove or NaturalBoulder cover
+    const FRiverfrontCoverEntry* Anchor = nullptr;
+    double BestNatDistSq = FMath::Square(4.2);
+    for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+    {
+        if (Entry.DamageStage >= 2)
+        {
+            continue;
+        }
+        if (Entry.Type != ERiverfrontCoverType::TreeTrunk && Entry.Type != ERiverfrontCoverType::NaturalBoulder)
+        {
+            continue;
+        }
+        const double DistSq = FVector2D::DistSquared(CursorPos, Entry.Center);
+        if (DistSq < BestNatDistSq)
+        {
+            BestNatDistSq = DistSq;
+            Anchor = &Entry;
+        }
+    }
+
+    if (Anchor)
+    {
+        const double AnchorDist = FMath::Sqrt(BestNatDistSq);
+        if (!bFound || AnchorDist + 0.25 < BestRawDist)
+        {
+            const bool bIsTree = (Anchor->Type == ERiverfrontCoverType::TreeTrunk);
+            FVector2D SafeNormal = FVector2D::ZeroVector;
+            if (!NormThreat.IsNearlyZero() && FVector2D::DotProduct(CursorPos - Anchor->Center, NormThreat) < 0.45)
+            {
+                SafeNormal = -NormThreat;
+            }
+            else
+            {
+                const FVector2D FromCursor = CursorPos - Anchor->Center;
+                const FVector2D FromApproach = ApproachFrom - Anchor->Center;
+                SafeNormal = (FromCursor.SizeSquared() > FMath::Square(0.05)) ? FromCursor.GetSafeNormal()
+                    : (!FromApproach.IsNearlyZero() ? FromApproach.GetSafeNormal() : FVector2D(-1.0, 0.0));
+            }
+            const FVector2D Along(-SafeNormal.Y, SafeNormal.X);
+            const double AnchorHalfR = FMath::Max(Anchor->Size.X, Anchor->Size.Y) * 0.5;
+
+            double MinAlong = 0.0;
+            double MaxAlong = 0.0;
+            double MaxSafeOffset = 0.0;
+            for (const FRiverfrontCoverEntry& Other : CoverEntries)
+            {
+                if (Other.DamageStage >= 2 || Other.Type != Anchor->Type)
+                {
+                    continue;
+                }
+                const FVector2D Delta = Other.Center - Anchor->Center;
+                const double ProjAlong = FVector2D::DotProduct(Delta, Along);
+                const double ProjNormal = FVector2D::DotProduct(Delta, SafeNormal);
+                if (FMath::Abs(ProjAlong) <= 5.2 && FMath::Abs(ProjNormal) <= 2.4)
+                {
+                    MinAlong = FMath::Min(MinAlong, ProjAlong);
+                    MaxAlong = FMath::Max(MaxAlong, ProjAlong);
+                    MaxSafeOffset = FMath::Max(MaxSafeOffset, ProjNormal);
+                }
+            }
+
+            const double Span = FMath::Clamp((MaxAlong - MinAlong) + 1.5, bIsTree ? 1.8 : 1.5, 8.5);
+            const double MidAlong = FMath::Clamp((MinAlong + MaxAlong) * 0.5,
+                FVector2D::DotProduct(CursorPos - Anchor->Center, Along) - 2.4,
+                FVector2D::DotProduct(CursorPos - Anchor->Center, Along) + 2.4);
+            const double StandOff = AnchorHalfR + (bIsTree ? 0.56 : 0.85);
+            FVector2D CoverCenter = Anchor->Center + Along * MidAlong + SafeNormal * (MaxSafeOffset + StandOff);
+            if (!CanMoveTo(CoverCenter, 0.20f))
+            {
+                const FVector2D FallbackCenter = Anchor->Center + SafeNormal * StandOff;
+                if (!CanMoveTo(FallbackCenter, 0.20f))
+                {
+                    return bFound;
+                }
+                CoverCenter = FallbackCenter;
+            }
+            OutCoverCenter = CoverCenter;
+            OutAlongWall = Along;
+            OutSafeNormal = SafeNormal;
+            OutWallLength = Span;
+            OutKind = bIsTree ? ERiverfrontHoverCoverKind::TreeLine : ERiverfrontHoverCoverKind::Rock;
+            return true;
+        }
+    }
+
+    return bFound;
+}
+
 bool ARiverfrontEnvironment::AddFoxhole(FVector2D Center, FVector2D FacingDir)
 {
     if (!CanMoveTo(Center, 0.75f))
@@ -1093,48 +1303,45 @@ bool ARiverfrontEnvironment::FindCoverWallAheadOnLane(FVector2D TeamPos, FVector
 
     for (const FBox2D& Barrier : LowCover)
     {
-        const FVector2D Center = Barrier.GetCenter();
-        const FVector2D Size = Barrier.GetSize();
-        const bool bLongY = Size.Y >= Size.X;
-        const double WallLen = bLongY ? Size.Y : Size.X;
-        const double HalfThick = (bLongY ? Size.X : Size.Y) * 0.5;
-        if (WallLen < 2.2)
+        FBarrierFace Faces[4];
+        GetBoxFaces(Barrier, Faces);
+        for (const FBarrierFace& Face : Faces)
         {
-            continue;
-        }
-        const FVector2D AxisNormal = bLongY ? FVector2D(1.0, 0.0) : FVector2D(0.0, 1.0);
-        const double Align = FVector2D::DotProduct(AxisNormal, Forward);
-        if (FMath::Abs(Align) < 0.30)
-        {
-            continue;
-        }
-        // Safe side faces backward against the direction of advance / enemy
-        const FVector2D SafeNormal = (Align > 0.0) ? -AxisNormal : AxisNormal;
-        const FVector2D SafeAnchor = Center + SafeNormal * (HalfThick + 0.72);
-        if (!CanMoveTo(SafeAnchor, 0.55f))
-        {
-            continue;
-        }
+            if (Face.Len < 1.50)
+            {
+                continue;
+            }
+            if (FVector2D::DotProduct(Face.Normal, Forward) > -0.30)
+            {
+                continue;
+            }
+            // Safe side faces backward against the direction of advance / enemy
+            const FVector2D SafeAnchor = Face.Center + Face.Normal * 0.72;
+            if (!CanMoveTo(SafeAnchor, 0.55f))
+            {
+                continue;
+            }
 
-        const double FwdFromTeam = FVector2D::DotProduct(SafeAnchor - TeamPos, Forward);
-        if (FwdFromTeam < MinForward || FwdFromTeam > MaxForward)
-        {
-            continue;
-        }
-        // Must sit strictly on this fireteam's parallel lane (never crossing into the covering team's firing lane!)
-        const double LateralFromCenter = FVector2D::DotProduct(SafeAnchor - RouteOrigin, Right) * LaneSign;
-        if (LateralFromCenter < 2.5 || LateralFromCenter > 13.0)
-        {
-            continue;
-        }
-        const double LateralPenalty = FMath::Abs(LateralFromCenter - 6.8) * 1.4;
-        const double Score = FwdFromTeam + LateralPenalty;
-        if (Score < BestScore)
-        {
-            BestScore = Score;
-            OutAnchor = SafeAnchor;
-            OutRouteAdvance = FVector2D::DotProduct(SafeAnchor - RouteOrigin, Forward);
-            bFound = true;
+            const double FwdFromTeam = FVector2D::DotProduct(SafeAnchor - TeamPos, Forward);
+            if (FwdFromTeam < MinForward || FwdFromTeam > MaxForward)
+            {
+                continue;
+            }
+            // Must sit strictly on this fireteam's parallel lane (never crossing into the covering team's firing lane!)
+            const double LateralFromCenter = FVector2D::DotProduct(SafeAnchor - RouteOrigin, Right) * LaneSign;
+            if (LateralFromCenter < 2.5 || LateralFromCenter > 13.0)
+            {
+                continue;
+            }
+            const double LateralPenalty = FMath::Abs(LateralFromCenter - 6.8) * 1.4;
+            const double Score = FwdFromTeam + LateralPenalty;
+            if (Score < BestScore)
+            {
+                BestScore = Score;
+                OutAnchor = SafeAnchor;
+                OutRouteAdvance = FVector2D::DotProduct(SafeAnchor - RouteOrigin, Forward);
+                bFound = true;
+            }
         }
     }
     return bFound;
@@ -1323,6 +1530,15 @@ FRiverfrontBulletHit ARiverfrontEnvironment::TraceBulletImpact(const FVector& Mu
             case ERiverfrontCoverType::BMP2Wreck:
                 Surf = ERiverfrontImpactSurface::Metal;
                 bPockmark = false; // heavy armored hull deflects small arms with sparks/chips
+                break;
+            case ERiverfrontCoverType::TreeTrunk:
+            case ERiverfrontCoverType::FallenTrunk:
+                Surf = ERiverfrontImpactSurface::Wood;
+                bPockmark = true;
+                break;
+            case ERiverfrontCoverType::NaturalBoulder:
+                Surf = ERiverfrontImpactSurface::Concrete;
+                bPockmark = true;
                 break;
             }
             TestBox3D(Entry.Bounds, Entry.HeightM, Surf, bPockmark, true);
@@ -1623,8 +1839,26 @@ void ARiverfrontEnvironment::ClearBlastCraters()
     }
 }
 
-FRiverfrontShelterSpot ARiverfrontEnvironment::FindInfantryShelter(FVector2D Position, FVector2D Facing) const
+FRiverfrontShelterSpot ARiverfrontEnvironment::FindInfantryShelter(FVector2D Position, FVector2D Facing,
+    int32 SoldierSeed, const TArray<FVector2D>* ClaimedSpots) const
 {
+    auto IsSpotClaimed = [ClaimedSpots](const FVector2D& Spot) -> bool
+    {
+        if (!ClaimedSpots)
+        {
+            return false;
+        }
+        for (const FVector2D& Used : *ClaimedSpots)
+        {
+            if (FVector2D::DistSquared(Used, Spot) < FMath::Square(0.72))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const FVector2D ThreatDir = Facing.IsNearlyZero() ? FVector2D(1.0, 0.0) : Facing.GetSafeNormal();
     FRiverfrontShelterSpot Best{Position};
     // Pull soldiers inside nearby dug Foxhole fighting pits
     for (const FRiverfrontCoverEntry& Entry : CoverEntries)
@@ -1643,6 +1877,7 @@ FRiverfrontShelterSpot ARiverfrontEnvironment::FindInfantryShelter(FVector2D Pos
         }
     }
     double BestDistance = FMath::Square(3.8);
+    FBox2D BestBarrier(ForceInit);
     for (const FBox2D& Barrier : LowCover)
     {
         const FVector2D Edge(FMath::Clamp(Position.X, Barrier.Min.X, Barrier.Max.X),
@@ -1655,13 +1890,154 @@ FRiverfrontShelterSpot ARiverfrontEnvironment::FindInfantryShelter(FVector2D Pos
             if (CanMoveTo(Spot, 0.19f))
             {
                 Best = {FMath::Lerp(Position, Spot, 0.82), ERiverfrontShelter::Cover};
+                BestBarrier = Barrier;
                 BestDistance = Distance;
             }
         }
     }
     if (Best.Kind == ERiverfrontShelter::Cover)
     {
+        // Large blocking boulders use prone cover behind the rock when low/medium height
+        for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+        {
+            if (Entry.Type == ERiverfrontCoverType::NaturalBoulder && Entry.bBlocksMovement
+                && FVector2D::DistSquared(Entry.Center, BestBarrier.GetCenter()) < 0.04)
+            {
+                if (Entry.HeightM < 1.35f)
+                {
+                    Best.NaturalStance = ERiverfrontNaturalStance::RockProne;
+                }
+                break;
+            }
+        }
         return Best;
+    }
+
+    // Individual-soldier cover behind rocks (prone) & tree trunks (spread 1 per tree first, 2 only on wide trunks!)
+    double BestNaturalScore = 18.0;
+    FRiverfrontShelterSpot BestNatural{Position};
+    const FVector2D ThreatRight(-ThreatDir.Y, ThreatDir.X);
+    for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+    {
+        if (Entry.DamageStage >= 2)
+        {
+            continue;
+        }
+        const bool bRock = (Entry.Type == ERiverfrontCoverType::NaturalBoulder);
+        const bool bTree = (Entry.Type == ERiverfrontCoverType::TreeTrunk);
+        if (!bRock && !bTree)
+        {
+            continue;
+        }
+        const double RawDistSq = FVector2D::DistSquared(Position, Entry.Center);
+        if (RawDistSq > FMath::Square(12.0))
+        {
+            continue;
+        }
+        const double TrunkDiam = FMath::Max(Entry.Size.X, Entry.Size.Y);
+        const double HalfR = TrunkDiam * 0.5;
+        const int32 Hash = FMath::Abs(FMath::RoundToInt(Entry.Center.X * 7.0 + Entry.Center.Y * 13.0));
+        const double PrefSide = ((SoldierSeed + FMath::RoundToInt(Entry.Center.X + Entry.Center.Y)) & 1) ? 1.0 : -1.0;
+
+        FVector2D ChosenSpot = FVector2D::ZeroVector;
+        double ChosenLean = PrefSide;
+        bool bHasSpot = false;
+        double OccupancyPenalty = 0.0;
+        ERiverfrontNaturalStance ChosenTreeStance = ERiverfrontNaturalStance::TreeKneel;
+
+        if (bRock)
+        {
+            const FVector2D BaseSpot = Entry.Center - ThreatDir * (HalfR + 0.85);
+            if (!IsSpotClaimed(BaseSpot) && CanMoveTo(BaseSpot, 0.18f))
+            {
+                ChosenSpot = BaseSpot;
+                ChosenLean = 0.0;
+                bHasSpot = true;
+            }
+        }
+        else
+        {
+            // Slender trunks (< 0.95m) cover 1 soldier; wide broadleaf / old-growth trunks (>= 0.95m) can cover 2 (one per bark edge)
+            const int32 MaxTreeOccupants = (TrunkDiam >= 0.95) ? 2 : 1;
+            int32 TrunkOccupants = 0;
+            if (ClaimedSpots)
+            {
+                for (const FVector2D& Used : *ClaimedSpots)
+                {
+                    if (FVector2D::DistSquared(Used, Entry.Center) < FMath::Square(1.55))
+                    {
+                        ++TrunkOccupants;
+                    }
+                }
+            }
+            if (TrunkOccupants >= MaxTreeOccupants)
+            {
+                continue;
+            }
+            // Strongly prefer unoccupied trees so the squad spreads across ALL nearby trees before pairing up!
+            OccupancyPenalty = (TrunkOccupants > 0) ? 6.5 : 0.0;
+
+            const int32 Roll = FMath::Abs(SoldierSeed * 31 + Hash) % 10;
+            if (TrunkOccupants == 0)
+            {
+                ChosenTreeStance = (Roll < 5) ? ERiverfrontNaturalStance::TreeStand
+                    : ((Roll < 9) ? ERiverfrontNaturalStance::TreeKneel : ERiverfrontNaturalStance::TreeProne);
+            }
+            else
+            {
+                // Pair a kneeling or prone shooter on the opposite bark edge for authentic high/low cover!
+                ChosenTreeStance = (Roll < 7) ? ERiverfrontNaturalStance::TreeKneel : ERiverfrontNaturalStance::TreeProne;
+            }
+
+            const bool bProneSlot = (ChosenTreeStance == ERiverfrontNaturalStance::TreeProne);
+            const double BackOff = HalfR + (bProneSlot ? 0.58 : 0.48);
+            const double SideOff = ((MaxTreeOccupants == 2) ? FMath::Clamp(HalfR * 0.85, 0.44, 0.58) : FMath::Clamp(HalfR * 0.42, 0.20, 0.32))
+                + (bProneSlot ? 0.12 : 0.0);
+
+            const FVector2D SideCands[2] = {
+                Entry.Center - ThreatDir * BackOff + ThreatRight * (PrefSide * SideOff),
+                Entry.Center - ThreatDir * BackOff - ThreatRight * (PrefSide * SideOff),
+            };
+            const double SideSigns[2] = {PrefSide, -PrefSide};
+            const int32 TryCount = (MaxTreeOccupants == 2) ? 2 : 1;
+            for (int32 SlotIdx = 0; SlotIdx < TryCount; ++SlotIdx)
+            {
+                if (!IsSpotClaimed(SideCands[SlotIdx]) && CanMoveTo(SideCands[SlotIdx], 0.18f))
+                {
+                    ChosenSpot = SideCands[SlotIdx];
+                    ChosenLean = SideSigns[SlotIdx];
+                    bHasSpot = true;
+                    break;
+                }
+            }
+        }
+        if (!bHasSpot)
+        {
+            continue;
+        }
+        // Slight preference for solid rock over narrow tree trunk when equidistant; strong spread across unoccupied trees!
+        const double Score = FMath::Sqrt(RawDistSq) + (bTree ? 0.35 : 0.0) + OccupancyPenalty;
+        if (Score < BestNaturalScore)
+        {
+            BestNaturalScore = Score;
+            BestNatural.Position = ChosenSpot;
+            BestNatural.Kind = ERiverfrontShelter::Cover;
+            if (bRock)
+            {
+                const bool bGoProne = (Entry.HeightM < 1.35f) || (((SoldierSeed * 13 + Hash) % 10) < 7);
+                BestNatural.NaturalStance = bGoProne ? ERiverfrontNaturalStance::RockProne : ERiverfrontNaturalStance::Default;
+                BestNatural.LeanSide = 0.0;
+            }
+            else
+            {
+                BestNatural.NaturalStance = ChosenTreeStance;
+                BestNatural.LeanSide = ChosenLean;
+            }
+        }
+    }
+    if (BestNatural.Kind == ERiverfrontShelter::Cover)
+    {
+        return BestNatural;
     }
 
     // Pull infantry into deep roadside ditches, irrigation channels & erosion gulleys for defilade
@@ -2082,6 +2458,21 @@ bool ARiverfrontEnvironment::AddSandboxCover(FVector2D Center, bool bNorthSouth,
             const FRotator WorldRot = (BaseQ * LocalRot.Quaternion()).Rotator();
             SandboxPropPiece(Shape, Surface, WorldPos, LocalSize, WorldRot);
         };
+        if (CoverSkirtDecalMaterial)
+        {
+            if (UDecalComponent* SkirtDecal = NewObject<UDecalComponent>(this))
+            {
+                SkirtDecal->AttachToComponent(GetRootComponent(), FAttachmentTransformRules::KeepWorldTransform);
+                SkirtDecal->SetDecalMaterial(CoverSkirtDecalMaterial);
+                SkirtDecal->SetFadeScreenSize(0.001f);
+                SkirtDecal->DecalSize = FVector(140.0f, static_cast<float>((Len * 0.5 + 1.35) * Metre), static_cast<float>((Thick * 0.5 + 1.20) * Metre));
+                SkirtDecal->RegisterComponent();
+                SkirtDecal->SetWorldLocationAndRotation(
+                    FVector(Center.X * Metre, Center.Y * Metre, BaseCenterZ * Metre),
+                    FRotator(-90.0, BaseYaw, 0.0));
+                CoverSkirtDecals.Add(SkirtDecal);
+            }
+        }
         if (Type == ERiverfrontCoverType::HiluxWreck)
         {
             PlaceWreck(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {2.35, 5.45, 0.018});
@@ -2090,7 +2481,9 @@ bool ARiverfrontEnvironment::AddSandboxCover(FVector2D Center, bool bNorthSouth,
         else if (Type == ERiverfrontCoverType::T72Wreck)
         {
             PlaceWreck(ERiverShape::Cylinder, "Charred", {0.0, 0.0, 0.012}, {4.10, 7.45, 0.018});
-            SandboxCustomMesh("SM_Wreck_T72", FVector(Center.X, Center.Y, BaseCenterZ), FRotator(0.0, BaseYaw, 0.0));
+            // Compensate for center_xy shift caused by the long forward-overhanging 125mm gun barrel in SM_Wreck_T72
+            const FVector HullShift = BaseQ.RotateVector(FVector(0.0, -1.05, 0.0));
+            SandboxCustomMesh("SM_Wreck_T72", FVector(Center.X + HullShift.X, Center.Y + HullShift.Y, BaseCenterZ), FRotator(0.0, BaseYaw, 0.0));
         }
         else
         {
@@ -2409,13 +2802,16 @@ void ARiverfrontEnvironment::RebuildDestructibleCover()
     }
     for (const FRiverfrontCoverEntry& Entry : CoverEntries)
     {
-        if (Entry.DamageStage < 2)
+        if (Entry.DamageStage < 2 && Entry.bBlocksMovement)
         {
             LowCover.Add(Entry.Bounds);
         }
         if (Entry.Type != ERiverfrontCoverType::HiluxWreck
             && Entry.Type != ERiverfrontCoverType::T72Wreck
-            && Entry.Type != ERiverfrontCoverType::BMP2Wreck)
+            && Entry.Type != ERiverfrontCoverType::BMP2Wreck
+            && Entry.Type != ERiverfrontCoverType::TreeTrunk
+            && Entry.Type != ERiverfrontCoverType::NaturalBoulder
+            && Entry.Type != ERiverfrontCoverType::FallenTrunk)
         {
             EmitCoverEntryVisuals(Entry);
         }
@@ -2706,6 +3102,10 @@ void ARiverfrontEnvironment::ClearSandboxWalls()
             Pair.Value->ClearInstances();
             Pair.Value->BuildTreeIfOutdated(false, true);
         }
+    }
+    if (IsNaturalValley())
+    {
+        PopulateNaturalValleyBattlefieldCover();
     }
 }
 
@@ -4364,6 +4764,265 @@ void ARiverfrontEnvironment::BuildNaturalValleyRuntime()
     }
 
     BuildLandscapeHeightCache();
+    PopulateNaturalValleyBattlefieldCover();
+}
+
+void ARiverfrontEnvironment::PopulateNaturalValleyBattlefieldCover()
+{
+    if (!IsNaturalValley())
+    {
+        return;
+    }
+    HarvestNaturalValleyFoliageGameplay();
+    PopulateNaturalValleyRoadsideCover();
+}
+
+void ARiverfrontEnvironment::HarvestNaturalValleyFoliageGameplay()
+{
+    struct FClusterAccum
+    {
+        FVector2D Sum = FVector2D::ZeroVector;
+        FBox2D Bounds = FBox2D(ForceInit);
+        int32 Count = 0;
+        bool bHasMatureTree = false;
+    };
+
+    TMap<FIntPoint, FClusterAccum> TreeClusters;
+    TMap<FIntPoint, FClusterAccum> ShrubClusters;
+    TMap<FIntPoint, TArray<FVector2D>> TrunkGrid;
+    const FBox2D HarvestBounds = PlayableBounds.ExpandBy(6.0);
+
+    int32 TrunkCount = 0;
+    int32 BoulderCount = 0;
+    int32 LogCount = 0;
+
+    for (const TWeakObjectPtr<UHierarchicalInstancedStaticMeshComponent>& WeakComp : CachedWorldFoliageHISMs)
+    {
+        UHierarchicalInstancedStaticMeshComponent* Comp = WeakComp.Get();
+        if (!Comp)
+        {
+            continue;
+        }
+        const FString Name = Comp->GetName();
+        const bool bMatureTree = Name.Contains(TEXT("PCG_PineTrees"))
+            || Name.Contains(TEXT("PCG_FirTrees"))
+            || Name.Contains(TEXT("PCG_BroadleafTreesA"))
+            || Name.Contains(TEXT("PCG_BroadleafTreesB"));
+        const bool bSapling = Name.Contains(TEXT("PCG_PineSaplings"));
+        const bool bShrub = Name.Contains(TEXT("PCG_WoodlandShrubs")) || Name.Contains(TEXT("PCG_LowShrubs"));
+        const bool bDeadTrunk = Name.Contains(TEXT("PCG_DeadTrunks"));
+        const bool bBoulder = Name.Contains(TEXT("PCG_BouldersA")) || Name.Contains(TEXT("PCG_BouldersB"));
+        if (!bMatureTree && !bSapling && !bShrub && !bDeadTrunk && !bBoulder)
+        {
+            continue;
+        }
+
+        const int32 NumInst = Comp->GetInstanceCount();
+        for (int32 i = 0; i < NumInst; ++i)
+        {
+            FTransform Xform;
+            if (!Comp->GetInstanceTransform(i, Xform, true))
+            {
+                continue;
+            }
+            const FVector Loc = Xform.GetLocation();
+            const FVector2D PosM(Loc.X / Metre, Loc.Y / Metre);
+            if (!HarvestBounds.IsInside(PosM))
+            {
+                continue;
+            }
+            const FVector Scale = Xform.GetScale3D();
+
+            if (bMatureTree || bSapling)
+            {
+                const FIntPoint Cell(FMath::FloorToInt(PosM.X / 12.0), FMath::FloorToInt(PosM.Y / 12.0));
+                FClusterAccum& Accum = TreeClusters.FindOrAdd(Cell);
+                Accum.Sum += PosM;
+                Accum.Bounds += PosM;
+                ++Accum.Count;
+                Accum.bHasMatureTree |= bMatureTree;
+
+                if (bMatureTree)
+                {
+                    const FIntPoint TCell(FMath::FloorToInt(PosM.X / 2.0), FMath::FloorToInt(PosM.Y / 2.0));
+                    bool bTooClose = false;
+                    for (int32 dx = -1; dx <= 1 && !bTooClose; ++dx)
+                    {
+                        for (int32 dy = -1; dy <= 1 && !bTooClose; ++dy)
+                        {
+                            if (const TArray<FVector2D>* Bucket = TrunkGrid.Find(FIntPoint(TCell.X + dx, TCell.Y + dy)))
+                            {
+                                for (const FVector2D& Existing : *Bucket)
+                                {
+                                    if (FVector2D::DistSquared(Existing, PosM) < FMath::Square(1.8))
+                                    {
+                                        bTooClose = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!bTooClose)
+                    {
+                        TrunkGrid.FindOrAdd(TCell).Add(PosM);
+                        const bool bIsBroadleaf = Name.Contains(TEXT("PCG_BroadleafTreesA")) || Name.Contains(TEXT("PCG_BroadleafTreesB"));
+                        const double MaxScaleXY = FMath::Max(Scale.X, Scale.Y);
+                        const double TrunkW = bIsBroadleaf
+                            ? FMath::Clamp(MaxScaleXY * 1.15, 0.96, 1.55)
+                            : FMath::Clamp(MaxScaleXY * 0.78, 0.65, 1.25);
+                        FRiverfrontCoverEntry Entry;
+                        Entry.Center = PosM;
+                        Entry.Size = FVector2D(TrunkW, TrunkW);
+                        Entry.Bounds = FBox2D(PosM - Entry.Size * 0.5, PosM + Entry.Size * 0.5);
+                        Entry.Type = ERiverfrontCoverType::TreeTrunk;
+                        Entry.SmallArmsMult = 0.52f;
+                        Entry.BlastMult = 1.00f;
+                        Entry.bOmnidirectional = false;
+                        Entry.bBlocksMovement = false;
+                        Entry.HeightM = 2.60f;
+                        CoverEntries.Add(Entry);
+                        ++TrunkCount;
+                    }
+                }
+            }
+            else if (bShrub)
+            {
+                const FIntPoint Cell(FMath::FloorToInt(PosM.X / 9.0), FMath::FloorToInt(PosM.Y / 9.0));
+                FClusterAccum& Accum = ShrubClusters.FindOrAdd(Cell);
+                Accum.Sum += PosM;
+                Accum.Bounds += PosM;
+                ++Accum.Count;
+            }
+            else if (bBoulder)
+            {
+                // Include prone-height field rocks (>= 0.65 m wide, >= 0.35 m tall); PCG_RoadsidePebbles stay excluded
+                const double WidthM = FMath::Clamp(FMath::Max(Scale.X, Scale.Y) * 1.65, 0.55, 3.8);
+                const float HeightM = static_cast<float>(FMath::Clamp(Scale.Z * 1.15, 0.30, 2.20));
+                if (WidthM < 0.65 || HeightM < 0.35f)
+                {
+                    continue;
+                }
+                FRiverfrontCoverEntry Entry;
+                Entry.Center = PosM;
+                Entry.Size = FVector2D(WidthM, WidthM);
+                Entry.Bounds = FBox2D(PosM - Entry.Size * 0.5, PosM + Entry.Size * 0.5);
+                Entry.Type = ERiverfrontCoverType::NaturalBoulder;
+                Entry.SmallArmsMult = (HeightM < 0.85f) ? 0.48f : 0.42f;
+                Entry.BlastMult = (HeightM < 0.85f) ? 0.78f : 0.72f;
+                Entry.bOmnidirectional = false;
+                Entry.bBlocksMovement = (WidthM >= 2.0);
+                Entry.HeightM = HeightM;
+                CoverEntries.Add(Entry);
+                if (Entry.bBlocksMovement)
+                {
+                    LowCover.Add(Entry.Bounds);
+                }
+                ++BoulderCount;
+            }
+            else if (bDeadTrunk)
+            {
+                const double YawRad = FMath::DegreesToRadians(Xform.Rotator().Yaw);
+                const bool bNorthSouth = FMath::Abs(FMath::Cos(YawRad)) < 0.707;
+                const double LenM = FMath::Clamp(FMath::Max(Scale.X, Scale.Y) * 2.8, 2.2, 4.2);
+                const double ThickM = 0.95;
+                FRiverfrontCoverEntry Entry;
+                Entry.Center = PosM;
+                Entry.bNorthSouth = bNorthSouth;
+                Entry.Size = bNorthSouth ? FVector2D(ThickM, LenM) : FVector2D(LenM, ThickM);
+                Entry.Bounds = FBox2D(PosM - Entry.Size * 0.5, PosM + Entry.Size * 0.5);
+                Entry.Type = ERiverfrontCoverType::FallenTrunk;
+                Entry.SmallArmsMult = 0.50f;
+                Entry.BlastMult = 0.80f;
+                Entry.bOmnidirectional = false;
+                Entry.bBlocksMovement = true;
+                Entry.HeightM = 0.92f;
+                CoverEntries.Add(Entry);
+                LowCover.Add(Entry.Bounds);
+                ++LogCount;
+            }
+        }
+    }
+
+    int32 WoodsCount = 0;
+    for (const auto& Pair : TreeClusters)
+    {
+        const FClusterAccum& Accum = Pair.Value;
+        if (Accum.Count < 2 && !Accum.bHasMatureTree)
+        {
+            continue;
+        }
+        const FVector2D Centroid = Accum.Sum / double(Accum.Count);
+        const double HalfDiag = Accum.Bounds.GetExtent().Size();
+        FRiverfrontConcealmentEntry Entry;
+        Entry.Center = Centroid;
+        Entry.Radius = FMath::Clamp(HalfDiag + 3.0, 4.5, 9.5);
+        Entry.Bounds = FBox2D(Centroid - FVector2D(Entry.Radius), Centroid + FVector2D(Entry.Radius));
+        Entry.Type = ERiverfrontConcealmentType::WoodlandCopse;
+        Entry.DetectionMult = 0.45f;
+        Entry.SmallArmsAimMult = 0.74f;
+        ConcealmentEntries.Add(Entry);
+        ++WoodsCount;
+    }
+
+    int32 BrushCount = 0;
+    for (const auto& Pair : ShrubClusters)
+    {
+        const FClusterAccum& Accum = Pair.Value;
+        if (Accum.Count < 2)
+        {
+            continue;
+        }
+        const FVector2D Centroid = Accum.Sum / double(Accum.Count);
+        const double HalfDiag = Accum.Bounds.GetExtent().Size();
+        FRiverfrontConcealmentEntry Entry;
+        Entry.Center = Centroid;
+        Entry.Radius = FMath::Clamp(HalfDiag + 2.2, 3.2, 6.0);
+        Entry.Bounds = FBox2D(Centroid - FVector2D(Entry.Radius), Centroid + FVector2D(Entry.Radius));
+        Entry.Type = ERiverfrontConcealmentType::DenseBrush;
+        Entry.DetectionMult = 0.55f;
+        Entry.SmallArmsAimMult = 0.78f;
+        ConcealmentEntries.Add(Entry);
+        ++BrushCount;
+    }
+
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_NATURAL_VALLEY_COVER trunks=%d boulders=%d logs=%d woods=%d brush=%d"),
+        TrunkCount, BoulderCount, LogCount, WoodsCount, BrushCount);
+}
+
+void ARiverfrontEnvironment::PopulateNaturalValleyRoadsideCover()
+{
+    // Roadside convoy wreckage & rubble cover along the dirt road shoulders
+    // (explicitly NO sandbags, NO Jersey/Hesco walls, and NO camo nets).
+    int32 T72Count = 0, BMP2Count = 0, HiluxCount = 0, RubbleCount = 0;
+
+    if (AddSandboxCover(FVector2D(-6.0, 29.4), false, ERiverfrontCoverType::T72Wreck)) { ++T72Count; }
+
+    if (AddSandboxCover(FVector2D(-72.0, 15.6), false, ERiverfrontCoverType::BMP2Wreck)) { ++BMP2Count; }
+    if (AddSandboxCover(FVector2D(62.0, 23.4), false, ERiverfrontCoverType::BMP2Wreck)) { ++BMP2Count; }
+
+    if (AddSandboxCover(FVector2D(-122.0, -4.4), false, ERiverfrontCoverType::HiluxWreck)) { ++HiluxCount; }
+    if (AddSandboxCover(FVector2D(11.0, 19.6), false, ERiverfrontCoverType::HiluxWreck)) { ++HiluxCount; }
+    if (AddSandboxCover(FVector2D(116.0, 40.6), false, ERiverfrontCoverType::HiluxWreck)) { ++HiluxCount; }
+
+    const FVector2D RubbleSpots[] = {
+        FVector2D(-96.0, 10.6),
+        FVector2D(-44.0, 10.2),
+        FVector2D(-14.0, 16.0),
+        FVector2D(38.0, 34.0),
+        FVector2D(88.0, 25.4),
+        FVector2D(148.0, 35.2),
+    };
+    for (const FVector2D& Pos : RubbleSpots)
+    {
+        if (AddSandboxCover(Pos, false, ERiverfrontCoverType::RubblePile))
+        {
+            ++RubbleCount;
+        }
+    }
+
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_NATURAL_VALLEY_ROADSIDE t72=%d bmp2=%d hilux=%d rubble=%d total_cover=%d total_conceal=%d"),
+        T72Count, BMP2Count, HiluxCount, RubbleCount, CoverEntries.Num(), ConcealmentEntries.Num());
 }
 
 void ARiverfrontEnvironment::BuildLandscapeHeightCache()

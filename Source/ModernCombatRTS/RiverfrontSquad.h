@@ -206,6 +206,7 @@ struct FRiverfrontSoldierVisual
     bool bWallOpticAiming = false;
     double WallOpticNextAt = 0.0;
     double WallOpticBlend = 0.0;
+    uint8 LastLoggedNaturalStance = 0;
     // Combat weapon-handling & asymmetric firing stance state (US always ShoulderedAim; OPFOR mixes Aimed / HipFire / OverheadBlindFire)
     ERiverfrontFireStance CombatFireStance = ERiverfrontFireStance::ShoulderedAim;
     double FireStanceNextAt = 0.0;

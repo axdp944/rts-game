@@ -1,5 +1,6 @@
 #include "RiverfrontGame.h"
 
+#include "Components/AudioComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "RiverfrontUnit.h"
 #include "Sound/SoundBase.h"
@@ -21,13 +22,51 @@ const FMortarRadioTake Takes[] = {
 constexpr double ChannelGap = .13;
 }
 
+void ARiverfrontController::ConfigureNonSpatialRadioSound(USoundBase* Sound)
+{
+    if (!Sound)
+    {
+        return;
+    }
+    // Tactical / air-asset headset radio MUST NEVER attenuate with distance or get voice-stolen by combat SFX.
+    Sound->Priority = 100.0f;
+    Sound->bBypassVolumeScaleForPriority = true;
+    Sound->VirtualizationMode = EVirtualizationMode::PlayWhenSilent;
+    Sound->AttenuationSettings = nullptr;
+}
+
+bool ARiverfrontController::PlayTacticalRadio2D(USoundBase* Sound, float Volume)
+{
+    if (!Sound)
+    {
+        return false;
+    }
+    ConfigureNonSpatialRadioSound(Sound);
+    if (UAudioComponent* Comp = UGameplayStatics::CreateSound2D(
+            this, Sound, Volume, 1.0f, 0.0f, nullptr, /*bPersistAcrossLevelTransition=*/false, /*bAutoDestroy=*/true))
+    {
+        Comp->bAllowSpatialization = false;
+        Comp->bOverrideAttenuation = false;
+        Comp->bIsUISound = true;
+        Comp->SetUISound(true);
+        Comp->Priority = 100.0f;
+        Comp->Play(0.0f);
+        return true;
+    }
+    // Headless / fallback path
+    UGameplayStatics::PlaySound2D(this, Sound, Volume, 1.0f, 0.0f, nullptr, nullptr, true);
+    return false;
+}
+
 void ARiverfrontController::LoadMortarRadio()
 {
     MortarRadioSounds.Reserve(UE_ARRAY_COUNT(Takes));
     for (const FMortarRadioTake& Take : Takes)
     {
         const FString Path = FString::Printf(TEXT("/Game/Riverfront/Audio/MortarRadio/%s.%s"), Take.Asset, Take.Asset);
-        MortarRadioSounds.Add(LoadObject<USoundBase>(nullptr, *Path));
+        USoundBase* Loaded = LoadObject<USoundBase>(nullptr, *Path);
+        ConfigureNonSpatialRadioSound(Loaded);
+        MortarRadioSounds.Add(Loaded);
     }
 }
 
@@ -78,7 +117,7 @@ void ARiverfrontController::TickMortarRadio(double Now)
     MortarRadioUntil = Now + Line.Duration;
     if (USoundBase* Sound = MortarRadioSounds[Line.TakeIndex])
     {
-        UGameplayStatics::PlaySound2D(this, Sound, .84f);
+        PlayTacticalRadio2D(Sound, 0.90f);
     }
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_RADIO cue=%s time=%.3f"), Take.Asset, Now);
     if (bCaptureMortarRadio && (Take.Event == EMortarRadioEvent::Adjust || Take.Event == EMortarRadioEvent::Keep))
@@ -111,6 +150,7 @@ constexpr FApacheRadioSpec ApacheRadioSpecs[] = {
     {TEXT("SW_AR_HitHydraulics"),  TEXT("Viper-1, we're hit! Hydraulic pressure is dropping. Returning to base.")},
     {TEXT("SW_AR_OutOfAmmo"),      TEXT("Viper-1, that's all folks. We're out of ammo. Returning to base.")},
     {TEXT("SW_AR_LowFuel"),        TEXT("Viper-1, running low on fuel. Returning to base.")},
+    {TEXT("SW_AR_KillboxClear"),   TEXT("Viper-1, killbox is clear. Climbing out and returning to base.")},
 };
 static_assert(UE_ARRAY_COUNT(ApacheRadioSpecs) == static_cast<int32>(EApacheRadioEvent::Count), "ApacheRadioSpecs mismatch");
 }
@@ -122,7 +162,9 @@ void ARiverfrontController::LoadApacheRadio()
     for (const FApacheRadioSpec& Spec : ApacheRadioSpecs)
     {
         const FString Path = FString::Printf(TEXT("/Game/Riverfront/Audio/ApacheRadio/%s.%s"), Spec.Asset, Spec.Asset);
-        ApacheRadioSounds.Add(LoadObject<USoundBase>(nullptr, *Path));
+        USoundBase* Loaded = LoadObject<USoundBase>(nullptr, *Path);
+        ConfigureNonSpatialRadioSound(Loaded);
+        ApacheRadioSounds.Add(Loaded);
     }
 }
 
@@ -136,7 +178,8 @@ void ARiverfrontController::QueueApacheRadio(EApacheRadioEvent Event, double Now
     const bool bUrgentRTB = (Event == EApacheRadioEvent::HitStabilizers
         || Event == EApacheRadioEvent::HitHydraulics
         || Event == EApacheRadioEvent::OutOfAmmo
-        || Event == EApacheRadioEvent::LowFuel);
+        || Event == EApacheRadioEvent::LowFuel
+        || Event == EApacheRadioEvent::KillboxClear);
     if (bUrgentRTB)
     {
         // Drop any stale queued spotting callouts so emergency / RTB radio plays promptly!
@@ -194,11 +237,14 @@ void ARiverfrontController::TickApacheRadio(double Now)
     const FApacheRadioSpec& Spec = ApacheRadioSpecs[Idx];
     ApacheRadioCaption = FString::Printf(TEXT("UHF // %s"), Spec.Line);
     ApacheRadioUntil = Now + Item.Duration + 0.18;
-    if (ApacheRadioSounds.IsValidIndex(Idx) && ApacheRadioSounds[Idx])
+    USoundBase* Sound = ApacheRadioSounds.IsValidIndex(Idx) ? ApacheRadioSounds[Idx].Get() : nullptr;
+    bool bPlayed = false;
+    if (Sound)
     {
-        UGameplayStatics::PlaySound2D(this, ApacheRadioSounds[Idx], 0.90f);
+        bPlayed = PlayTacticalRadio2D(Sound, 1.0f);
     }
-    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_APACHE_RADIO cue=%s time=%.3f line=\"%s\""), Spec.Asset, Now, Spec.Line);
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_APACHE_RADIO cue=%s time=%.3f loaded=%d played=%d spatial=0 priority=%.0f line=\"%s\""),
+        Spec.Asset, Now, Sound != nullptr ? 1 : 0, bPlayed ? 1 : 0, Sound ? Sound->Priority : 0.0f, Spec.Line);
     if (bCaptureCASQRFProof || bCaptureProgressDemo)
     {
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=1.00 pitch=1.00"),

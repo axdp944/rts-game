@@ -251,6 +251,9 @@ public:
     virtual void PlayerTick(float DeltaSeconds) override;
     const TArray<TObjectPtr<ARiverfrontUnit>>& GetUnits() const { return Units; }
     const ARiverfrontUnit* GetSelected() const { return Selected; }
+    const TArray<TObjectPtr<ARiverfrontUnit>>& GetSelectedUnits() const { return SelectedUnits; }
+    bool IsUnitSelected(const ARiverfrontUnit* Unit) const;
+    bool IsDragBoxActive(FVector2D& OutMin, FVector2D& OutMax) const;
     const TArray<FRiverfrontShotEffect>& GetShotEffects() const { return ShotEffects; }
     const TArray<FRiverfrontPendingGrenade>& GetPendingGrenades() const { return PendingGrenades; }
     const TArray<FRiverfrontMeleeDuel>& GetActiveMeleeDuels() const { return ActiveMeleeDuels; }
@@ -337,7 +340,12 @@ private:
     void ZoomIn();
     void ZoomOut();
     void FocusSelected();
+    void BeginSelectionDrag();
+    void EndSelectionDrag();
     void SelectUnit();
+    void SetSingleSelection(ARiverfrontUnit* Unit);
+    void SetMultiSelection(const TArray<ARiverfrontUnit*>& NewUnits);
+    void PruneInvalidSelections();
     void OrderAtCursor();
     ARiverfrontUnit* FindUnitAtCursor() const;
     void StopSelected();
@@ -479,6 +487,14 @@ private:
 
     UPROPERTY()
     TObjectPtr<ARiverfrontUnit> Selected;
+
+    UPROPERTY()
+    TArray<TObjectPtr<ARiverfrontUnit>> SelectedUnits;
+
+    bool bDraggingSelection = false;
+    bool bDragBoxActive = false;
+    FVector2D DragStartScreen = FVector2D::ZeroVector;
+    FVector2D DragCurrentScreen = FVector2D::ZeroVector;
 
     UPROPERTY()
     TObjectPtr<ARiverfrontUnit> MortarSection;

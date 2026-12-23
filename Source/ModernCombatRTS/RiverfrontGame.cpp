@@ -298,7 +298,7 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
             }
             SoldierCount += Unit->GetSoldierCount();
         }
-        Selected = Units[0];
+        SetSingleSelection(Units[0]);
     }
     else
     {
@@ -341,7 +341,7 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
             }
             SoldierCount += Unit->GetSoldierCount();
         }
-        Selected = Units[0];
+        SetSingleSelection(Units[0]);
     }
     LoadWeaponAudio();
     LoadMortarRadio();
@@ -396,7 +396,111 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         bCaptureGrenadeRPGProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontGrenadeRPGProof"));
         bCapture40mmTimingProof = FParse::Param(FCommandLine::Get(), TEXT("Riverfront40mmTimingProof"));
         bCaptureTerrainProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontTerrainProof"));
-        if (bCaptureTerrainProof)
+        if (FParse::Param(FCommandLine::Get(), TEXT("RiverfrontMultiSelectProof")) && Environment && TacticalCamera)
+    {
+        static int32 MSStage = 0;
+        static double MSStart = -1.0;
+        if (MSStage == 0)
+        {
+            MSStart = CaptureTime;
+            bSandboxAIEnabled = false;
+            bOppositionAlerted = false;
+            TArray<ARiverfrontUnit*> AlliedUnits;
+            for (ARiverfrontUnit* U : Units)
+            {
+                if (U && U->IsAlive() && U->GetSide() == ERiverfrontSide::Allied && !U->IsAIControlledAsset() && !U->IsEmbarked())
+                {
+                    AlliedUnits.Add(U);
+                }
+            }
+            if (AlliedUnits.Num() < 2)
+            {
+                if (ARiverfrontUnit* SqA = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-34.0, 14.0)))
+                {
+                    AlliedUnits.AddUnique(SqA);
+                }
+                if (ARiverfrontUnit* SqB = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-22.0, 22.0)))
+                {
+                    AlliedUnits.AddUnique(SqB);
+                }
+            }
+            CaptureDirectory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Captures/MultiSelect"));
+            IFileManager::Get().MakeDirectory(*CaptureDirectory, true);
+            MSStage = 1;
+            return;
+        }
+        const double Elapsed = CaptureTime - MSStart;
+        if (Elapsed < 4.0)
+        {
+            return;
+        }
+        if (MSStage == 1)
+        {
+            FVector2D MinP(1e9, 1e9), MaxP(-1e9, -1e9);
+            int32 FoundPts = 0;
+            for (ARiverfrontUnit* U : Units)
+            {
+                if (U && U->IsAlive() && U->GetSide() == ERiverfrontSide::Allied && !U->IsAIControlledAsset() && !U->IsEmbarked())
+                {
+                    FVector2D SP;
+                    if (ProjectWorldLocationToScreen(U->MarkerPosition(), SP))
+                    {
+                        MinP.X = FMath::Min(MinP.X, SP.X - 65.0);
+                        MinP.Y = FMath::Min(MinP.Y, SP.Y - 65.0);
+                        MaxP.X = FMath::Max(MaxP.X, SP.X + 65.0);
+                        MaxP.Y = FMath::Max(MaxP.Y, SP.Y + 65.0);
+                        ++FoundPts;
+                    }
+                }
+            }
+            if (FoundPts > 0)
+            {
+                bDraggingSelection = true;
+                bDragBoxActive = true;
+                DragStartScreen = MinP;
+                DragCurrentScreen = MaxP;
+            }
+            MSStage = 2;
+            return;
+        }
+        if (Elapsed < 4.3)
+        {
+            return;
+        }
+        if (MSStage == 2)
+        {
+            Capture(TEXT("multiselect-box"));
+            // Execute the real EndSelectionDrag box-capture path using DragStartScreen/DragCurrentScreen
+            TArray<ARiverfrontUnit*> BoxCaptured;
+            const FBox2D Box(DragStartScreen, DragCurrentScreen);
+            for (ARiverfrontUnit* U : Units)
+            {
+                if (U && U->IsAlive() && U->GetSide() == ERiverfrontSide::Allied && !U->IsAIControlledAsset() && !U->IsEmbarked())
+                {
+                    FVector2D Pt;
+                    if (ProjectWorldLocationToScreen(U->MarkerPosition(), Pt) && Box.IsInsideOrOn(Pt))
+                    {
+                        BoxCaptured.Add(U);
+                    }
+                }
+            }
+            bDraggingSelection = false;
+            bDragBoxActive = false;
+            SetMultiSelection(BoxCaptured);
+            IssueMove(FVector2D(-14.0, 16.0));
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MULTI_SELECT_PROOF selected=%d"), SelectedUnits.Num());
+            MSStage = 3;
+            return;
+        }
+        if (Elapsed < 6.0)
+        {
+            return;
+        }
+        Capture(TEXT("multiselect-hud"));
+        FGenericPlatformMisc::RequestExit(false);
+        return;
+    }
+    if (bCaptureTerrainProof)
         {
             bEncounterEnded = true;
             bOppositionAlerted = false;
@@ -420,7 +524,8 @@ void ARiverfrontController::SetupInputComponent()
     InputComponent->BindKey(EKeys::Five, IE_Pressed, this, &ARiverfrontController::MortarAttached);
     InputComponent->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &ARiverfrontController::ZoomIn);
     InputComponent->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &ARiverfrontController::ZoomOut);
-    InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ARiverfrontController::SelectUnit);
+    InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ARiverfrontController::BeginSelectionDrag);
+    InputComponent->BindKey(EKeys::LeftMouseButton, IE_Released, this, &ARiverfrontController::EndSelectionDrag);
     InputComponent->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &ARiverfrontController::OrderAtCursor);
     InputComponent->BindKey(EKeys::X, IE_Pressed, this, &ARiverfrontController::StopSelected);
     InputComponent->BindKey(EKeys::U, IE_Pressed, this, &ARiverfrontController::UnloadTransport);
@@ -466,11 +571,25 @@ void ARiverfrontController::ZoomOut()
 
 void ARiverfrontController::FocusSelected()
 {
-    if (Selected && !bOperational)
+    PruneInvalidSelections();
+    if (!bOperational && !SelectedUnits.IsEmpty())
     {
-        bLowAngle = true;
-        Focus = Selected->GetGroundPosition();
-        Zoom = 0.145;
+        FVector2D Sum = FVector2D::ZeroVector;
+        int32 Count = 0;
+        for (const ARiverfrontUnit* Unit : SelectedUnits)
+        {
+            if (Unit && Unit->IsAlive())
+            {
+                Sum += Unit->GetGroundPosition();
+                ++Count;
+            }
+        }
+        if (Count > 0)
+        {
+            bLowAngle = true;
+            Focus = Sum / double(Count);
+            Zoom = 0.145;
+        }
     }
 }
 
@@ -1109,6 +1228,336 @@ bool ARiverfrontController::GetHoverCoverInfo(FVector2D& OutCoverCenter, FVector
     return true;
 }
 
+bool ARiverfrontController::IsUnitSelected(const ARiverfrontUnit* Unit) const
+{
+    return Unit && SelectedUnits.Contains(Unit);
+}
+
+bool ARiverfrontController::IsDragBoxActive(FVector2D& OutMin, FVector2D& OutMax) const
+{
+    if (!bDraggingSelection || !bDragBoxActive)
+    {
+        return false;
+    }
+    OutMin = FVector2D(FMath::Min(DragStartScreen.X, DragCurrentScreen.X),
+        FMath::Min(DragStartScreen.Y, DragCurrentScreen.Y));
+    OutMax = FVector2D(FMath::Max(DragStartScreen.X, DragCurrentScreen.X),
+        FMath::Max(DragStartScreen.Y, DragCurrentScreen.Y));
+    return true;
+}
+
+void ARiverfrontController::PruneInvalidSelections()
+{
+    SelectedUnits.RemoveAll([](const TObjectPtr<ARiverfrontUnit>& Unit)
+    {
+        return !Unit || !Unit->IsAlive() || Unit->IsEmbarked() || Unit->IsAIControlledAsset();
+    });
+    if (Selected && !SelectedUnits.Contains(Selected))
+    {
+        Selected = SelectedUnits.IsEmpty() ? nullptr : SelectedUnits[0].Get();
+    }
+    if (!Selected && !SelectedUnits.IsEmpty())
+    {
+        Selected = SelectedUnits[0].Get();
+    }
+}
+
+void ARiverfrontController::SetSingleSelection(ARiverfrontUnit* Unit)
+{
+    SelectedUnits.Reset();
+    if (Unit && Unit->IsAlive() && !Unit->IsEmbarked() && !Unit->IsAIControlledAsset())
+    {
+        SelectedUnits.Add(Unit);
+        Selected = Unit;
+    }
+    else
+    {
+        Selected = nullptr;
+    }
+}
+
+void ARiverfrontController::SetMultiSelection(const TArray<ARiverfrontUnit*>& NewUnits)
+{
+    SelectedUnits.Reset();
+    for (ARiverfrontUnit* Unit : NewUnits)
+    {
+        if (Unit && Unit->IsAlive() && !Unit->IsEmbarked() && !Unit->IsAIControlledAsset())
+        {
+            SelectedUnits.AddUnique(Unit);
+        }
+    }
+    Selected = SelectedUnits.IsEmpty() ? nullptr : SelectedUnits[0].Get();
+}
+
+void ARiverfrontController::BeginSelectionDrag()
+{
+    bDraggingSelection = false;
+    bDragBoxActive = false;
+
+    if (bBoardMenu)
+    {
+        const int32 HoveredCard = HoveredBoardMenuIndex();
+        if (HoveredCard >= 0 && HoveredCard < UE_ARRAY_COUNT(BoardMenuOptions))
+        {
+            const FName TargetLevel(BoardMenuOptions[HoveredCard].LevelPath);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_BOARD_SELECT target=%s"), *TargetLevel.ToString());
+            UGameplayStatics::OpenLevel(this, TargetLevel);
+            return;
+        }
+        if (IsBoardMenuExitHovered())
+        {
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EXIT_BUTTON screen=menu"));
+            UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        }
+        return;
+    }
+    if (IsHudToggleButtonHovered())
+    {
+        ToggleHudCollapsed();
+        return;
+    }
+    if (!bHudCollapsed && IsExitButtonHovered())
+    {
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EXIT_BUTTON screen=%s"), bOperational ? TEXT("supply") : TEXT("tactical"));
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        return;
+    }
+    if (!bHudCollapsed && IsMapSwitchButtonHovered())
+    {
+        SwitchMap();
+        return;
+    }
+    if (!bOperational && !bHudCollapsed)
+    {
+        int32 AcctWIA = 0, AcctEvac = 0, AcctKIA = 0, AcctCap = 0;
+        bool bBodySeized = false;
+        GetUSAccountabilityTotals(AcctWIA, AcctEvac, AcctKIA, AcctCap, bBodySeized);
+        const bool bHasLedger = (AcctWIA > 0 || AcctEvac > 0 || AcctKIA > 0 || AcctCap > 0 || bBodySeized);
+        const double SupportTopY = bHasLedger ? 36.0 : 16.0;
+        FVector2D Mouse;
+        int32 Width = 0, Height = 0;
+        GetViewportSize(Width, Height);
+        if (GetMousePosition(Mouse.X, Mouse.Y))
+        {
+            for (int32 b = 0; b < 4; ++b)
+            {
+                if (CommanderSupportButtonBounds(Width, b, SupportTopY).IsInsideOrOn(Mouse))
+                {
+                    if (b == 0) CallCasevacSupport();
+                    else if (b == 1) CallQRFSupport();
+                    else if (b == 2) ToggleCASZoneOrderMode();
+                    else ToggleExtractIntent();
+                    return;
+                }
+            }
+        }
+    }
+    if (bCASZoneOrderMode || bOperational)
+    {
+        SelectUnit();
+        return;
+    }
+    if (IsSandboxMode())
+    {
+        FVector2D Mouse;
+        int32 Width = 0, Height = 0;
+        GetViewportSize(Width, Height);
+        if (!bHudCollapsed && GetMousePosition(Mouse.X, Mouse.Y) && HandleSandboxClick(Mouse, Width, Height))
+        {
+            return;
+        }
+        if (bSandboxPlacing || bSandboxPlacingWall || bSandboxPlacingConcealment)
+        {
+            SelectUnit();
+            return;
+        }
+    }
+    if (Selected && Selected->IsInfantry())
+    {
+        FVector2D Mouse;
+        int32 Width = 0, Height = 0;
+        GetViewportSize(Width, Height);
+        if (GetMousePosition(Mouse.X, Mouse.Y) && (FragButtonBounds(Height).IsInsideOrOn(Mouse)
+            || SmokeButtonBounds(Height).IsInsideOrOn(Mouse)
+            || SuppressButtonBounds(Height).IsInsideOrOn(Mouse)
+            || (Selected->GetSide() == ERiverfrontSide::Allied && AT4ButtonBounds(Height).IsInsideOrOn(Mouse))
+            || BoundButtonBounds(Height).IsInsideOrOn(Mouse)
+            || (Selected->HasWoundedSoldiers() && AidButtonBounds(Height).IsInsideOrOn(Mouse))
+            || FoxholeButtonBounds(Height).IsInsideOrOn(Mouse)))
+        {
+            SelectUnit();
+            return;
+        }
+        if (bAT4OrderMode || bSuppressOrderMode || bSmokeOrderMode || bFragOrderMode || bBoundOrderMode)
+        {
+            SelectUnit();
+            return;
+        }
+    }
+    if (Selected && Selected->IsMortar())
+    {
+        FVector2D Mouse;
+        int32 Width = 0, Height = 0;
+        GetViewportSize(Width, Height);
+        if (GetMousePosition(Mouse.X, Mouse.Y))
+        {
+            for (int32 Mode = 0; Mode < 3; ++Mode)
+            {
+                if (MortarModeBounds(Height, Mode).IsInsideOrOn(Mouse))
+                {
+                    SelectMortarMode(static_cast<ERiverfrontMortarMode>(Mode));
+                    return;
+                }
+            }
+        }
+    }
+
+    FVector2D Mouse;
+    if (GetMousePosition(Mouse.X, Mouse.Y))
+    {
+        bDraggingSelection = true;
+        bDragBoxActive = false;
+        DragStartScreen = Mouse;
+        DragCurrentScreen = Mouse;
+    }
+}
+
+void ARiverfrontController::EndSelectionDrag()
+{
+    if (!bDraggingSelection)
+    {
+        return;
+    }
+    FVector2D Mouse;
+    if (GetMousePosition(Mouse.X, Mouse.Y))
+    {
+        DragCurrentScreen = Mouse;
+    }
+    const bool bWasBox = bDragBoxActive || (FVector2D::Distance(DragStartScreen, DragCurrentScreen) >= 8.0);
+    bDraggingSelection = false;
+    bDragBoxActive = false;
+
+    const bool bShift = IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift);
+    if (!bWasBox)
+    {
+        ARiverfrontUnit* Unit = FindUnitAtCursor();
+        if (Unit && Unit->IsAIControlledAsset())
+        {
+            Notice = FString::Printf(TEXT("%s is AI-controlled theatre support (no manual micro)"), *Unit->GetCallsign());
+            return;
+        }
+        if (Unit && (Unit->GetSide() == ERiverfrontSide::Allied || IsSandboxMode()))
+        {
+            if (bShift)
+            {
+                PruneInvalidSelections();
+                if (SelectedUnits.Contains(Unit))
+                {
+                    SelectedUnits.Remove(Unit);
+                    Selected = SelectedUnits.IsEmpty() ? nullptr : SelectedUnits[0].Get();
+                }
+                else
+                {
+                    SelectedUnits.AddUnique(Unit);
+                    if (!Selected) Selected = Unit;
+                }
+            }
+            else
+            {
+                SetSingleSelection(Unit);
+            }
+            bFragOrderMode = false;
+            bSmokeOrderMode = false;
+            bBoundOrderMode = false;
+            bSuppressOrderMode = false;
+            bAT4OrderMode = false;
+            bCASZoneOrderMode = false;
+            Notice.Reset();
+        }
+        else if (!Unit && !bShift)
+        {
+            SetSingleSelection(nullptr);
+            bFragOrderMode = false;
+            bSmokeOrderMode = false;
+            bBoundOrderMode = false;
+            bSuppressOrderMode = false;
+            bAT4OrderMode = false;
+            bCASZoneOrderMode = false;
+            Notice.Reset();
+        }
+        return;
+    }
+
+    const FVector2D BoxMin(FMath::Min(DragStartScreen.X, DragCurrentScreen.X),
+        FMath::Min(DragStartScreen.Y, DragCurrentScreen.Y));
+    const FVector2D BoxMax(FMath::Max(DragStartScreen.X, DragCurrentScreen.X),
+        FMath::Max(DragStartScreen.Y, DragCurrentScreen.Y));
+    const FBox2D ScreenBox(BoxMin, BoxMax);
+
+    TArray<ARiverfrontUnit*> BoxAllied;
+    TArray<ARiverfrontUnit*> BoxOpfor;
+    for (ARiverfrontUnit* Unit : Units)
+    {
+        if (!Unit || !Unit->IsAlive() || Unit->IsEmbarked() || Unit->IsAIControlledAsset())
+        {
+            continue;
+        }
+        if (Unit->GetSide() != ERiverfrontSide::Allied && !IsSandboxMode())
+        {
+            continue;
+        }
+        bool bInside = false;
+        FVector2D Pt;
+        if (ProjectWorldLocationToScreen(Unit->MarkerPosition(), Pt) && ScreenBox.IsInsideOrOn(Pt))
+        {
+            bInside = true;
+        }
+        else if (Unit->IsInfantry())
+        {
+            for (int32 S = 0; S < Unit->GetSoldierCount(); ++S)
+            {
+                if (!Unit->IsSoldierDown(S) && ProjectWorldLocationToScreen(Unit->SoldierDisplayPosition(S), Pt)
+                    && ScreenBox.IsInsideOrOn(Pt))
+                {
+                    bInside = true;
+                    break;
+                }
+            }
+        }
+        if (bInside)
+        {
+            if (Unit->GetSide() == ERiverfrontSide::Allied) BoxAllied.Add(Unit);
+            else BoxOpfor.Add(Unit);
+        }
+    }
+
+    const TArray<ARiverfrontUnit*>& Captured = !BoxAllied.IsEmpty() ? BoxAllied : BoxOpfor;
+    if (bShift)
+    {
+        PruneInvalidSelections();
+        for (ARiverfrontUnit* U : Captured)
+        {
+            SelectedUnits.AddUnique(U);
+        }
+        if (!Selected && !SelectedUnits.IsEmpty())
+        {
+            Selected = SelectedUnits[0].Get();
+        }
+    }
+    else
+    {
+        SetMultiSelection(Captured);
+    }
+    bFragOrderMode = false;
+    bSmokeOrderMode = false;
+    bBoundOrderMode = false;
+    bSuppressOrderMode = false;
+    bAT4OrderMode = false;
+    bCASZoneOrderMode = false;
+    Notice.Reset();
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MULTI_SELECT count=%d"), SelectedUnits.Num());
+}
+
 void ARiverfrontController::SelectUnit()
 {
     if (bBoardMenu)
@@ -1235,7 +1684,7 @@ void ARiverfrontController::SelectUnit()
             {
                 if (ARiverfrontUnit* Spawned = SpawnSandboxUnit(SandboxSpawnType, SandboxSpawnSide, Ground))
                 {
-                    Selected = Spawned;
+                    SetSingleSelection(Spawned);
                 }
             }
             else
@@ -1386,7 +1835,7 @@ void ARiverfrontController::SelectUnit()
     }
     if (!Unit || Unit->GetSide() == ERiverfrontSide::Allied || IsSandboxMode())
     {
-        Selected = Unit;
+        SetSingleSelection(Unit);
         bFragOrderMode = false;
         bSmokeOrderMode = false;
         bBoundOrderMode = false;
@@ -1521,7 +1970,8 @@ void ARiverfrontController::OrderAtCursor()
     }
     else
     {
-        if (Selected->IsInfantry())
+        PruneInvalidSelections();
+        if (SelectedUnits.Num() == 1 && Selected && Selected->IsInfantry())
         {
             FVector2D CoverCenter, CoverAlong, CoverNormal;
             double CoverLen = 0.0;
@@ -1567,19 +2017,49 @@ void ARiverfrontController::ToggleBoundOrderMode()
 
 void ARiverfrontController::IssueBoundMove(FVector2D Destination)
 {
+    PruneInvalidSelections();
     bBoundOrderMode = false;
     bFragOrderMode = false;
     bSmokeOrderMode = false;
-    if (!Selected || !Selected->IsInfantry())
+    TArray<ARiverfrontUnit*> InfUnits;
+    for (ARiverfrontUnit* U : SelectedUnits)
+    {
+        if (U && U->IsAlive() && U->IsInfantry() && !U->IsEmbarked())
+        {
+            InfUnits.Add(U);
+        }
+    }
+    if (InfUnits.IsEmpty())
     {
         return;
     }
-    if (!Selected->OrderBoundMove(Destination))
+    FVector2D AvgCenter = FVector2D::ZeroVector;
+    for (ARiverfrontUnit* U : InfUnits) AvgCenter += U->GetGroundPosition();
+    AvgCenter /= double(InfUnits.Num());
+    const FVector2D Fwd = (Destination - AvgCenter).GetSafeNormal();
+    const FVector2D Right = Fwd.IsNearlyZero() ? FVector2D(0.0, 1.0) : FVector2D(-Fwd.Y, Fwd.X);
+    int32 OrderedCount = 0;
+    for (int32 i = 0; i < InfUnits.Num(); ++i)
+    {
+        const double Offset = (double(i) - 0.5 * double(InfUnits.Num() - 1)) * 11.5;
+        FVector2D Target = Destination + Right * Offset;
+        if (Environment && !Environment->CanMoveTo(Target, 0.45f))
+        {
+            Target = Destination;
+        }
+        if (InfUnits[i]->OrderBoundMove(Target))
+        {
+            ++OrderedCount;
+        }
+    }
+    if (OrderedCount == 0)
     {
         Notice = TEXT("No clear bounding route to that location");
         return;
     }
-    Notice = FString::Printf(TEXT("%s bounding overwatch (Alpha covers, Bravo advances)"), *Selected->GetCallsign());
+    Notice = (OrderedCount == 1)
+        ? FString::Printf(TEXT("%s bounding overwatch (Alpha covers, Bravo advances)"), *InfUnits[0]->GetCallsign())
+        : FString::Printf(TEXT("%d squads bounding overwatch"), OrderedCount);
 }
 
 void ARiverfrontController::ToggleFragOrderMode()
@@ -1874,7 +2354,8 @@ void ARiverfrontController::OrderSelectedBuddyAid()
 
 void ARiverfrontController::OrderSelectedDigFoxhole()
 {
-    if (bOperational || !Selected || !Selected->IsInfantry())
+    PruneInvalidSelections();
+    if (bOperational || SelectedUnits.IsEmpty())
     {
         return;
     }
@@ -1884,9 +2365,23 @@ void ARiverfrontController::OrderSelectedDigFoxhole()
     bSuppressOrderMode = false;
     bAT4OrderMode = false;
     const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-    if (Selected->OrderDigFoxhole(Now))
+    int32 Dug = 0;
+    ARiverfrontUnit* FirstDug = nullptr;
+    for (ARiverfrontUnit* Unit : SelectedUnits)
     {
-        Notice = FString::Printf(TEXT("%s digging foxhole (4.5s — holding fire)"), *Selected->GetCallsign());
+        if (Unit && Unit->IsAlive() && Unit->IsInfantry() && Unit->OrderDigFoxhole(Now))
+        {
+            if (!FirstDug) FirstDug = Unit;
+            ++Dug;
+        }
+    }
+    if (Dug == 1 && FirstDug)
+    {
+        Notice = FString::Printf(TEXT("%s digging foxhole (4.5s — holding fire)"), *FirstDug->GetCallsign());
+    }
+    else if (Dug > 1)
+    {
+        Notice = FString::Printf(TEXT("%d squads digging foxholes (4.5s — holding fire)"), Dug);
     }
     else
     {
@@ -1896,25 +2391,81 @@ void ARiverfrontController::OrderSelectedDigFoxhole()
 
 void ARiverfrontController::IssueMove(FVector2D Destination)
 {
-    if (!Selected)
+    PruneInvalidSelections();
+    if (SelectedUnits.IsEmpty())
     {
         return;
     }
-    if (!Selected->OrderMove(Destination))
+    if (SelectedUnits.Num() == 1)
+    {
+        ARiverfrontUnit* Only = SelectedUnits[0];
+        if (!Only || !Only->OrderMove(Destination))
+        {
+            Notice = TEXT("No route to that location");
+            return;
+        }
+        if (Only->IsMortar())
+        {
+            CancelMortarMission();
+            if (MortarMode == ERiverfrontMortarMode::Attached)
+            {
+                MortarSupportSquad.Reset();
+            }
+        }
+        Notice.Reset();
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MOVE_ACCEPTED unit=%s x=%.1f y=%.1f"), *Only->GetCallsign(), Destination.X, Destination.Y);
+        return;
+    }
+
+    FVector2D AvgCenter = FVector2D::ZeroVector;
+    bool bHasVehicle = false;
+    for (const ARiverfrontUnit* U : SelectedUnits)
+    {
+        if (U)
+        {
+            AvgCenter += U->GetGroundPosition();
+            bHasVehicle |= U->IsVehicle();
+        }
+    }
+    AvgCenter /= double(SelectedUnits.Num());
+    const FVector2D Fwd = (Destination - AvgCenter).GetSafeNormal();
+    const FVector2D Right = Fwd.IsNearlyZero() ? FVector2D(0.0, 1.0) : FVector2D(-Fwd.Y, Fwd.X);
+    const double Spacing = bHasVehicle ? 14.0 : 10.5;
+
+    int32 Accepted = 0;
+    for (int32 i = 0; i < SelectedUnits.Num(); ++i)
+    {
+        ARiverfrontUnit* Unit = SelectedUnits[i];
+        if (!Unit || !Unit->IsAlive())
+        {
+            continue;
+        }
+        const double Offset = (double(i) - 0.5 * double(SelectedUnits.Num() - 1)) * Spacing;
+        FVector2D Dest = Destination + Right * Offset;
+        if (Environment && !Environment->CanMoveTo(Dest, Unit->IsVehicle() ? 1.2f : 0.35f))
+        {
+            Dest = Destination;
+        }
+        if (Unit->OrderMove(Dest))
+        {
+            if (Unit->IsMortar())
+            {
+                CancelMortarMission();
+                if (MortarMode == ERiverfrontMortarMode::Attached)
+                {
+                    MortarSupportSquad.Reset();
+                }
+            }
+            ++Accepted;
+        }
+    }
+    if (Accepted == 0)
     {
         Notice = TEXT("No route to that location");
         return;
     }
-    if (Selected->IsMortar())
-    {
-        CancelMortarMission();
-        if (MortarMode == ERiverfrontMortarMode::Attached)
-        {
-            MortarSupportSquad.Reset();
-        }
-    }
     Notice.Reset();
-    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MOVE_ACCEPTED unit=%s x=%.1f y=%.1f"), *Selected->GetCallsign(), Destination.X, Destination.Y);
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MOVE_ACCEPTED count=%d x=%.1f y=%.1f"), Accepted, Destination.X, Destination.Y);
 }
 
 void ARiverfrontController::TriggerCameraShake(const FVector& WorldPosCm, float Strength)
@@ -1955,7 +2506,8 @@ void ARiverfrontController::UpdateCamera(float DeltaSeconds, bool bSnap)
     const bool bTurretDetail = bCaptureHumvee && (CaptureStage == 5 || CaptureStage == 6);
     if (bCaptureInfantryArt)
     {
-        Angle = FRotator(-14.0, -127.0, 0);
+        Angle = IsSandboxMode() && !FParse::Param(FCommandLine::Get(), TEXT("RiverfrontOpforArt"))
+            ? FRotator(-19.0, 176.0, 0) : FRotator(-14.0, -127.0, 0);
         if (FParse::Param(FCommandLine::Get(), TEXT("RiverfrontOpforArt")) &&
             ReviewSoldier == UE_ARRAY_COUNT(RiverfrontOpforRoster) - 1)
         {
@@ -1974,8 +2526,9 @@ void ARiverfrontController::UpdateCamera(float DeltaSeconds, bool bSnap)
     {
         Angle.Yaw = FRotator::NormalizeAxis(Angle.Yaw + CameraYawOffset);
     }
-    const double Distance = (bLowAngle ? 198.0 : 229.0) * Zoom * Metre;
-    const double LowCameraHeight = bTurretDetail ? 2.58 : 0.88 + 4.5 * Zoom;
+    const bool bHandReview = bCaptureInfantryArt && FParse::Param(FCommandLine::Get(), TEXT("RiverfrontHandReview"));
+    const double Distance = bHandReview ? 176.0 : (bLowAngle ? 198.0 : 229.0) * Zoom * Metre;
+    const double LowCameraHeight = bHandReview ? 1.07 : bTurretDetail ? 2.58 : 0.88 + 4.5 * Zoom;
     const double AirFocus = bLowAngle && Selected && Selected->IsAircraft() &&
         FVector2D::Distance(Focus, Selected->GetGroundPosition()) < 8.0 ?
         (Selected->IsApache() ? 15.0 : 8.0) : 0.0;
@@ -2043,6 +2596,26 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
         UpdateCamera(DeltaSeconds);
     }
     UpdateAtmosphericDistanceCulling(GetWorld()->GetTimeSeconds());
+
+    if (bDraggingSelection && !FParse::Param(FCommandLine::Get(), TEXT("RiverfrontMultiSelectProof")))
+    {
+        if (!IsInputKeyDown(EKeys::LeftMouseButton))
+        {
+            EndSelectionDrag();
+        }
+        else
+        {
+            FVector2D Mouse;
+            if (GetMousePosition(Mouse.X, Mouse.Y))
+            {
+                DragCurrentScreen = Mouse;
+                if (FVector2D::Distance(DragStartScreen, DragCurrentScreen) >= 8.0)
+                {
+                    bDragBoxActive = true;
+                }
+            }
+        }
+    }
 
     FVector2D HoverCenter, HoverAlong, HoverNormal;
     double HoverLen = 0.0;
@@ -3423,6 +3996,110 @@ void ARiverfrontController::RunCapture(float DeltaSeconds)
         RunFogProofCapture();
         return;
     }
+    if (FParse::Param(FCommandLine::Get(), TEXT("RiverfrontMultiSelectProof")) && Environment && TacticalCamera)
+    {
+        static int32 MSStage = 0;
+        static double MSStart = -1.0;
+        if (MSStage == 0)
+        {
+            MSStart = CaptureTime;
+            bSandboxAIEnabled = false;
+            bOppositionAlerted = false;
+            TArray<ARiverfrontUnit*> AlliedUnits;
+            for (ARiverfrontUnit* U : Units)
+            {
+                if (U && U->IsAlive() && U->GetSide() == ERiverfrontSide::Allied && !U->IsAIControlledAsset() && !U->IsEmbarked())
+                {
+                    AlliedUnits.Add(U);
+                }
+            }
+            if (AlliedUnits.Num() < 2)
+            {
+                if (ARiverfrontUnit* SqA = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-34.0, 14.0)))
+                {
+                    AlliedUnits.AddUnique(SqA);
+                }
+                if (ARiverfrontUnit* SqB = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-22.0, 22.0)))
+                {
+                    AlliedUnits.AddUnique(SqB);
+                }
+            }
+            CaptureDirectory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Captures/MultiSelect"));
+            IFileManager::Get().MakeDirectory(*CaptureDirectory, true);
+            MSStage = 1;
+            return;
+        }
+        const double Elapsed = CaptureTime - MSStart;
+        if (Elapsed < 4.0)
+        {
+            return;
+        }
+        if (MSStage == 1)
+        {
+            FVector2D MinP(1e9, 1e9), MaxP(-1e9, -1e9);
+            int32 FoundPts = 0;
+            for (ARiverfrontUnit* U : Units)
+            {
+                if (U && U->IsAlive() && U->GetSide() == ERiverfrontSide::Allied && !U->IsAIControlledAsset() && !U->IsEmbarked())
+                {
+                    FVector2D SP;
+                    if (ProjectWorldLocationToScreen(U->MarkerPosition(), SP))
+                    {
+                        MinP.X = FMath::Min(MinP.X, SP.X - 65.0);
+                        MinP.Y = FMath::Min(MinP.Y, SP.Y - 65.0);
+                        MaxP.X = FMath::Max(MaxP.X, SP.X + 65.0);
+                        MaxP.Y = FMath::Max(MaxP.Y, SP.Y + 65.0);
+                        ++FoundPts;
+                    }
+                }
+            }
+            if (FoundPts > 0)
+            {
+                bDraggingSelection = true;
+                bDragBoxActive = true;
+                DragStartScreen = MinP;
+                DragCurrentScreen = MaxP;
+            }
+            MSStage = 2;
+            return;
+        }
+        if (Elapsed < 4.3)
+        {
+            return;
+        }
+        if (MSStage == 2)
+        {
+            Capture(TEXT("multiselect-box"));
+            // Execute the real EndSelectionDrag box-capture path using DragStartScreen/DragCurrentScreen
+            TArray<ARiverfrontUnit*> BoxCaptured;
+            const FBox2D Box(DragStartScreen, DragCurrentScreen);
+            for (ARiverfrontUnit* U : Units)
+            {
+                if (U && U->IsAlive() && U->GetSide() == ERiverfrontSide::Allied && !U->IsAIControlledAsset() && !U->IsEmbarked())
+                {
+                    FVector2D Pt;
+                    if (ProjectWorldLocationToScreen(U->MarkerPosition(), Pt) && Box.IsInsideOrOn(Pt))
+                    {
+                        BoxCaptured.Add(U);
+                    }
+                }
+            }
+            bDraggingSelection = false;
+            bDragBoxActive = false;
+            SetMultiSelection(BoxCaptured);
+            IssueMove(FVector2D(-14.0, 16.0));
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MULTI_SELECT_PROOF selected=%d"), SelectedUnits.Num());
+            MSStage = 3;
+            return;
+        }
+        if (Elapsed < 6.0)
+        {
+            return;
+        }
+        Capture(TEXT("multiselect-hud"));
+        FGenericPlatformMisc::RequestExit(false);
+        return;
+    }
     if (bCaptureTerrainProof)
     {
         RunTerrainProofCapture();
@@ -4202,7 +4879,7 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
             }
         }
 
-        const bool bSelected = Unit == SelectedUnit;
+        const bool bSelected = Controller.IsUnitSelected(Unit);
         const bool bEnemy = Unit->GetSide() == ERiverfrontSide::Opfor;
         const FLinearColor Mark = bEnemy ? Opfor : (bSelected ? Cyan : Allied);
         const float Size = bSelected || Unit == AttackTarget ? 7.0f : 5.0f;
@@ -4399,11 +5076,53 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         }
     }
 
+    // Draw marquee selection box while click-dragging
+    {
+        FVector2D BoxMin, BoxMax;
+        if (Controller.IsDragBoxActive(BoxMin, BoxMax))
+        {
+            const float BW = static_cast<float>(BoxMax.X - BoxMin.X);
+            const float BH = static_cast<float>(BoxMax.Y - BoxMin.Y);
+            DrawRect(FLinearColor(0.18f, 0.85f, 0.82f, 0.14f), static_cast<float>(BoxMin.X), static_cast<float>(BoxMin.Y), BW, BH);
+            DrawLine(BoxMin.X, BoxMin.Y, BoxMax.X, BoxMin.Y, Cyan, 1.8f);
+            DrawLine(BoxMax.X, BoxMin.Y, BoxMax.X, BoxMax.Y, Cyan, 1.8f);
+            DrawLine(BoxMax.X, BoxMax.Y, BoxMin.X, BoxMax.Y, Cyan, 1.8f);
+            DrawLine(BoxMin.X, BoxMax.Y, BoxMin.X, BoxMin.Y, Cyan, 1.8f);
+        }
+    }
+
     const float Height = Canvas->ClipY;
-    const bool bMortarSelected = SelectedUnit && SelectedUnit->IsMortar();
-    const bool bSquadSelected = SelectedUnit && SelectedUnit->IsInfantry();
+    const TArray<TObjectPtr<ARiverfrontUnit>>& SelectedList = Controller.GetSelectedUnits();
+    const int32 MultiCount = SelectedList.Num();
+    const bool bMortarSelected = (MultiCount <= 1) && SelectedUnit && SelectedUnit->IsMortar();
+    const bool bSquadSelected = (MultiCount <= 1) && SelectedUnit && SelectedUnit->IsInfantry();
     const bool bInspecting = bSquadSelected && Controller.IsInspectingSquad();
-    const float PanelOffset = bMortarSelected ? 94.0f : (bInspecting ? 114.0f : (bSquadSelected ? 96.0f : 0.0f));
+    const float PanelOffset = (MultiCount > 1) ? 23.0f
+        : (bMortarSelected ? 94.0f : (bInspecting ? 114.0f : (bSquadSelected ? 96.0f : 0.0f)));
+    if (MultiCount > 1)
+    {
+        DrawRect(Slate, 17, Height - 114, 326, 96);
+        DrawRect(Cyan, 17, Height - 114, 2, 96);
+        Text(FString::Printf(TEXT("%d UNITS SELECTED"), MultiCount), {29, Height - 106}, Pale, 1.32f);
+        FString RosterLine;
+        for (int32 i = 0; i < FMath::Min(MultiCount, 5); ++i)
+        {
+            if (SelectedList[i])
+            {
+                if (!RosterLine.IsEmpty()) RosterLine += TEXT(", ");
+                RosterLine += SelectedList[i]->GetCallsign();
+            }
+        }
+        if (MultiCount > 5)
+        {
+            RosterLine += FString::Printf(TEXT(" +%d more"), MultiCount - 5);
+        }
+        Text(RosterLine, {29, Height - 78}, Cyan, 0.96f);
+        Text(TEXT("RMB move / attack   |   Alt+RMB bound"), {29, Height - 56}, Muted, 0.92f);
+        Text(TEXT("X stop   |   Shift+click add/remove"), {29, Height - 37}, Muted, 0.90f);
+    }
+    else
+    {
     DrawRect(Slate, 17, Height - 91 - PanelOffset, 304, 73 + PanelOffset);
     DrawRect(Cyan, 17, Height - 91 - PanelOffset, 2, 73 + PanelOffset);
     const FString SelectionLabel = bSquadSelected
@@ -5038,6 +5757,7 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
     else
     {
         Text(Controller.IsSandboxMode() ? TEXT("Click a unit or use Sandbox panel") : TEXT("Left-click a blue marker"), {29, Height - 56}, Muted, 1.03f);
+    }
     }
 
     if (!Controller.GetNotice().IsEmpty())

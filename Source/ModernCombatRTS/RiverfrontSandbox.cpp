@@ -261,9 +261,10 @@ void ARiverfrontController::DeleteUnit(ARiverfrontUnit* Target)
             Other->StopOrders();
         }
     }
+    SelectedUnits.Remove(Target);
     if (Selected == Target)
     {
-        Selected = nullptr;
+        Selected = SelectedUnits.IsEmpty() ? nullptr : SelectedUnits[0].Get();
     }
     if (MortarSection == Target)
     {
@@ -288,13 +289,28 @@ void ARiverfrontController::DeleteUnit(ARiverfrontUnit* Target)
 
 void ARiverfrontController::DeleteSelectedSandboxUnit()
 {
-    if (!IsSandboxMode() || bOperational || !Selected)
+    PruneInvalidSelections();
+    if (!IsSandboxMode() || bOperational || SelectedUnits.IsEmpty())
     {
         return;
     }
-    const FString RemovedName = Selected->GetCallsign();
-    DeleteUnit(Selected);
-    Notice = FString::Printf(TEXT("Removed %s"), *RemovedName);
+    TArray<ARiverfrontUnit*> ToDelete;
+    for (ARiverfrontUnit* Unit : SelectedUnits)
+    {
+        if (Unit)
+        {
+            ToDelete.Add(Unit);
+        }
+    }
+    const int32 Count = ToDelete.Num();
+    const FString FirstName = (Count > 0 && ToDelete[0]) ? ToDelete[0]->GetCallsign() : TEXT("unit");
+    for (ARiverfrontUnit* Unit : ToDelete)
+    {
+        DeleteUnit(Unit);
+    }
+    Notice = (Count == 1)
+        ? FString::Printf(TEXT("Removed %s"), *FirstName)
+        : FString::Printf(TEXT("Removed %d units"), Count);
 }
 
 const TCHAR* ARiverfrontController::GetSandboxWallOrientationLabel() const
@@ -1267,6 +1283,118 @@ void ARiverfrontController::RunCoverShowcaseCapture()
         else if (CaptureTime >= 8.5)
         {
             UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        }
+        return;
+    }
+    if (FParse::Param(FCommandLine::Get(), TEXT("RiverfrontImpactReview")))
+    {
+        if (CaptureStage == 0)
+        {
+            ClearAllSandboxUnits();
+            Environment->ClearSandboxWalls();
+            Environment->AddSandboxCover({0, 0}, true, ERiverfrontCoverType::SandbagEmplacement);
+            Environment->AddSandboxCover({0, 8}, true, ERiverfrontCoverType::RubblePile);
+            bSandboxAIEnabled = false;
+            ++CaptureStage;
+        }
+        if (CaptureStage == 1 && CaptureTime >= 4.0)
+        {
+            FRandomStream Stream(397);
+            for (int32 I = 0; I < 90; ++I)
+            {
+                const double Y = (I % 2 ? 800.0 : 0.0) + Stream.FRandRange(-245.f, 245.f);
+                const double Z = Environment->SurfaceZ({0, Y / 100.0}) * 100.0 + Stream.FRandRange(12.f, 114.f);
+                const auto Hit = Environment->TraceBulletImpact({1400, Y, Z}, {0, Y, Z});
+                if (Hit.bCanPockmark && Hit.bHitVerticalCover)
+                    Environment->AddBulletPockmark(Hit.WorldPos, Hit.Normal, Hit.Surface);
+            }
+            ++CaptureStage;
+        }
+        bLowAngle = true;
+        Focus = FVector2D(0.55, CaptureStage >= 4 ? 8.0 : 0.0);
+        Zoom = 0.031;
+        CameraYawOffset = CaptureStage == 3 || CaptureStage == 5 ? -39.0 : -110.0;
+        UpdateCamera(0.0f, true);
+        if (CaptureStage >= 2 && CaptureStage <= 5 && CaptureTime >= 4.0 + CaptureStage * 1.5)
+        {
+            Capture(FString::Printf(TEXT("impact-%d"), CaptureStage));
+            ++CaptureStage;
+        }
+        if (CaptureStage == 6 && CaptureTime >= 12.0)
+        {
+            Environment->ClearBulletPockmarksInBounds(FBox2D(FVector2D(-1,5), FVector2D(1,11)));
+            ++CaptureStage;
+        }
+        if (CaptureStage == 7 && CaptureTime >= 12.5)
+        {
+            Capture(TEXT("impact-cleared"));
+            ++CaptureStage;
+        }
+        return;
+    }
+    if (FParse::Param(FCommandLine::Get(), TEXT("RiverfrontLineReview")))
+    {
+        const bool bSingle = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontSingleWall"));
+        if (CaptureStage == 0)
+        {
+            ClearAllSandboxUnits();
+            Environment->ClearSandboxWalls();
+            Environment->AddSandboxCover({0, 0}, true, ERiverfrontCoverType::SandbagEmplacement, 1);
+            if (!bSingle) Environment->AddSandboxCover({0, 5.6}, true, ERiverfrontCoverType::SandbagEmplacement, 1);
+            Selected = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, {-12, 0});
+            SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, {33, 0});
+            bSandboxAIEnabled = bOppositionAlerted = false;
+            CaptureStage = 1;
+        }
+        if (!Selected || Units.Num() != 2) return;
+        bLowAngle = true;
+        const bool bIdle = CaptureTime < 5.0;
+        Focus = bIdle ? Selected->GetSoldierWorldPos2D(6) :
+            (CaptureTime < 16.0 ? FVector2D(-1.8, 2.7) : FVector2D(bSingle ? -3.5 : -1.1, 0.0));
+        CameraYawOffset = bIdle ? -100.0 : CaptureTime < 16.0 ? -78.0 : -34.0;
+        Zoom = bIdle ? 0.026 : CaptureTime < 16.0 ? 0.10 : 0.042;
+        UpdateCamera(0.0f, true);
+        if (CaptureStage == 1 && CaptureTime >= 4.5)
+        {
+            Capture(TEXT("idle-sling"));
+            ++CaptureStage;
+        }
+        else if (CaptureStage == 2 && CaptureTime >= 5.0)
+        {
+            Selected->OrderMoveToCover({-1.34, 0}, {1, 0}, false);
+            ++CaptureStage;
+        }
+        else if (CaptureStage == 3 && CaptureTime >= 14.0)
+        {
+            int32 Near = 0, Adjacent = 0;
+            double Gap = 1000;
+            for (int32 I = 0; I < Selected->GetSoldierCount(); ++I)
+            {
+                const FVector2D P = Selected->GetSoldierWorldPos2D(I);
+                if (FMath::Abs(P.X + 1.22) < 0.3)
+                {
+                    Near += FMath::Abs(P.Y) < 2.7;
+                    Adjacent += FMath::Abs(P.Y - 5.6) < 2.7;
+                }
+                for (int32 J = 0; J < I; ++J)
+                    Gap = FMath::Min(Gap, FVector2D::Distance(P, Selected->GetSoldierWorldPos2D(J)));
+            }
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_LINE_REVIEW primary=%d adjacent=%d prone=%d min_gap=%.3f"),
+                Near, Adjacent, Selected->CountCombatPoses().X, Gap);
+            Capture(TEXT("defensive-line"));
+            ++CaptureStage;
+        }
+        else if (CaptureStage == 4 && CaptureTime >= 15.0)
+        {
+            bOppositionAlerted = true;
+            Selected->OrderAttack(*Units[1]);
+            NextFrameCapture = 16.5;
+            ++CaptureStage;
+        }
+        else if (CaptureStage == 5 && CaptureTime >= NextFrameCapture && CaptureTime < 20.0)
+        {
+            Capture(FString::Printf(TEXT("aim-%02d"), FrameIndex++));
+            NextFrameCapture += 0.5;
         }
         return;
     }

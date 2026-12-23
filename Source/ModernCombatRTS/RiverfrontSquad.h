@@ -137,6 +137,7 @@ struct FRiverfrontSoldierVisual
     FQuat SmoothedAT4Quat = FQuat::Identity;
     USceneComponent* Arms[2] = {};
     USceneComponent* Forearms[2] = {};
+    USceneComponent* RifleSling = nullptr;
     USceneComponent* Thighs[2] = {};
     USceneComponent* Shins[2] = {};
     UPoseableMeshComponent* SkinnedBody = nullptr;
@@ -147,6 +148,17 @@ struct FRiverfrontSoldierVisual
         FQuat BindRotation;
     };
     TArray<FBodyJoint, TInlineAllocator<12>> BodyJoints;
+    struct FHandRig
+    {
+        int32 Palm = INDEX_NONE;
+        int32 Fingers[5][2] = {};
+        FQuat Bind = FQuat::Identity;
+        double Grip = 0.0;
+        double Target = 0.0;
+    };
+    FHandRig Hands[2];
+    bool bVerticalGrip = false;
+    double TriggerCurl = 0.0;
     FTransform BodyRigRoot = FTransform::Identity;
     FVector MuzzleOffset = FVector::ZeroVector;
     FVector SupportGrip = FVector::ZeroVector;
@@ -155,6 +167,14 @@ struct FRiverfrontSoldierVisual
     // Independent world-space steering & inertial locomotion (decouples individual soldiers from rigid squad-actor rotation!)
     bool bWorldLocomotionInit = false;
     FVector2D WorldPos = FVector2D::ZeroVector;
+    // A low-cover assignment persists through changes of target, stance and casualties.
+    TOptional<FVector2D> CoverSlot;
+    FVector2D CoverFace = FVector2D::ZeroVector;
+    bool bFrontRank = false;
+    double CoverEdge = 0.0;
+    TArray<FVector2D> Detour;
+    FVector2D DetourGoal = FVector2D::ZeroVector;
+    double NextRouteCheck = 0.0;
     FVector2D WorldVel = FVector2D::ZeroVector;
     double WorldYaw = 0.0;
     double MoveTurnBank = 0.0;

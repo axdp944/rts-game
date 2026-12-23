@@ -117,22 +117,6 @@ ARiverfrontEnvironment::ARiverfrontEnvironment()
     SandboxWallCapMesh->SetStaticMesh(Cube.Object);
     SandboxWallCapMesh->bAutoRebuildTreeOnInstanceChanges = false;
 
-    BulletPockmarkOuterMesh = CreateDefaultSubobject<UHierarchicalInstancedStaticMeshComponent>(TEXT("BulletPockmarksOuter"));
-    BulletPockmarkOuterMesh->SetupAttachment(Base);
-    BulletPockmarkOuterMesh->SetMobility(EComponentMobility::Movable);
-    BulletPockmarkOuterMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    BulletPockmarkOuterMesh->SetCastShadow(false);
-    BulletPockmarkOuterMesh->SetStaticMesh(Cylinder.Object);
-    BulletPockmarkOuterMesh->bAutoRebuildTreeOnInstanceChanges = false;
-
-    BulletPockmarkCoreMesh = CreateDefaultSubobject<UHierarchicalInstancedStaticMeshComponent>(TEXT("BulletPockmarksCore"));
-    BulletPockmarkCoreMesh->SetupAttachment(Base);
-    BulletPockmarkCoreMesh->SetMobility(EComponentMobility::Movable);
-    BulletPockmarkCoreMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    BulletPockmarkCoreMesh->SetCastShadow(false);
-    BulletPockmarkCoreMesh->SetStaticMesh(Cylinder.Object);
-    BulletPockmarkCoreMesh->bAutoRebuildTreeOnInstanceChanges = false;
-
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane.Plane"));
     BlastCraterMesh = CreateDefaultSubobject<UHierarchicalInstancedStaticMeshComponent>(TEXT("BlastCraters"));
     BlastCraterMesh->SetupAttachment(Base);
@@ -207,7 +191,7 @@ void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandbo
     }
 
     const FString USFolder = TEXT("/Game/Riverfront/Infantry/US/");
-    USInfantryBody = LoadObject<USkeletalMesh>(nullptr, *(USFolder + TEXT("SK_USInfantry.SK_USInfantry")));
+    USInfantryBody = LoadObject<USkeletalMesh>(nullptr, *(USFolder + TEXT("SK_USInfantryHands.SK_USInfantryHands")));
     check(USInfantryBody);
     USInfantryHeads.Reset(RiverfrontSquadSize);
     for (int32 Index = 0; Index < RiverfrontSquadSize; ++Index)
@@ -301,15 +285,8 @@ void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandbo
         }
     }
 
-    if (BulletPockmarkOuterMesh)
-    {
-        BulletPockmarkOuterMesh->SetMaterial(0, GetSurface("Stone"));
-    }
+    BulletImpactMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Riverfront/Effects/M_BulletImpact.M_BulletImpact"));
     CoverSkirtDecalMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Riverfront/Terrain/M_CoverProp_DirtSkirt.M_CoverProp_DirtSkirt"));
-    if (BulletPockmarkCoreMesh)
-    {
-        BulletPockmarkCoreMesh->SetMaterial(0, GetSurface("Charred"));
-    }
     if (BlastCraterMesh)
     {
         if (UMaterialInterface* CraterMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Riverfront/Effects/M_BlastCrater.M_BlastCrater")))
@@ -563,6 +540,43 @@ bool ARiverfrontEnvironment::CanMoveTo(FVector2D Position, float Clearance) cons
     {
         return false;
     }
+    return IsWalkableTerrain(Position);
+}
+
+bool ARiverfrontEnvironment::CanTraverse(FVector2D From, FVector2D To, float Clearance) const
+{
+    if (!CanMoveTo(To, Clearance)) return false;
+    // Nodes on either side of a thin wall can both be clear. Sweep the full edge.
+    const FBox2D Sweep(From.ComponentMin(To) - FVector2D(Clearance, Clearance),
+        From.ComponentMax(To) + FVector2D(Clearance, Clearance));
+    auto Blocks = [&](const FBox2D& Bounds)
+    {
+        if (!Sweep.Intersect(Bounds)) return false;
+        const FBox2D Padded = Bounds.ExpandBy(Clearance);
+        // A prop may have been placed over the start. Allow an exit through
+        // the nearest face, never a shortcut through the far side.
+        if (Padded.IsInside(From))
+        {
+            const FVector2D Depth = (From - Padded.Min).ComponentMin(Padded.Max - From);
+            const int32 Axis = Depth.X < Depth.Y ? 0 : 1;
+            return (From[Axis] < Padded.GetCenter()[Axis]) ? To[Axis] > Padded.Min[Axis] : To[Axis] < Padded.Max[Axis];
+        }
+        return RiverfrontSegmentHitsBox(From, To, Padded);
+    };
+    if (Obstacles.ContainsByPredicate(Blocks) || LowCover.ContainsByPredicate(Blocks)) return false;
+    if (!IsSandbox())
+    {
+        const int32 Steps = FMath::CeilToInt(FVector2D::Distance(From, To) / 0.5);
+        for (int32 I = 1; I < Steps; ++I)
+        {
+            if (!IsWalkableTerrain(FMath::Lerp(From, To, double(I) / Steps))) return false;
+        }
+    }
+    return true;
+}
+
+bool ARiverfrontEnvironment::IsWalkableTerrain(FVector2D Position) const
+{
     if (IsAfghanVillage())
     {
         return SurfaceZ(Position) > 0.55f && FMath::Abs(Position.Y - VillageStreamCenterY(Position.X)) > 2.2
@@ -1609,128 +1623,90 @@ FRiverfrontBulletHit ARiverfrontEnvironment::TraceBulletImpact(const FVector& Mu
     return Hit;
 }
 
-void ARiverfrontEnvironment::RebuildBulletPockmarks()
+void ARiverfrontEnvironment::ReleaseImpactDecal(const FRiverfrontBulletPockmark& Mark)
 {
-    BulletPockmarkCount = BulletPockmarks.Num();
-    if (BulletPockmarkOuterMesh)
+    if (UDecalComponent* Decal = Mark.Decal.Get())
     {
-        BulletPockmarkOuterMesh->ClearInstances();
-        for (const FRiverfrontBulletPockmark& Mark : BulletPockmarks)
-        {
-            BulletPockmarkOuterMesh->AddInstance(Mark.OuterTransform);
-        }
-        BulletPockmarkOuterMesh->BuildTreeIfOutdated(false, true);
-    }
-    if (BulletPockmarkCoreMesh)
-    {
-        BulletPockmarkCoreMesh->ClearInstances();
-        for (const FRiverfrontBulletPockmark& Mark : BulletPockmarks)
-        {
-            BulletPockmarkCoreMesh->AddInstance(Mark.CoreTransform);
-        }
-        BulletPockmarkCoreMesh->BuildTreeIfOutdated(false, true);
+        Decal->SetVisibility(false);
+        FreeImpactDecals.Add(Decal);
     }
 }
 
 void ARiverfrontEnvironment::AddBulletPockmark(const FVector& WorldPosCm, const FVector& Normal, ERiverfrontImpactSurface Surface)
 {
-    if (!BulletPockmarkOuterMesh || !BulletPockmarkCoreMesh)
-    {
-        return;
-    }
+    if (!BulletImpactMaterial || !GetWorld()) return;
     constexpr int32 MaxPockmarks = 420;
-    constexpr double PockmarkLifetimeSec = 180.0;
-    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-
-    bool bNeedsRebuild = false;
-    const int32 RemovedExpired = BulletPockmarks.RemoveAll([Now, PockmarkLifetimeSec](const FRiverfrontBulletPockmark& Mark)
+    if (BulletPockmarks.Num() >= MaxPockmarks)
     {
-        return (Now - Mark.CreatedAt) >= PockmarkLifetimeSec;
-    });
-    if (RemovedExpired > 0)
-    {
-        bNeedsRebuild = true;
-    }
-    while (BulletPockmarks.Num() >= MaxPockmarks)
-    {
-        BulletPockmarks.RemoveAt(0);
-        bNeedsRebuild = true;
+        ReleaseImpactDecal(BulletPockmarks[0]);
+        BulletPockmarks.RemoveAt(0, 1, EAllowShrinking::No);
     }
 
     const FVector N = Normal.IsNearlyZero() ? FVector::UpVector : Normal.GetSafeNormal();
-    const FRotator Orient = FRotationMatrix::MakeFromZ(N).Rotator();
-    const double OuterDiam = (Surface == ERiverfrontImpactSurface::Concrete)
-        ? FMath::FRandRange(0.085f, 0.135f)
-        : ((Surface == ERiverfrontImpactSurface::Metal) ? FMath::FRandRange(0.055f, 0.085f) : FMath::FRandRange(0.075f, 0.115f));
-    const double CoreDiam = OuterDiam * FMath::FRandRange(0.48f, 0.62f);
-
-    FRiverfrontBulletPockmark NewMark;
-    NewMark.OuterTransform = FTransform(Orient, WorldPosCm + N * 0.75, FVector(OuterDiam, OuterDiam * FMath::FRandRange(0.82f, 1.18f), 0.014));
-    NewMark.CoreTransform = FTransform(Orient, WorldPosCm + N * 1.15, FVector(CoreDiam, CoreDiam * FMath::FRandRange(0.84f, 1.16f), 0.016));
-    NewMark.PosMetres = FVector2D(WorldPosCm.X / Metre, WorldPosCm.Y / Metre);
-    NewMark.CreatedAt = Now;
-    BulletPockmarks.Add(NewMark);
-
-    if (bNeedsRebuild)
+    const FVector2D XY(WorldPosCm.X / Metre, WorldPosCm.Y / Metre);
+    // Ballistics use a coarse box. Project inward through its empty margin,
+    // stopping short of the far side so a hit cannot paint the rear rank.
+    double Depth = FMath::Abs(N.Z) > 0.5 ? 8.0 : 35.0;
+    for (const auto& Entry : CoverEntries)
     {
-        RebuildBulletPockmarks();
+        if (Entry.DamageStage >= 2 || !Entry.Bounds.ExpandBy(0.02).IsInside(XY)) continue;
+        const double Thickness = FMath::Abs(N.Z) > 0.5 ? Entry.HeightM :
+            (FMath::Abs(N.X) > 0.5 ? Entry.Size.X : Entry.Size.Y);
+        Depth = FMath::Clamp(Thickness * Metre * 0.72, 6.0, 145.0);
+        break;
     }
-    else
+    UDecalComponent* Decal = FreeImpactDecals.IsEmpty() ? nullptr : FreeImpactDecals.Pop(EAllowShrinking::No).Get();
+    if (!Decal)
     {
-        BulletPockmarkOuterMesh->AddInstance(NewMark.OuterTransform);
-        BulletPockmarkCoreMesh->AddInstance(NewMark.CoreTransform);
-        BulletPockmarkOuterMesh->BuildTreeIfOutdated(false, true);
-        BulletPockmarkCoreMesh->BuildTreeIfOutdated(false, true);
-        BulletPockmarkCount = BulletPockmarks.Num();
+        Decal = NewObject<UDecalComponent>(this);
+        Decal->SetupAttachment(GetRootComponent());
+        Decal->SetDecalMaterial(BulletImpactMaterial);
+        Decal->SetFadeScreenSize(0.0015f);
     }
+    // Seed cosmetic variation independently of the simulation random stream.
+    FRandomStream Pattern(GetTypeHash(WorldPosCm));
+    const double Radius = Surface == ERiverfrontImpactSurface::Concrete
+        ? Pattern.FRandRange(4.0f, 7.0f) : Pattern.FRandRange(2.7f, 4.6f);
+    constexpr double Outside = 9.0;
+    Decal->DecalSize = FVector((Depth + Outside) * 0.5, Radius, Radius * Pattern.FRandRange(0.72f, 1.07f));
+    const float Axis = FMath::Abs(N.X) > 0.5 ? 0.f : (FMath::Abs(N.Y) > 0.5 ? 0.5f : 1.f);
+    Decal->SetDecalColor(FLinearColor(static_cast<uint8>(Surface) / 3.f, Pattern.FRand(), Axis, 1.f));
+    const FQuat Rotation = FRotationMatrix::MakeFromX(-N).ToQuat()
+        * FQuat(FVector::ForwardVector, Pattern.FRand() * UE_DOUBLE_TWO_PI);
+    Decal->SetWorldLocationAndRotation(WorldPosCm + N * ((Outside - Depth) * 0.5), Rotation);
+    if (!Decal->IsRegistered()) Decal->RegisterComponent();
+    Decal->SetVisibility(true);
+    Decal->MarkRenderStateDirty();
+    BulletPockmarks.Add({Decal, XY, GetWorld()->GetTimeSeconds()});
 }
 
 void ARiverfrontEnvironment::ClearBulletPockmarksInBounds(const FBox2D& BoundsMetres)
 {
     const FBox2D Expanded = BoundsMetres.ExpandBy(0.55);
-    const int32 Removed = BulletPockmarks.RemoveAll([&Expanded](const FRiverfrontBulletPockmark& Mark)
+    BulletPockmarks.RemoveAll([this, &Expanded](const FRiverfrontBulletPockmark& Mark)
     {
-        return Expanded.IsInside(Mark.PosMetres);
+        if (!Expanded.IsInside(Mark.PosMetres)) return false;
+        ReleaseImpactDecal(Mark);
+        return true;
     });
-    if (Removed > 0)
-    {
-        RebuildBulletPockmarks();
-    }
 }
 
 void ARiverfrontEnvironment::TickBulletPockmarks(double Now)
 {
-    ProcessPendingHeavyCraters();
-    if (BulletPockmarks.IsEmpty() || Now < NextPockmarkCleanupAt)
-    {
-        return;
-    }
+    if (BulletPockmarks.IsEmpty() || Now < NextPockmarkCleanupAt) return;
     NextPockmarkCleanupAt = Now + 2.5;
-    constexpr double PockmarkLifetimeSec = 180.0;
-    const int32 Removed = BulletPockmarks.RemoveAll([Now, PockmarkLifetimeSec](const FRiverfrontBulletPockmark& Mark)
+    int32 Expired = 0;
+    while (Expired < BulletPockmarks.Num() && Now - BulletPockmarks[Expired].CreatedAt >= 180.0)
     {
-        return (Now - Mark.CreatedAt) >= PockmarkLifetimeSec;
-    });
-    if (Removed > 0)
-    {
-        RebuildBulletPockmarks();
+        ReleaseImpactDecal(BulletPockmarks[Expired++]);
     }
+    if (Expired) BulletPockmarks.RemoveAt(0, Expired, EAllowShrinking::No);
 }
 
 void ARiverfrontEnvironment::ClearBulletPockmarks()
 {
+    for (const auto& Mark : BulletPockmarks) ReleaseImpactDecal(Mark);
     BulletPockmarks.Reset();
-    BulletPockmarkCount = 0;
-    if (BulletPockmarkOuterMesh)
-    {
-        BulletPockmarkOuterMesh->ClearInstances();
-        BulletPockmarkOuterMesh->BuildTreeIfOutdated(false, true);
-    }
-    if (BulletPockmarkCoreMesh)
-    {
-        BulletPockmarkCoreMesh->ClearInstances();
-        BulletPockmarkCoreMesh->BuildTreeIfOutdated(false, true);
-    }
     ClearBlastCraters();
 }
 
@@ -4632,7 +4608,7 @@ int32 ARiverfrontEnvironment::SyncEnvironmentDistanceCulling()
     const int32 StandardStartCull = bEnable ? FMath::RoundToInt(FogStartCm + BandCm * 0.88f) : 0;
     const int32 StandardEndCull = bEnable ? FMath::RoundToInt(FogEndCm + 150.0f) : 0;
 
-    // Small ground clutter (grass tufts, bullet pockmarks, craters) culls earlier inside dense fog for extra perf
+    // Small ground clutter (grass tufts, craters) culls earlier inside dense fog for extra perf
     const int32 DetailStartCull = bEnable ? FMath::RoundToInt(FogStartCm + BandCm * 0.45f) : 0;
     const int32 DetailEndCull = bEnable ? FMath::RoundToInt(FogStartCm + BandCm * 0.78f) : 0;
 
@@ -4672,8 +4648,6 @@ int32 ARiverfrontEnvironment::SyncEnvironmentDistanceCulling()
         const bool bFoliageClutter = (Pair.Key == FName("SM_DryGrassClump") || Pair.Key == FName("SM_DenseBrush") || Pair.Key == FName("SM_Cornfield"));
         ApplyToHism(Pair.Value, bFoliageClutter);
     }
-    ApplyToHism(BulletPockmarkOuterMesh, true);
-    ApplyToHism(BulletPockmarkCoreMesh, true);
     ApplyToHism(BlastCraterMesh, true);
 
     // Sync world-placed PCG / NaturalValley foliage HISM components with fog horizon & VSM guardrails

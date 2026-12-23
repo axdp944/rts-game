@@ -134,8 +134,7 @@ struct FRiverfrontBulletHit
 
 struct FRiverfrontBulletPockmark
 {
-    FTransform OuterTransform;
-    FTransform CoreTransform;
+    TWeakObjectPtr<UDecalComponent> Decal;
     FVector2D PosMetres = FVector2D::ZeroVector;
     double CreatedAt = 0.0;
 };
@@ -163,8 +162,10 @@ public:
     bool IsNaturalValleyArid() const { return bNaturalValleyArid; }
     double GetSandboxSize() const { return SandboxSize; }
     const FBox2D& GetPlayableBounds() const { return PlayableBounds; }
+    TConstArrayView<FBox2D> GetLowCoverBounds() const { return LowCover; }
     bool HasNoObstacles() const { return Obstacles.IsEmpty() && LowCover.IsEmpty(); }
     float SurfaceZ(FVector2D Position) const;
+    bool CanTraverse(FVector2D From, FVector2D To, float Clearance) const;
     bool CanMoveTo(FVector2D Position, float Clearance) const;
     bool HasClearShot(FVector2D Origin, FVector2D Target) const;
     bool IsInDirectionalCover(FVector2D DefenderPos, FVector2D AttackerPos) const;
@@ -224,6 +225,7 @@ public:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+    bool IsWalkableTerrain(FVector2D Position) const;
     static float RiverCenter(float Y);
     static float RiverHalfWidth(float Y);
     static float Height(float X, float Y);
@@ -328,18 +330,17 @@ private:
     TMap<FName, TObjectPtr<UHierarchicalInstancedStaticMeshComponent>> SandboxCustomMeshBatches;
 
     UPROPERTY()
-    TObjectPtr<UHierarchicalInstancedStaticMeshComponent> BulletPockmarkOuterMesh;
+    TObjectPtr<UMaterialInterface> BulletImpactMaterial;
 
     UPROPERTY()
-    TObjectPtr<UHierarchicalInstancedStaticMeshComponent> BulletPockmarkCoreMesh;
+    TArray<TObjectPtr<UDecalComponent>> FreeImpactDecals;
 
     UPROPERTY()
     TObjectPtr<UHierarchicalInstancedStaticMeshComponent> BlastCraterMesh;
 
-    void RebuildBulletPockmarks();
+    void ReleaseImpactDecal(const FRiverfrontBulletPockmark& Mark);
     TArray<FRiverfrontBulletPockmark> BulletPockmarks;
     double NextPockmarkCleanupAt = 0.0;
-    int32 BulletPockmarkCount = 0;
     int32 BlastCraterCount = 0;
 
     ERiverfrontMapKind MapKind = ERiverfrontMapKind::Riverfront;

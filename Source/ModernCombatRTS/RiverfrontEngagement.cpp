@@ -18,22 +18,37 @@ int32 ARiverfrontController::GetActiveCount(ERiverfrontSide Side) const
 
 void ARiverfrontController::IssueAttack(ARiverfrontUnit& Target)
 {
-    if (Selected && Selected->IsMortar())
+    PruneInvalidSelections();
+    bool bAnyOrdered = false;
+    for (ARiverfrontUnit* Unit : SelectedUnits)
     {
-        RequestMortarFire(Target.GetGroundPosition());
-        return;
+        if (!Unit || !Unit->IsAlive() || Unit->IsEmbarked())
+        {
+            continue;
+        }
+        if (Unit->IsMortar())
+        {
+            RequestMortarFire(Target.GetGroundPosition());
+            bAnyOrdered = true;
+            continue;
+        }
+        if (Unit->OrderAttack(Target))
+        {
+            bAnyOrdered = true;
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_ATTACK_ORDER attacker=%s target=%s"),
+                *Unit->GetCallsign(), *Target.GetCallsign());
+        }
     }
-    if (Selected && Selected->OrderAttack(Target))
+    if (bAnyOrdered)
     {
         Notice.Reset();
-        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_ATTACK_ORDER attacker=%s target=%s"),
-            *Selected->GetCallsign(), *Target.GetCallsign());
     }
 }
 
 void ARiverfrontController::StopSelected()
 {
-    if (!bOperational && Selected)
+    PruneInvalidSelections();
+    if (!bOperational && !SelectedUnits.IsEmpty())
     {
         bBoundOrderMode = false;
         bFragOrderMode = false;
@@ -41,13 +56,20 @@ void ARiverfrontController::StopSelected()
         bSuppressOrderMode = false;
         bAT4OrderMode = false;
         bCASZoneOrderMode = false;
-        Selected->StopOrders();
-        if (Selected->IsMortar())
+        for (ARiverfrontUnit* Unit : SelectedUnits)
         {
-            CancelMortarMission();
-            if (MortarMode == ERiverfrontMortarMode::Attached)
+            if (!Unit)
             {
-                MortarSupportSquad.Reset();
+                continue;
+            }
+            Unit->StopOrders();
+            if (Unit->IsMortar())
+            {
+                CancelMortarMission();
+                if (MortarMode == ERiverfrontMortarMode::Attached)
+                {
+                    MortarSupportSquad.Reset();
+                }
             }
         }
         Notice.Reset();
@@ -3867,7 +3889,8 @@ void ARiverfrontController::RunInfantryArtCapture()
     }
     else
     {
-        Selected = Units[2];
+        // Hold-fire sandbox starts with just one squad per side.
+        Selected = Units[IsSandboxMode() ? 0 : 2];
         ReviewSoldier = Reviews[CaptureStage];
     }
     const FVector Subject = Selected->SoldierDisplayPosition(ReviewSoldier) / 100.0;
@@ -3875,7 +3898,8 @@ void ARiverfrontController::RunInfantryArtCapture()
     bLowAngle = true;
     Zoom = 0.026;
     UpdateCamera(0.0f, true);
-    if (CaptureTime >= 1.7 + CaptureStage * 1.14)
+    const double Warmup = IsSandboxMode() ? 6.0 : 1.7;
+    if (CaptureTime >= Warmup + CaptureStage * 1.14)
     {
         Capture(bOpfor ? FString::Printf(TEXT("opfor-%02d"), ReviewSoldier + 1) : FString(Filenames[CaptureStage]));
         ++CaptureStage;

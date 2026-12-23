@@ -5,138 +5,80 @@
 
 namespace
 {
-constexpr double Cell = 3.0;
-
-struct FNavGrid
+struct FRouteNode
 {
-    double MinX = -129.0;
-    double MinY = -100.0;
-    int32 Width = 83;
-    int32 Height = 56;
+    double Cost = TNumericLimits<double>::Max();
+    FIntPoint Parent = FIntPoint::ZeroValue;
+    bool bClosed = false;
+};
 
-    FVector2D ToWorld(int32 Index) const
-    {
-        return FVector2D(MinX + (Index % Width) * Cell, MinY + (Index / Width) * Cell);
-    }
-
-    int32 ClosestCell(const ARiverfrontEnvironment& Environment, FVector2D Position, float Clearance, int32 SearchRadius) const
-    {
-        const int32 X = FMath::Clamp(FMath::RoundToInt((Position.X - MinX) / Cell), 0, Width - 1);
-        const int32 Y = FMath::Clamp(FMath::RoundToInt((Position.Y - MinY) / Cell), 0, Height - 1);
-        int32 Result = INDEX_NONE;
-        double Best = TNumericLimits<double>::Max();
-        for (int32 Row = FMath::Max(0, Y - SearchRadius); Row <= FMath::Min(Height - 1, Y + SearchRadius); ++Row)
-        {
-            for (int32 Col = FMath::Max(0, X - SearchRadius); Col <= FMath::Min(Width - 1, X + SearchRadius); ++Col)
-            {
-                const int32 I = Col + Row * Width;
-                const FVector2D Candidate = ToWorld(I);
-                const double Distance = FVector2D::DistSquared(Candidate, Position);
-                if (Distance < Best && Environment.CanMoveTo(Candidate, Clearance))
-                {
-                    Result = I;
-                    Best = Distance;
-                }
-            }
-        }
-        return Result;
-    }
+struct FFrontierEntry
+{
+    FIntPoint Cell;
+    double Score;
+    bool operator<(const FFrontierEntry& Other) const { return Score < Other.Score; }
 };
 }
 
 TArray<FVector2D> FindRiverfrontPath(const ARiverfrontEnvironment& Environment,
-    FVector2D Start, FVector2D Destination, float Clearance)
+    FVector2D Start, FVector2D Destination, float Clearance, int32 MaxExpanded)
 {
-    if (!Environment.CanMoveTo(Destination, Clearance))
-    {
-        return {};
-    }
-    if (Environment.IsSandbox() && Environment.HasNoObstacles())
-    {
-        return {Destination};
-    }
+    if (!Environment.CanMoveTo(Destination, Clearance)) return {};
+    if (Environment.CanTraverse(Start, Destination, Clearance)) return {Destination};
 
-    const FBox2D& Bounds = Environment.GetPlayableBounds();
-    FNavGrid Grid;
-    Grid.MinX = Bounds.Min.X;
-    Grid.MinY = Bounds.Min.Y;
-    Grid.Width = FMath::Max(4, FMath::CeilToInt((Bounds.Max.X - Bounds.Min.X) / Cell) + 1);
-    Grid.Height = FMath::Max(4, FMath::CeilToInt((Bounds.Max.Y - Bounds.Min.Y) / Cell) + 1);
-
-    const int32 First = Grid.ClosestCell(Environment, Start, Clearance, 2);
-    const int32 Goal = Grid.ClosestCell(Environment, Destination, Clearance, 2);
-    if (First == INDEX_NONE || Goal == INDEX_NONE)
+    // Center the lattice on the actual starting point, including for short moves
+    // between adjacent walls. Only allocate cells reached by this search.
+    const double Step = Clearance < 0.5f ? 0.75 : 1.5;
+    auto World = [&](FIntPoint P) { return Start + FVector2D(P.X * Step, P.Y * Step); };
+    TMap<FIntPoint, FRouteNode> Nodes;
+    TArray<FFrontierEntry> Open;
+    Nodes.Add(FIntPoint::ZeroValue).Cost = 0;
+    Open.Add({FIntPoint::ZeroValue, 0.0});
+    while (!Open.IsEmpty() && MaxExpanded > 0)
     {
-        return {};
-    }
-
-    TArray<double> Cost;
-    TArray<int32> Parent;
-    TArray<int32> Open = {First};
-    TBitArray<> Closed(false, Grid.Width * Grid.Height);
-    Cost.Init(TNumericLimits<double>::Max(), Grid.Width * Grid.Height);
-    Parent.Init(INDEX_NONE, Grid.Width * Grid.Height);
-    Cost[First] = 0.0;
-
-    const FVector2D GoalPosition = Grid.ToWorld(Goal);
-    while (!Open.IsEmpty())
-    {
-        int32 BestIndex = 0;
-        double BestScore = TNumericLimits<double>::Max();
-        for (int32 I = 0; I < Open.Num(); ++I)
+        FFrontierEntry Entry;
+        Open.HeapPop(Entry, EAllowShrinking::No);
+        const FIntPoint Cell = Entry.Cell;
+        FRouteNode& Node = Nodes.FindChecked(Cell);
+        if (Node.bClosed) continue;
+        Node.bClosed = true;
+        --MaxExpanded;
+        const double Cost = Node.Cost;
+        const FVector2D Here = World(Cell);
+        if (FVector2D::DistSquared(Here, Destination) <= FMath::Square(2.0 * Step)
+            && Environment.CanTraverse(Here, Destination, Clearance))
         {
-            const int32 Candidate = Open[I];
-            const double Score = Cost[Candidate] + FVector2D::Distance(Grid.ToWorld(Candidate), GoalPosition);
-            if (Score < BestScore)
+            TArray<FVector2D> Route;
+            Route.Add(Destination);
+            // Pull the route taut without ever replacing a corner with a blocked chord.
+            FVector2D Previous = Here;
+            for (FIntPoint P = Cell; P != FIntPoint::ZeroValue; )
             {
-                BestScore = Score;
-                BestIndex = I;
+                P = Nodes.FindChecked(P).Parent;
+                if (!Environment.CanTraverse(World(P), Route.Last(), Clearance))
+                {
+                    Route.Add(Previous);
+                }
+                Previous = World(P);
             }
+            Algo::Reverse(Route);
+            return Route;
         }
-        const int32 Current = Open[BestIndex];
-        Open.RemoveAtSwap(BestIndex);
-        if (Current == Goal)
+        for (int32 Y = -1; Y <= 1; ++Y)
         {
-            TArray<FVector2D> Result;
-            Result.Add(Destination);
-            for (int32 Node = Goal; Node != First; Node = Parent[Node])
+            for (int32 X = -1; X <= 1; ++X)
             {
-                Result.Add(Grid.ToWorld(Node));
-            }
-            Algo::Reverse(Result);
-            return Result;
-        }
-        Closed[Current] = true;
-        const int32 X = Current % Grid.Width;
-        const int32 Y = Current / Grid.Width;
-        for (int32 DY = -1; DY <= 1; ++DY)
-        {
-            for (int32 DX = -1; DX <= 1; ++DX)
-            {
-                const int32 NX = X + DX;
-                const int32 NY = Y + DY;
-                if ((DX == 0 && DY == 0) || NX < 0 || NX >= Grid.Width || NY < 0 || NY >= Grid.Height)
-                {
-                    continue;
-                }
-                const int32 Next = NX + NY * Grid.Width;
-                if (Closed[Next] || !Environment.CanMoveTo(Grid.ToWorld(Next), Clearance))
-                {
-                    continue;
-                }
-                if (DX != 0 && DY != 0 &&
-                    (!Environment.CanMoveTo(Grid.ToWorld(NX + Y * Grid.Width), Clearance) ||
-                     !Environment.CanMoveTo(Grid.ToWorld(X + NY * Grid.Width), Clearance)))
-                {
-                    continue;
-                }
-                const double NewCost = Cost[Current] + ((DX != 0 && DY != 0) ? Cell * UE_SQRT_2 : Cell);
-                if (NewCost < Cost[Next])
-                {
-                    Parent[Next] = Current;
-                    Cost[Next] = NewCost;
-                    Open.AddUnique(Next);
-                }
+                if (!X && !Y) continue;
+                const FIntPoint Next = Cell + FIntPoint(X, Y);
+                const double Candidate = Cost + Step * (X && Y ? UE_SQRT_2 : 1.0);
+                const FRouteNode* Known = Nodes.Find(Next);
+                if (Known && (Known->bClosed || Known->Cost <= Candidate)) continue;
+                const FVector2D Point = World(Next);
+                if (!Environment.CanTraverse(Here, Point, Clearance)) continue;
+                FRouteNode& Neighbor = Nodes.FindOrAdd(Next);
+                Neighbor.Cost = Candidate;
+                Neighbor.Parent = Cell;
+                Open.HeapPush(FFrontierEntry{Next, Candidate + FVector2D::Distance(Point, Destination)});
             }
         }
     }

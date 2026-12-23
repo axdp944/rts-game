@@ -4,6 +4,7 @@
 #include "Components/PrimitiveComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "EngineUtils.h"
 #include "RiverfrontAtmosphericFog.h"
 #include "RiverfrontEnvironment.h"
 #include "RiverfrontNavigation.h"
@@ -355,7 +356,43 @@ bool ARiverfrontUnit::OrderMoveToCover(FVector2D Destination, FVector2D FacingDi
     {
         return false;
     }
-    if (!PlanMove(Destination))
+    // Account for orders already in flight. When another squad is committed
+    // to this face, prefer a free section of the same defensive line.
+    bool bPlanned = false;
+    if (Environment && IsInfantry() && !bNaturalCover && !FacingDir.IsNearlyZero())
+    {
+        auto IsCommitted = [&](FVector2D Center)
+        {
+            for (TActorIterator<ARiverfrontUnit> It(GetWorld()); It; ++It)
+            {
+                const ARiverfrontUnit* Other = *It;
+                if (Other == this || Other->Side != Side || !Other->IsInfantry()
+                    || !Other->IsAlive() || Other->IsEmbarked()) continue;
+                if (Other->Path.IsValidIndex(Other->NextPoint))
+                {
+                    if (Other->bHasOrderedCoverFacing && Other->Path.Last().Equals(Center, 0.5)) return true;
+                }
+                else if (Other->Soldiers.ContainsByPredicate([Center](const FRiverfrontSoldierVisual& S)
+                {
+                    return S.CoverSlot && S.bFrontRank && S.CoverFace.Equals(Center, 0.1);
+                })) return true;
+            }
+            return false;
+        };
+        FBox2D Barrier;
+        FVector2D Alternate, Normal, Along;
+        double Length = 0.0;
+        if (IsCommitted(Destination)
+            && Environment->FindAlternateCoverWallNear(Destination, FacingDir, Destination, 7.5,
+                Barrier, Alternate, Normal, Along, Length)
+            && FVector2D::DotProduct(Normal, FacingDir.GetSafeNormal()) < -0.9
+            && FMath::Abs(FVector2D::DotProduct(Alternate - Destination, Normal)) < 2.0
+            && FVector2D::Distance(Alternate, Destination) <= 8.0 && !IsCommitted(Alternate))
+        {
+            bPlanned = PlanMove(Alternate);
+        }
+    }
+    if (!bPlanned && !PlanMove(Destination))
     {
         return false;
     }
@@ -412,7 +449,7 @@ bool ARiverfrontUnit::OrderBoundMove(FVector2D Destination)
             PathStart = GroundPosition + WallNormal * 0.45;
         }
     }
-    TArray<FVector2D> Route = FindRiverfrontPath(*Environment, PathStart, Destination, 0.95f);
+    TArray<FVector2D> Route = FindRiverfrontPath(*Environment, PathStart, Destination, 0.35f);
     if (Route.IsEmpty())
     {
         return false;
@@ -680,7 +717,9 @@ bool ARiverfrontUnit::PlanMove(FVector2D Destination)
         NextPoint = 0;
         return true;
     }
-    const float Clearance = (IsHumvee() || IsTechnical()) ? 1.32f : ((IsVehicle() || IsMortar()) ? 1.55f : 0.95f);
+    // The infantry anchor must fit at the .64 m standoff offered by the
+    // cover cursor. Each soldier resolves the rest of the footprint locally.
+    const float Clearance = (IsHumvee() || IsTechnical()) ? 1.32f : ((IsVehicle() || IsMortar()) ? 1.55f : 0.35f);
     TArray<FVector2D> NewPath = FindRiverfrontPath(*Environment, GroundPosition, Destination, Clearance);
     if (NewPath.IsEmpty())
     {
@@ -1219,6 +1258,17 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
         return;
     }
 
+    if (IsInfantry() && Path.IsValidIndex(NextPoint))
+    {
+        const FVector2D ToCorner = Path[NextPoint] - GroundPosition;
+        const double Distance = ToCorner.Size();
+        // Ease into stops and take sharp bends more slowly than straight legs.
+        const bool bLast = NextPoint + 1 == Path.Num();
+        const double Alignment = bLast ? -1.0 : FVector2D::DotProduct(ToCorner.GetSafeNormal(),
+            (Path[NextPoint + 1] - Path[NextPoint]).GetSafeNormal());
+        const double CornerScale = bLast ? 0.22 : 0.74 + 0.26 * Alignment;
+        SquadSpeed *= FMath::Lerp(CornerScale, 1.0, FMath::SmoothStep(0.0, 1.7, Distance));
+    }
     const double Speed = IsApache() ? (bAIControlledAsset ? 18.5 : 15.0) : (IsBlackHawk() ? 13.5 : (IsHumvee() ? 12.5 : (IsVehicle() ? 9.2 : (IsMortar() ? 4.4 : SquadSpeed))));
     const bool bHoldForDoors = IsBlackHawk() && (PendingBoardingSquad.IsValid() || bBlackHawkPendingUnload || BlackHawkDoorSlide > 0.05);
     double Step = bHoldForDoors ? 0.0 : DeltaSeconds * Speed;
@@ -1240,7 +1290,7 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
         {
             Direction = ToPoint / Distance;
             GroundPosition += Direction * Step;
-                Step = 0;
+            Step = 0;
         }
     }
     if (!Direction.IsNearlyZero())

@@ -2,23 +2,23 @@
 
 ## Unit and ability tradeoffs
 
-When proposing or reviewing a unit, ability, or mode, define the decision it gives the player. For each choice, state its concrete benefit, what the player gives up or risks, and a plausible game situation in which it is the better pick. Name the observable behavior that delivers the benefit. Access restrictions, labels, or small stat differences are insufficient unless they change a decision the player actually faces.
-
-Compare choices in the same scenario. Describe who controls the action, what resources or unit commitments change, and what happens when conditions go wrong. If one choice is routinely better or another mainly removes options, revise the design before treating it as ready. Use the charter and source research to explain why the tradeoff fits the unit’s role.
+- When proposing or reviewing a unit, ability, or mode, name the player decision: its observable benefit, what is given up or risked, and a concrete scenario where it beats alternatives.
+- Compare options in the same scenario. If one choice is routinely dominant or mainly removes options, revise it before calling it ready.
 
 ## Game model references and revision notes
 
-When you create or revise a game model, archive the references and review artifacts as part of the same change.
-
-- Use the model's category under `ReferenceArchive/Riverfront/<model>/`. Create a category for a new model and reuse the existing category for revisions. Preserve the original images, screenshots, sketches, guides, and other reference files supplied for the work. Record external sources such as YouTube with their URLs and relevant timestamps. Save useful review screenshots or previews produced during the work in the same category.
-- Update `ReferenceArchive/Riverfront/manifest.csv` for each archived media file with its category, section, relative path, original source, byte size, and SHA-256 checksum. Link the model's gallery or source notes from [the model reference index](docs/riverfront-model-references.md). Use workspace paths for archived files so the records still work after temporary attachments or build outputs disappear.
-- Add or update a brief Markdown note under `docs/model-notes/` and link it from the index. Record what changed and why, which references informed key choices, where the model and its source or import tools live, and what was reviewed. Include any relevant limitations, intentional simplifications, or follow-up ideas. Credit sources when known and identify any reference material used directly in the asset.
-- Keep the index and revision notes in Git. Keep media in the existing ignored local archive and include the gallery and note links in the handoff.
+- Keep binary reference and review media in the ignored local `ReferenceArchive/Riverfront/<model>/` folder; never commit large media to Git.
+- Write a brief note under `docs/model-notes/` for finalized model additions or major revisions. Update `ReferenceArchive/Riverfront/manifest.csv` and [the model reference index](docs/riverfront-model-references.md) when archiving new external references or closing a model milestone (not on intermediate look-dev iterations).
 
 ## Unit voice preservation
 
-All unit voice settings — stored Gemini `voice_id`s, Qwen3-TTS speaker/prompt profiles, and radio/handset DSP parameters — are locked in [Tools/RiverfrontAudio/voice_profiles.json](Tools/RiverfrontAudio/voice_profiles.json).
+- All unit voice settings (Gemini `voice_id`s, Qwen3-TTS profiles, radio/handset DSP parameters) are locked in [Tools/RiverfrontAudio/voice_profiles.json](Tools/RiverfrontAudio/voice_profiles.json).
+- Reuse an existing unit's exact locked settings unchanged. Never call `voices.create()` for an existing unit or silently fall back to another voice—fail loudly instead.
+- Record any newly created voiced character or unit in `Tools/RiverfrontAudio/voice_profiles.json` in the same change.
 
-- Whenever adding or revising dialogue for an existing unit, load and reuse that unit's exact locked voice settings unchanged so additions sound like the same person.
-- Never call `voices.create()` for an existing unit or silently fall back to a different built-in voice if a locked voice fails to resolve; fail loudly and resolve the issue instead.
-- If a brand-new voiced character or unit is created, record its final `voice_id`, prompt/speaker settings, and DSP configuration in `Tools/RiverfrontAudio/voice_profiles.json` as part of the same change.
+## Workspace skills
+
+User-invoked skills under `.agents/skills/` (loaded on request, not always-on):
+
+- `nano-coding` ([SKILL.md](.agents/skills/nano-coding/SKILL.md)): lean code structure, tight blast-radius edits, reuse before abstraction, and exact trust boundaries.
+- `rts-gaming-skill` ([SKILL.md](.agents/skills/rts-gaming-skill/SKILL.md)): deterministic proof captures, contact-sheet look-dev, Blender `--python-exit-code 1` hygiene, exact A/V parity, and one-call QA.

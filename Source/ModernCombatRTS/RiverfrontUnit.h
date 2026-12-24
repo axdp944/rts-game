@@ -22,6 +22,8 @@ enum class ERiverfrontUnitType : uint8 { Infantry, Armor, Humvee, Mortar, BlackH
 enum class ERiverfrontThrowKind : uint8 { Frag, Smoke };
 enum class ERiverfrontOpforPosture : uint8 { Patrol, SeekCover, Defend, FixAndSuppress, Flank, Assault, ChargePosition, Fallback, SeizeCasualty };
 enum class ERiverfrontCommanderIntent : uint8 { Advance, Hold, Extract };
+enum class ERiverfrontAttackPosture : uint8 { Defensive, Tactical };
+enum class ERiverfrontFlankPhase : uint8 { None, SmokeWait, Crossing, FlankBurst };
 
 struct FRiverfrontTechnicalDamage
 {
@@ -41,6 +43,14 @@ struct FRiverfrontTechnicalDamage
     {
         return (bFlatTire[0] ? 1 : 0) + (bFlatTire[1] ? 1 : 0) + (bFlatTire[2] ? 1 : 0) + (bFlatTire[3] ? 1 : 0);
     }
+};
+
+struct FRiverfrontHitVocalEvent
+{
+    FVector WorldPosCm = FVector::ZeroVector;
+    bool bKilled = false;
+    bool bIncapacitated = false;
+    bool bExplosive = false;
 };
 
 UCLASS()
@@ -153,6 +163,10 @@ public:
     bool CanDirectFire(const ARiverfrontUnit& Target) const;
     bool CanSoldierFireAt(int32 SoldierIndex, const ARiverfrontUnit& Target) const;
     bool CanSoldierFireAtPoint(int32 SoldierIndex, FVector2D TargetGround, bool bTargetAircraft = false) const;
+    bool IsSoldierExposedToSmallArmsFrom(int32 SoldierIndex, const ARiverfrontUnit& Shooter) const;
+    void GetSoldiersExposedToSmallArmsFrom(const ARiverfrontUnit& Shooter, TArray<int32>& OutIndices) const;
+    void DebugInflictProofKIA(int32 SoldierIndex);
+    void DebugSnapSoldierWorldPosForProof(int32 SoldierIndex, FVector2D WorldPos, float ProneBlend = 0.0f);
     int32 FireAt(const ARiverfrontUnit& Target, double Now);
     bool IsVolleyReady(double Now) const;
     void DeferVolleyCooldown(double Now, double DelaySeconds);
@@ -166,6 +180,7 @@ public:
     void AdvanceAutomaticBurst(double NextAt);
     bool TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Source, bool bExplosive = false,
         ERiverfrontDamageClass DamageClass = ERiverfrontDamageClass::SmallArms);
+    void ConsumePendingHitVocalEvents(TArray<FRiverfrontHitVocalEvent>& OutEvents);
     const FRiverfrontTechnicalDamage& GetTechnicalDamage() const { return TechnicalDamage; }
     FString GetTechnicalDamageStatus() const;
     bool IsTechnical() const { return Type == ERiverfrontUnitType::Technical; }
@@ -187,6 +202,33 @@ public:
     // Autonomous US "Man Down!" Battle Drill, Soldier Accountability, & Commander Support
     void SetCommanderIntent(ERiverfrontCommanderIntent NewIntent) { CommanderIntent = NewIntent; }
     ERiverfrontCommanderIntent GetCommanderIntent() const { return CommanderIntent; }
+    // US Infantry Persistent Posture (Defensive / Tactical) — independent from one-shot lifecycle Actions!
+    ERiverfrontAttackPosture GetAttackPosture() const { return AttackPosture; }
+    void SetAttackPosture(ERiverfrontAttackPosture NewPosture, double Now);
+    static const TCHAR* AttackPostureLabel(ERiverfrontAttackPosture Posture);
+    // US Infantry Action: Fire and Maneuver (Alpha suppresses, optional smoke, Bravo flanks -> opening bonus-damage FlankBurst -> ends!)
+    bool OrderFireAndManeuver(double Now, ARiverfrontUnit* PreferredThreat, FString& OutReason);
+    void CancelFireAndManeuver();
+    bool IsFireAndManeuverActive() const { return FlankPhase != ERiverfrontFlankPhase::None; }
+    bool IsFlankBurstActive(double Now) const { return FlankPhase == ERiverfrontFlankPhase::FlankBurst && Now < FlankBurstUntil; }
+    double GetFlankBurstRemaining(double Now) const { return IsFlankBurstActive(Now) ? FMath::Max(0.0, FlankBurstUntil - Now) : 0.0; }
+    bool AdvanceFlankBurst(double Now, ARiverfrontUnit*& OutTarget);
+    ERiverfrontFlankPhase GetFlankPhase() const { return FlankPhase; }
+    bool IsFlankSplitActive() const { return bFlankTeamSplit; }
+    bool IsFlankCrossing() const { return bFlankTeamSplit && FlankPhase == ERiverfrontFlankPhase::Crossing; }
+    bool IsFlankSmokeWait() const { return bFlankTeamSplit && FlankPhase == ERiverfrontFlankPhase::SmokeWait; }
+    bool HasFlankSmokeCover() const { return bFlankHasSmokeCover; }
+    bool HasFlankCombinedBoost(double Now) const { return bFlankHasSmokeCover && (IsFlankCrossing() || Now < FlankMoveBoostUntil); }
+    FVector2D GetFlankGoalPos() const { return FlankGoalPos; }
+    FVector2D GetFlankSmokeTarget() const { return FlankSmokeTarget; }
+    bool HasElevatedShooter() const;
+    int32 CountAngleSeekingSoldiers() const;
+    void ClearAttackPostureManeuver();
+    void UpdateAttackPosture(double Now, float DeltaSeconds, ARiverfrontUnit* ThreatUnit);
+    void LogPostureAudit(const TCHAR* StageLabel, FVector2D CoverCenter, FVector2D ToThreat, int32& OutPerchZOk, int32& OutNoFrontOk, int32& OutNoTreadmillOk) const;
+    bool GetClimbingProgress(int32& OutPhase, double& OutProgress) const;
+    FVector2D GetEffectiveTeamAnchor(ERiverfrontTeam Team) const;
+    bool IsTeamCurrentlyMoving(ERiverfrontTeam Team) const;
     bool IsInCasualtyPerimeter() const { return bCasualtyPerimeterActive; }
     FVector2D GetCasualtyPerimeterCenter() const { return CasualtyPerimeterCenter; }
     bool ConsumePendingAutoCasualtySmoke(FVector2D& OutCenter);
@@ -250,6 +292,9 @@ public:
     bool IsSoldierMedicBusy(int32 Index) const { return bRenderingAid && Index == AidMedicIndex; }
     bool IsSoldierInMelee(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bInMelee; }
     bool IsSoldierVaulting(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bVaulting; }
+    bool IsSoldierOnElevatedWreck(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bOnElevatedWreck; }
+    void DebugMarkRecentlyFiringForProof(double Now) { LastCombatShotAt = Now; }
+    void DebugSetFlankBurstForProof(double Until) { FlankPhase = ERiverfrontFlankPhase::FlankBurst; FlankBurstUntil = Until; }
     bool IsAnySoldierInMelee() const;
     bool HasFreeNonMeleeSoldiers() const;
     int32 FindSafeFireTargetSoldier(FVector2D ShooterPos, const ARiverfrontUnit& AttackerSquad) const;
@@ -276,6 +321,7 @@ public:
     const FString& GetCallsign() const { return Callsign; }
     bool IsAlive() const { return Combat.IsAlive(); }
     ERiverfrontSide GetSide() const { return Side; }
+    ERiverfrontUnitType GetUnitType() const { return Type; }
     FVector2D GetGroundPosition() const { return GroundPosition; }
     const FRiverfrontCombatState& GetCombat() const { return Combat; }
     ARiverfrontUnit* GetAttackTarget() const { return AttackTarget; }
@@ -596,9 +642,27 @@ private:
     double AidProgress = 0.0;
     bool bAidMedicArrived = false;
     ERiverfrontCommanderIntent CommanderIntent = ERiverfrontCommanderIntent::Advance;
+    ERiverfrontAttackPosture AttackPosture = ERiverfrontAttackPosture::Defensive;
+    ERiverfrontFlankPhase FlankPhase = ERiverfrontFlankPhase::None;
+    bool bFlankTeamSplit = false;
+    FVector2D FlankGoalPos = FVector2D::ZeroVector;
+    FVector2D FlankGoalFacing = FVector2D(1.0, 0.0);
+    FVector2D FlankSmokeTarget = FVector2D::ZeroVector;
+    TArray<FVector2D> FlankRoute;
+    int32 FlankRouteIndex = 0;
+    bool bFlankHasSmokeCover = false;
+    double FlankDashStartAt = 0.0;
+    double FlankMoveBoostUntil = 0.0;
+    double FlankBurstUntil = 0.0;
+    double FlankBurstNextVolleyAt = 0.0;
+    double FireAndManeuverCooldownUntil = 0.0;
+    double NextPostureEvalAt = 0.0;
+    double LastThreatSeenAt = -100.0;
+    TWeakObjectPtr<ARiverfrontUnit> FlankTargetUnit;
     bool bCasualtyPerimeterActive = false;
     FVector2D CasualtyPerimeterCenter = FVector2D::ZeroVector;
     bool bPendingAutoCasualtySmoke = false;
+    TArray<FRiverfrontHitVocalEvent> PendingHitVocalEvents;
     double NextAutoSOPCheckAt = 0.0;
     TWeakObjectPtr<ARiverfrontUnit> CasevacTargetSquad;
     FVector2D CasevacHomePos = FVector2D::ZeroVector;

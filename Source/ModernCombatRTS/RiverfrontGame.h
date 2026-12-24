@@ -15,6 +15,7 @@ class ARiverfrontEnvironment;
 class ARiverfrontUnit;
 class USoundAttenuation;
 class USoundBase;
+class UTexture2D;
 
 enum class ERiverfrontMortarMode : uint8 { General, Direct, Attached };
 enum class EMortarRadioEvent : uint8 { Request, Confirm, Away, Adjust, Keep, Lost, ConfirmAdjust, ConfirmKeep, Finish, Hold, Cancel };
@@ -270,6 +271,9 @@ public:
     const FRiverfrontQRFMission& GetQRFMission() const { return QRFMission; }
     void ToggleExtractIntent();
     void SetSelectedCommanderIntent(ERiverfrontCommanderIntent Intent);
+    void CycleSelectedAttackPosture();
+    void SetSelectedAttackPosture(ERiverfrontAttackPosture Posture);
+    void InvokeSelectedFireAndManeuver();
     bool HasAvailableCasevac() const;
     bool HasAvailableQRF() const;
     bool HasAvailableCAS() const;
@@ -389,6 +393,8 @@ private:
     void RunTechnicalCapture();
     void RunOrdnanceCapture();
     void RunVillageCapture();
+    void RunPostureProofCapture();
+    void RunEdgeCaseProofCapture();
     void RunCoverDemoCapture();
     void RunProgressDemoCapture();
     void RunCQCShowcaseCapture();
@@ -442,9 +448,14 @@ private:
     void RunFogProofCapture();
     void UpdateAtmosphericDistanceCulling(double Now);
     void EmitMeleeBark(const FVector& WorldPosCm, const FString& Text, FLinearColor Color, double Now, double Duration = 2.0);
+    float ComputeSmallArmsHitChance(const ARiverfrontUnit& Target, const ARiverfrontUnit& Source, double Now,
+        bool bCover, float CoverSmall, bool bConcealed, float ConcealAimMult, bool bThroughSmoke,
+        int32 ExposedCount, int32 LivingCount, bool bHasElevatedExposed, double TacticalDistM,
+        float VolumeOverride = -1.0f) const;
     void ApplyCombatDamage(ARiverfrontUnit& Target, const ARiverfrontUnit* Source, int32 Damage,
         bool bExplosive = false, ERiverfrontDamageClass DamageClass = ERiverfrontDamageClass::SmallArms);
     void LoadWeaponAudio();
+    void ProcessHitVocalEvents(ARiverfrontUnit& Target, double Now);
     static bool IsSquadDoingWellForVoice(const ARiverfrontUnit& Squad, double Now);
     static bool IsSquadUnderPressureForVoice(const ARiverfrontUnit& Squad, double Now);
     int32 PickSquadVoicePair(const ARiverfrontUnit& Squad, double Now);
@@ -452,7 +463,7 @@ private:
     USoundBase* PlaySpatialTake(const TArray<TObjectPtr<USoundBase>>& Bank, int32& Last,
         const FVector& Position, float Volume, USoundAttenuation* Attenuation);
     void PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverfrontUnit& Target, double Now);
-    int32 PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now);
+    int32 PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, bool bBravoOnly = false);
     void UpdateCombatPresentation(double Now);
     void EmitShot(ARiverfrontUnit& Attacker, const ARiverfrontUnit& Target, int32 SoldierIndex, double Now, int32 AudioVariation = 0);
     void EmitSuppressiveShot(ARiverfrontUnit& Attacker, FVector2D TargetGround, const ARiverfrontUnit* TargetUnit, int32 SoldierIndex, double Now, int32 AudioVariation = 0);
@@ -610,11 +621,33 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<USoundBase>> MeleeDeathSounds;
 
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> USHitWoundedSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> USHitDeathSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> OpforHitWoundedSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> OpforHitDeathSounds;
+
     int32 LastUSMeleeSound = INDEX_NONE;
     int32 LastUSMeleeRescueSound = INDEX_NONE;
     int32 LastOpforMeleeSound = INDEX_NONE;
     int32 LastMeleeGruntSound = INDEX_NONE;
     int32 LastMeleeDeathSound = INDEX_NONE;
+    int32 LastUSHitWoundedSound = INDEX_NONE;
+    int32 LastUSHitDeathSound = INDEX_NONE;
+    int32 LastOpforHitWoundedSound = INDEX_NONE;
+    int32 LastOpforHitDeathSound = INDEX_NONE;
+    double LastUSHitVocalAt = -10.0;
+    double LastOpforHitVocalAt = -10.0;
+    double LastAnyHitVocalAt = -10.0;
+    double HitVocalBusyUntil = -10.0;
+    int32 HitVocalCountUS = 0;
+    int32 HitVocalCountOpfor = 0;
     double LastMeleeVoiceAt = -10.0;
     double LastMeleeGruntAt = -10.0;
     double MeleeVoiceBusyUntil = -10.0;
@@ -709,6 +742,8 @@ private:
     bool bCaptureTechnical = false;
     bool bCaptureOrdnance = false;
     bool bCaptureVillage = false;
+    bool bCapturePostureProof = false;
+    bool bCaptureEdgeCaseProof = false;
     bool bCaptureCoverDemo = false;
     bool bCaptureProgressDemo = false;
     bool bCaptureCQCShowcase = false;
@@ -756,7 +791,14 @@ private:
     void DrawBoardMenu(const ARiverfrontController& Controller);
     void DrawSandboxControls(const ARiverfrontController& Controller);
     void DrawShotEffects(const ARiverfrontController& Controller);
+    void EnsureUnitIconsLoaded();
+    UTexture2D* ResolveUnitIcon(const ARiverfrontUnit& Unit) const;
+    void DrawUnitIconBadge(const ARiverfrontUnit& Unit, FVector2D Center, float Size, bool bSelected, bool bAttackTarget, float PulseTime);
     void Text(const FString& Value, FVector2D Point, FLinearColor Color, float Scale, bool bCentered = false);
+
+    UPROPERTY()
+    TMap<FName, TObjectPtr<UTexture2D>> UnitIconTextures;
+    bool bUnitIconsLoaded = false;
 };
 
 UCLASS()

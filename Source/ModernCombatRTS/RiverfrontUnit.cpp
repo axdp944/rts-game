@@ -322,6 +322,7 @@ bool ARiverfrontUnit::OrderMove(FVector2D Destination)
     {
         return false;
     }
+    ClearAttackPostureManeuver();
     AttackTarget = nullptr;
     bAttackRouteBlocked = false;
     bHasOrderedCoverFacing = false;
@@ -396,6 +397,7 @@ bool ARiverfrontUnit::OrderMoveToCover(FVector2D Destination, FVector2D FacingDi
     {
         return false;
     }
+    ClearAttackPostureManeuver();
     AttackTarget = nullptr;
     bAttackRouteBlocked = false;
     bBoundingOverwatch = false;
@@ -478,6 +480,7 @@ bool ARiverfrontUnit::OrderBoundMove(FVector2D Destination)
         return OrderMove(Destination);
     }
 
+    ClearAttackPostureManeuver();
     BoundFinalDestination = Destination;
     const FVector2D StartDir = SampleBoundTangent(0.0);
     const FVector2D StartRight(-StartDir.Y, StartDir.X);
@@ -696,9 +699,696 @@ void ARiverfrontUnit::TickBoundingOverwatch(double Now, float DeltaSeconds)
 
 FVector ARiverfrontUnit::TeamMarkerPosition(ERiverfrontTeam Team) const
 {
-    const FVector2D Anchor = GetTeamAnchor(Team);
+    const FVector2D Anchor = GetEffectiveTeamAnchor(Team);
     const double Z = Environment ? Environment->SurfaceZ(Anchor) : 2.25;
     return FVector(Anchor.X, Anchor.Y, Z + 2.15) * Centimeters;
+}
+
+const TCHAR* ARiverfrontUnit::AttackPostureLabel(ERiverfrontAttackPosture Posture)
+{
+    switch (Posture)
+    {
+    case ERiverfrontAttackPosture::Defensive: return TEXT("DEFENSIVE");
+    case ERiverfrontAttackPosture::Tactical: return TEXT("TACTICAL");
+    default: return TEXT("DEFENSIVE");
+    }
+}
+
+void ARiverfrontUnit::ClearAttackPostureManeuver()
+{
+    bFlankTeamSplit = false;
+    FlankPhase = ERiverfrontFlankPhase::None;
+    FlankRoute.Reset();
+    FlankRouteIndex = 0;
+    bFlankHasSmokeCover = false;
+    FlankMoveBoostUntil = 0.0;
+    FlankBurstUntil = 0.0;
+    FlankBurstNextVolleyAt = 0.0;
+    FlankTargetUnit.Reset();
+    for (FRiverfrontSoldierVisual& S : Soldiers)
+    {
+        S.bHasAngleSlot = false;
+        S.AngleSlotElevM = 0.0;
+        S.AngleSlotLockUntil = 0.0;
+        S.bSlotSettled = false;
+        S.SlotStuckSec = 0.0;
+        // NEVER zero CurrentElevM or force ClimbPhase=None while physically on/above a wreck hull!
+        // Let UpdateSoldiers execute StepToDismount -> ClimbingDown cleanly off the rear edge.
+        if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ApproachMount)
+        {
+            S.ClimbPhase = FRiverfrontSoldierVisual::EClimbPhase::None;
+        }
+    }
+    if (!bBoundingOverwatch)
+    {
+        TeamAnchors[0] = GroundPosition;
+        TeamAnchors[1] = GroundPosition;
+    }
+}
+
+void ARiverfrontUnit::SetAttackPosture(ERiverfrontAttackPosture NewPosture, double Now)
+{
+    if (AttackPosture == NewPosture)
+    {
+        NextPostureEvalAt = FMath::Min(NextPostureEvalAt, Now);
+        return;
+    }
+    AttackPosture = NewPosture;
+    NextPostureEvalAt = Now;
+    // Posture is independent from Action lifecycle: changing Defensive <-> Tactical NEVER cancels Fire & Maneuver or collapses a split flank!
+    if (NewPosture == ERiverfrontAttackPosture::Defensive)
+    {
+        for (FRiverfrontSoldierVisual& S : Soldiers)
+        {
+            S.bHasAngleSlot = false;
+            S.AngleSlotElevM = 0.0;
+            S.AngleSlotLockUntil = 0.0;
+            S.bSlotSettled = false;
+            S.SlotStuckSec = 0.0;
+            if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ApproachMount)
+            {
+                S.ClimbPhase = FRiverfrontSoldierVisual::EClimbPhase::None;
+            }
+        }
+    }
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_POSTURE_SET unit=%s posture=%s"), *Callsign, AttackPostureLabel(NewPosture));
+}
+
+bool ARiverfrontUnit::OrderFireAndManeuver(double Now, ARiverfrontUnit* PreferredThreat, FString& OutReason)
+{
+    if (!IsAlive() || !IsInfantry() || Side != ERiverfrontSide::Allied || bEmbarked || !Environment)
+    {
+        OutReason = TEXT("Select a living US infantry squad");
+        return false;
+    }
+    if (IsFireAndManeuverActive())
+    {
+        CancelFireAndManeuver();
+        OutReason = TEXT("Fire and Maneuver cancelled");
+        return false;
+    }
+    if (bBoundingOverwatch)
+    {
+        OutReason = TEXT("Squad is currently bounding");
+        return false;
+    }
+    if (bDiggingFoxhole)
+    {
+        OutReason = TEXT("Squad is digging a foxhole");
+        return false;
+    }
+    if (bCasualtyPerimeterActive && CommanderIntent == ERiverfrontCommanderIntent::Extract)
+    {
+        OutReason = TEXT("Squad is extracting casualties");
+        return false;
+    }
+    if (Now < FireAndManeuverCooldownUntil)
+    {
+        OutReason = FString::Printf(TEXT("Fire and Maneuver resetting (%.0fs)"), FMath::CeilToDouble(FireAndManeuverCooldownUntil - Now));
+        return false;
+    }
+    int32 BravoLiving = 0;
+    for (int32 i = 0; i < Soldiers.Num(); ++i)
+    {
+        if (!Soldiers[i].IsDown() && !Soldiers[i].bEvacuated && !Soldiers[i].bCapturedByEnemy
+            && !(bRenderingAid && i == AidMedicIndex)
+            && GetSoldierSpec(i).Team == ERiverfrontTeam::Bravo)
+        {
+            ++BravoLiving;
+        }
+    }
+    if (BravoLiving <= 0)
+    {
+        OutReason = TEXT("Bravo element is down — cannot flank");
+        return false;
+    }
+    ARiverfrontUnit* ThreatUnit = (PreferredThreat && PreferredThreat->IsAlive() && !PreferredThreat->IsEmbarked())
+        ? PreferredThreat : GetEffectiveEngagementTarget();
+    if (!ThreatUnit || !ThreatUnit->IsAlive() || ThreatUnit->IsEmbarked())
+    {
+        OutReason = TEXT("No active enemy target to flank");
+        return false;
+    }
+
+    const FVector2D AlphaStart = GetEffectiveTeamAnchor(ERiverfrontTeam::Alpha);
+    const FVector2D BravoStart = GetEffectiveTeamAnchor(ERiverfrontTeam::Bravo);
+    FVector2D GoalPos, GoalFace, SmokePt;
+    bool bNeedsSmoke = false;
+    if (!Environment->FindFlankCoverPosition(AlphaStart, ThreatUnit->GetGroundPosition(),
+            GoalPos, GoalFace, SmokePt, bNeedsSmoke))
+    {
+        OutReason = TEXT("No viable flanking cover in range");
+        return false;
+    }
+
+    bFlankTeamSplit = true;
+    TeamAnchors[0] = AlphaStart;
+    TeamAnchors[1] = BravoStart;
+    FlankGoalPos = GoalPos;
+    FlankGoalFacing = GoalFace;
+    FlankSmokeTarget = SmokePt;
+    FlankTargetUnit = ThreatUnit;
+    FlankBurstUntil = 0.0;
+    FlankBurstNextVolleyAt = 0.0;
+
+    // Mandatory Alpha base-of-fire suppression (regardless of smoke availability!)
+    FString UnusedReason;
+    if (!OrderSuppressiveFire(ThreatUnit->GetGroundPosition(), ThreatUnit, Now, UnusedReason))
+    {
+        bSuppressingFire = true;
+        SuppressTargetGround = ThreatUnit->GetGroundPosition();
+        SuppressTargetUnit = ThreatUnit;
+        SuppressUntil = Now + 6.5;
+        SuppressReloadUntil = SuppressUntil + 1.8;
+        SuppressNextTickAt = Now;
+        AlertUntil = FMath::Max(AlertUntil, SuppressUntil + 1.5);
+    }
+
+    // Optional finite M18 smoke screen between squad and flank cover
+    bFlankHasSmokeCover = !bNeedsSmoke;
+    if (bNeedsSmoke && SmokeGrenadeCount > 0 && CanThrowSmokeGrenadeNow(Now))
+    {
+        if (OrderThrowSmokeGrenade(SmokePt, Now, UnusedReason))
+        {
+            bFlankHasSmokeCover = true;
+            FlankPhase = ERiverfrontFlankPhase::SmokeWait;
+            FlankDashStartAt = Now + 2.35;
+        }
+        else
+        {
+            FlankPhase = ERiverfrontFlankPhase::SmokeWait;
+            FlankDashStartAt = Now + 0.55;
+        }
+    }
+    else
+    {
+        FlankPhase = ERiverfrontFlankPhase::SmokeWait;
+        FlankDashStartAt = Now + 0.55;
+    }
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_START unit=%s target=%s goal=(%.1f,%.1f) smoke=%d smoke_left=%d posture=%s"),
+        *Callsign, *ThreatUnit->GetCallsign(), GoalPos.X, GoalPos.Y, bFlankHasSmokeCover ? 1 : 0, SmokeGrenadeCount, AttackPostureLabel(AttackPosture));
+    OutReason = FString::Printf(TEXT("%s: Fire & Maneuver — Alpha suppressing, Bravo flanking!"), *Callsign);
+    return true;
+}
+
+void ARiverfrontUnit::CancelFireAndManeuver()
+{
+    if (!IsFireAndManeuverActive())
+    {
+        return;
+    }
+    const bool bIncompleteCrossing = (FlankPhase == ERiverfrontFlankPhase::SmokeWait || FlankPhase == ERiverfrontFlankPhase::Crossing);
+    FlankPhase = ERiverfrontFlankPhase::None;
+    FlankBurstUntil = 0.0;
+    FlankBurstNextVolleyAt = 0.0;
+    FlankRoute.Reset();
+    FlankRouteIndex = 0;
+    bFlankHasSmokeCover = false;
+    bSuppressingFire = false;
+    if (bIncompleteCrossing)
+    {
+        bFlankTeamSplit = false;
+        TeamAnchors[0] = GroundPosition;
+        TeamAnchors[1] = GroundPosition;
+    }
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_CANCELLED unit=%s split=%d"), *Callsign, bFlankTeamSplit ? 1 : 0);
+}
+
+bool ARiverfrontUnit::AdvanceFlankBurst(double Now, ARiverfrontUnit*& OutTarget)
+{
+    OutTarget = nullptr;
+    if (!IsFlankBurstActive(Now) || Now < FlankBurstNextVolleyAt)
+    {
+        return false;
+    }
+    ARiverfrontUnit* Target = FlankTargetUnit.Get();
+    if (!Target || !Target->IsAlive() || Target->IsEmbarked())
+    {
+        Target = GetEffectiveEngagementTarget();
+    }
+    if (!Target || !Target->IsAlive() || Target->IsEmbarked())
+    {
+        return false;
+    }
+    OutTarget = Target;
+    FlankBurstNextVolleyAt = Now + 0.68;
+    return true;
+}
+
+bool ARiverfrontUnit::HasElevatedShooter() const
+{
+    for (const FRiverfrontSoldierVisual& S : Soldiers)
+    {
+        if (!S.IsDown() && !S.bEvacuated && !S.bCapturedByEnemy && (S.bOnElevatedWreck || S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::Perched))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ARiverfrontUnit::GetClimbingProgress(int32& OutPhase, double& OutProgress) const
+{
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    for (const FRiverfrontSoldierVisual& S : Soldiers)
+    {
+        if (S.IsDown() || S.bEvacuated || S.bCapturedByEnemy)
+        {
+            continue;
+        }
+        if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ClimbingUp)
+        {
+            OutPhase = static_cast<int32>(S.ClimbPhase);
+            OutProgress = FMath::Clamp((Now - S.ClimbStartedAt) / 1.15, 0.0, 1.0);
+            return true;
+        }
+        if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ClimbingDown)
+        {
+            OutPhase = static_cast<int32>(S.ClimbPhase);
+            OutProgress = FMath::Clamp((Now - S.ClimbStartedAt) / 0.85, 0.0, 1.0);
+            return true;
+        }
+        if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::Perched)
+        {
+            OutPhase = static_cast<int32>(S.ClimbPhase);
+            OutProgress = 1.0;
+            return true;
+        }
+    }
+    OutPhase = 0;
+    OutProgress = 0.0;
+    return false;
+}
+
+void ARiverfrontUnit::LogPostureAudit(const TCHAR* StageLabel, FVector2D CoverCenter, FVector2D ToThreat,
+    int32& OutPerchZOk, int32& OutNoFrontOk, int32& OutNoTreadmillOk) const
+{
+    OutPerchZOk = 1;
+    OutNoFrontOk = 1;
+    OutNoTreadmillOk = 1;
+    const FVector2D Fwd = ToThreat.GetSafeNormal();
+    for (int32 i = 0; i < Soldiers.Num(); ++i)
+    {
+        const FRiverfrontSoldierVisual& S = Soldiers[i];
+        if (S.IsDown() || S.bEvacuated || S.bCapturedByEnemy || !S.Root)
+        {
+            continue;
+        }
+        const FVector RootW = S.Root->GetComponentLocation() / 100.0;
+        const FVector2D PosXY(RootW.X, RootW.Y);
+        const double FrontDot = FVector2D::DotProduct(PosXY - CoverCenter, Fwd);
+        const bool bPerched = (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::Perched);
+        const double DeckErr = bPerched ? FMath::Abs(RootW.Z - S.ClimbDeckWorldZ) : 0.0;
+        const bool bZOk = !bPerched || (DeckErr <= 0.05);
+        // Strict zero-front-exposure check: NO soldier may sit ahead of the cover mid-line (frontDot > -0.35) unless Bravo is executing FlankAssault!
+        const bool bFrontOk = (FrontDot <= -0.35) || bFlankTeamSplit;
+        const bool bTreadmillOk = !(S.ActiveGaitBlend >= 0.08 && S.NetSpeedMps < 0.22);
+        if (!bZOk) OutPerchZOk = 0;
+        if (!bFrontOk) OutNoFrontOk = 0;
+        if (!bTreadmillOk) OutNoTreadmillOk = 0;
+        UE_LOG(LogTemp, Display,
+            TEXT("RIVERFRONT_POSTURE_AUDIT stage=%s idx=%d climb=%d pos=(%.2f,%.2f) rootZ=%.2f deckZ=%.2f elev=%.2f netSpd=%.2f gait=%.2f settled=%d frontDot=%.2f zOk=%d frontOk=%d tmOk=%d"),
+            StageLabel, i, static_cast<int32>(S.ClimbPhase), PosXY.X, PosXY.Y, RootW.Z,
+            S.ClimbDeckWorldZ, S.CurrentElevM, S.NetSpeedMps, S.ActiveGaitBlend,
+            S.bSlotSettled ? 1 : 0, FrontDot, bZOk ? 1 : 0, bFrontOk ? 1 : 0, bTreadmillOk ? 1 : 0);
+    }
+    UE_LOG(LogTemp, Display,
+        TEXT("RIVERFRONT_POSTURE_SUMMARY stage=%s PERCH_Z_OK=%d NO_FRONT_EXPOSED_OK=%d NO_TREADMILL_OK=%d"),
+        StageLabel, OutPerchZOk, OutNoFrontOk, OutNoTreadmillOk);
+}
+
+int32 ARiverfrontUnit::CountAngleSeekingSoldiers() const
+{
+    int32 Count = 0;
+    for (const FRiverfrontSoldierVisual& S : Soldiers)
+    {
+        if (!S.IsDown() && !S.bEvacuated && !S.bCapturedByEnemy && S.bHasAngleSlot)
+        {
+            ++Count;
+        }
+    }
+    return Count;
+}
+
+FVector2D ARiverfrontUnit::GetEffectiveTeamAnchor(ERiverfrontTeam Team) const
+{
+    if (bBoundingOverwatch || bFlankTeamSplit)
+    {
+        return TeamAnchors[Team == ERiverfrontTeam::Alpha ? 0 : 1];
+    }
+    return GroundPosition;
+}
+
+bool ARiverfrontUnit::IsTeamCurrentlyMoving(ERiverfrontTeam Team) const
+{
+    if (bBoundingOverwatch)
+    {
+        return bBoundTeamMoving && Team == BoundingTeam;
+    }
+    if (bFlankTeamSplit)
+    {
+        return FlankPhase == ERiverfrontFlankPhase::Crossing && Team == ERiverfrontTeam::Bravo;
+    }
+    return NextPoint < Path.Num();
+}
+
+void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiverfrontUnit* ThreatUnit)
+{
+    if (!IsAlive() || !IsInfantry() || Side != ERiverfrontSide::Allied || bEmbarked || !Environment)
+    {
+        return;
+    }
+    if (bBoundingOverwatch || bDiggingFoxhole || (bCasualtyPerimeterActive && CommanderIntent == ERiverfrontCommanderIntent::Extract))
+    {
+        return;
+    }
+    if (NextPoint < Path.Num())
+    {
+        return;
+    }
+
+    // Track last seen live threat so SeekAngles releases cleanly once the sector is clear
+    const bool bHasLiveThreat = ThreatUnit && ThreatUnit->IsAlive() && !ThreatUnit->IsEmbarked();
+    if (bHasLiveThreat)
+    {
+        LastThreatSeenAt = Now;
+    }
+
+    // Mode 1: Defensive Posture (release local tactical angles cleanly when NOT executing Fire & Maneuver)
+    auto ReleaseLocalAngles = [&]()
+    {
+        for (FRiverfrontSoldierVisual& S : Soldiers)
+        {
+            S.bHasAngleSlot = false;
+            S.AngleSlotElevM = 0.0;
+            S.bSlotSettled = false;
+            if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ApproachMount)
+            {
+                S.ClimbPhase = FRiverfrontSoldierVisual::EClimbPhase::None;
+            }
+        }
+    };
+
+    // Lifecycle check: if the maneuvering Bravo element is wiped out, end Fire and Maneuver cleanly!
+    int32 BravoLiving = 0;
+    for (int32 i = 0; i < Soldiers.Num(); ++i)
+    {
+        if (!Soldiers[i].IsDown() && !Soldiers[i].bEvacuated && !Soldiers[i].bCapturedByEnemy
+            && GetSoldierSpec(i).Team == ERiverfrontTeam::Bravo)
+        {
+            ++BravoLiving;
+        }
+    }
+    if (IsFireAndManeuverActive() && BravoLiving <= 0)
+    {
+        FlankPhase = ERiverfrontFlankPhase::None;
+        bFlankTeamSplit = false;
+        FlankBurstUntil = 0.0;
+        bSuppressingFire = false;
+        TeamAnchors[0] = GroundPosition;
+        TeamAnchors[1] = GroundPosition;
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_ENDED unit=%s reason=bravo_down"), *Callsign);
+    }
+
+    // Helper: assign up to 5 soldiers to local tactical angles (elevated wreck deck, side edges, adjacent trees)
+    auto RunSeekAngles = [&](bool bAllowOnlyAlpha)
+    {
+        if (!bHasLiveThreat)
+        {
+            if (Now - LastThreatSeenAt > 4.0)
+            {
+                for (FRiverfrontSoldierVisual& S : Soldiers)
+                {
+                    S.bHasAngleSlot = false;
+                    S.AngleSlotElevM = 0.0;
+                    if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ApproachMount)
+                    {
+                        S.ClimbPhase = FRiverfrontSoldierVisual::EClimbPhase::None;
+                    }
+                }
+            }
+            return;
+        }
+        if (Now < NextPostureEvalAt)
+        {
+            return;
+        }
+        NextPostureEvalAt = Now + 1.8;
+
+        const FVector2D AnchorPos = bAllowOnlyAlpha ? GetEffectiveTeamAnchor(ERiverfrontTeam::Alpha) : GroundPosition;
+        const FVector2D ThreatPos = ThreatUnit->GetGroundPosition();
+        TArray<FVector2D> Occupied;
+        TArray<int32> CandidatesToMove;
+        int32 ActiveElevCount = 0;
+        int32 ActiveAngleCount = 0;
+
+        for (int32 i = 0; i < Soldiers.Num(); ++i)
+        {
+            const FRiverfrontSoldierVisual& S = Soldiers[i];
+            if (S.IsDown() || S.bEvacuated || S.bCapturedByEnemy || S.bInMelee || (bRenderingAid && i == AidMedicIndex))
+            {
+                continue;
+            }
+            const FRiverfrontSoldierSpec& Spec = GetSoldierSpec(i);
+            if (bAllowOnlyAlpha && Spec.Team != ERiverfrontTeam::Alpha)
+            {
+                continue;
+            }
+            // Keep every assigned SeekAngles slot sticky while threat is alive (prevents 5.5s musical-chairs reshuffling!)
+            if (S.bHasAngleSlot)
+            {
+                Occupied.Add(S.AngleSlotWorld);
+                ++ActiveAngleCount;
+                if (S.AngleSlotElevM > 0.05 || S.ClimbPhase != FRiverfrontSoldierVisual::EClimbPhase::None) ++ActiveElevCount;
+                continue;
+            }
+            const bool bClearShot = CanSoldierFireAt(i, *ThreatUnit);
+            if (!bClearShot || !S.bFrontRank)
+            {
+                CandidatesToMove.Add(i);
+            }
+            else
+            {
+                Occupied.Add(GetSoldierWorldPos2D(i));
+            }
+        }
+
+        if (CandidatesToMove.IsEmpty() || ActiveAngleCount >= 5)
+        {
+            return;
+        }
+
+        // Prioritize SAW / Riflemen / Grenadiers who are blocked or stuck in rear prone rank
+        CandidatesToMove.Sort([&](int32 A, int32 B)
+        {
+            const bool ABlocked = !CanSoldierFireAt(A, *ThreatUnit);
+            const bool BBlocked = !CanSoldierFireAt(B, *ThreatUnit);
+            if (ABlocked != BBlocked) return ABlocked;
+            const auto WA = GetSoldierSpec(A).Weapon;
+            const auto WB = GetSoldierSpec(B).Weapon;
+            const bool ASaw = (WA == ERiverfrontSquadWeapon::M249SAW);
+            const bool BSaw = (WB == ERiverfrontSquadWeapon::M249SAW);
+            if (ASaw != BSaw) return ASaw;
+            return A < B;
+        });
+
+        TArray<FRiverfrontAngleCandidate> Slots;
+        Environment->FindLocalAnglePositions(AnchorPos, ThreatPos, Occupied, Slots);
+        int32 Assigned = 0;
+        for (int32 SolIdx : CandidatesToMove)
+        {
+            if (ActiveAngleCount >= 5)
+            {
+                break;
+            }
+            for (int32 c = 0; c < Slots.Num(); ++c)
+            {
+                const FRiverfrontAngleCandidate& Slot = Slots[c];
+                // At most 1 elevated turret-cover perch per wreck to prevent louver crowding/clipping
+                if (Slot.bElevatedWreck && ActiveElevCount >= 1)
+                {
+                    continue;
+                }
+                FRiverfrontSoldierVisual& S = Soldiers[SolIdx];
+                if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ClimbingUp
+                    || S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::Perched
+                    || S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::StepToDismount
+                    || S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ClimbingDown)
+                {
+                    continue;
+                }
+                S.bHasAngleSlot = true;
+                S.AngleSlotWorld = Slot.Position;
+                S.AngleSlotFace = Slot.FacingDir;
+                S.AngleSlotElevM = Slot.bElevatedWreck ? Slot.ElevationM : 0.0;
+                S.AngleSlotLockUntil = Now + 5.5;
+                S.bSlotSettled = false;
+                S.SlotStuckSec = 0.0;
+                if (Slot.bElevatedWreck)
+                {
+                    S.ClimbMountGroundPos = Slot.MountGroundPos;
+                    S.ClimbEdgeDeckPos = Slot.EdgeDeckPos;
+                    S.ClimbPerchPos = Slot.Position;
+                    S.ClimbHullFwd = Slot.HullFwdDir;
+                    S.ClimbDeckWorldZ = Slot.DeckWorldZ;
+                    S.ClimbTurretLeanSign = Slot.TurretLeanSign;
+                    S.ClimbPhase = FRiverfrontSoldierVisual::EClimbPhase::ApproachMount;
+                    ++ActiveElevCount;
+                    // Reserve the mount/dismount ground lane so NO Category B/C slot spawns directly beneath the climber!
+                    for (int32 k = Slots.Num() - 1; k >= 0; --k)
+                    {
+                        if (k != c && !Slots[k].bElevatedWreck
+                            && FVector2D::DistSquared(Slots[k].Position, Slot.MountGroundPos) < FMath::Square(1.45))
+                        {
+                            Slots.RemoveAt(k);
+                            if (k < c) --c;
+                        }
+                    }
+                }
+                ++ActiveAngleCount;
+                ++Assigned;
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_ANGLE_ASSIGN unit=%s soldier=%d pos=(%.2f,%.2f) elev=%.2f elev_slot=%d mount=(%.2f,%.2f) deckZ=%.2f"),
+                    *Callsign, SolIdx, Slot.Position.X, Slot.Position.Y, Slot.ElevationM, Slot.bElevatedWreck ? 1 : 0,
+                    Slot.MountGroundPos.X, Slot.MountGroundPos.Y, Slot.DeckWorldZ);
+                Slots.RemoveAt(c);
+                break;
+            }
+        }
+    };
+
+    // Action takes precedence while active; persistent Posture (Defensive / Tactical) stays active alongside it!
+    if (FlankPhase == ERiverfrontFlankPhase::SmokeWait)
+    {
+        if (bHasLiveThreat)
+        {
+            SuppressTargetGround = ThreatUnit->GetGroundPosition();
+            SuppressTargetUnit = ThreatUnit;
+            if (AttackPosture == ERiverfrontAttackPosture::Tactical)
+            {
+                RunSeekAngles(true);
+            }
+        }
+        if (Now >= FlankDashStartAt)
+        {
+            TArray<FVector2D> Route = FindRiverfrontPath(*Environment, TeamAnchors[1], FlankGoalPos, 0.45f);
+            if (Route.IsEmpty())
+            {
+                Route.Add(FlankGoalPos);
+            }
+            FlankRoute = MoveTemp(Route);
+            FlankRouteIndex = 0;
+            FlankPhase = ERiverfrontFlankPhase::Crossing;
+            bSuppressingFire = true;
+            SuppressUntil = FMath::Max(SuppressUntil, Now + 4.8);
+            SuppressReloadUntil = SuppressUntil + 1.4;
+            AlertUntil = FMath::Max(AlertUntil, SuppressUntil + 2.0);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_CROSSING unit=%s route_pts=%d smoke=%d"),
+                *Callsign, FlankRoute.Num(), bFlankHasSmokeCover ? 1 : 0);
+        }
+        return;
+    }
+
+    if (FlankPhase == ERiverfrontFlankPhase::Crossing)
+    {
+        if (bHasLiveThreat && AttackPosture == ERiverfrontAttackPosture::Tactical)
+        {
+            RunSeekAngles(true);
+        }
+        auto FinishCrossing = [&]()
+        {
+            TeamAnchors[1] = FlankGoalPos;
+            bSuppressingFire = false;
+            SuppressReloadUntil = FMath::Min(SuppressReloadUntil, Now);
+            FlankMoveBoostUntil = Now + 1.5;
+            GroundPosition = (TeamAnchors[0] + TeamAnchors[1]) * 0.5;
+            SetActorLocation(FVector(GroundPosition.X, GroundPosition.Y, Environment->SurfaceZ(GroundPosition)) * Centimeters);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_ARRIVED unit=%s bravo=(%.1f,%.1f)"),
+                *Callsign, TeamAnchors[1].X, TeamAnchors[1].Y);
+            if (bHasLiveThreat)
+            {
+                FlankPhase = ERiverfrontFlankPhase::FlankBurst;
+                FlankBurstUntil = Now + 4.0;
+                FlankBurstNextVolleyAt = Now;
+                AlertUntil = FMath::Max(AlertUntil, Now + 5.0);
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_BURST_START unit=%s target=%s duration=4.0"),
+                    *Callsign, *ThreatUnit->GetCallsign());
+            }
+            else
+            {
+                FlankPhase = ERiverfrontFlankPhase::None;
+                FireAndManeuverCooldownUntil = Now + 2.0;
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_COMPLETE unit=%s posture=%s split=1 reason=no_threat"),
+                    *Callsign, AttackPostureLabel(AttackPosture));
+            }
+        };
+        if (FlankRouteIndex >= FlankRoute.Num())
+        {
+            FinishCrossing();
+        }
+        else
+        {
+            int32 LimpCount = 0;
+            for (int32 i = 0; i < Soldiers.Num(); ++i)
+            {
+                if (Soldiers[i].IsLimping() && GetSoldierSpec(i).Team == ERiverfrontTeam::Bravo) ++LimpCount;
+            }
+            const double Speed = 4.8 * FMath::Max(0.72, 1.0 - 0.14 * LimpCount);
+            const FVector2D Waypoint = FlankRoute[FlankRouteIndex];
+            const FVector2D ToWp = Waypoint - TeamAnchors[1];
+            const double Dist = ToWp.Size();
+            const double Step = Speed * DeltaSeconds;
+            if (Dist <= Step || Dist < 0.25)
+            {
+                TeamAnchors[1] = Waypoint;
+                ++FlankRouteIndex;
+                if (FlankRouteIndex >= FlankRoute.Num())
+                {
+                    FinishCrossing();
+                }
+            }
+            else
+            {
+                TeamAnchors[1] += (ToWp / Dist) * Step;
+            }
+            GroundPosition = (TeamAnchors[0] + TeamAnchors[1]) * 0.5;
+            SetActorLocation(FVector(GroundPosition.X, GroundPosition.Y, Environment->SurfaceZ(GroundPosition)) * Centimeters);
+            AlertUntil = FMath::Max(AlertUntil, Now + 2.0);
+        }
+        return;
+    }
+
+    if (FlankPhase == ERiverfrontFlankPhase::FlankBurst)
+    {
+        GroundPosition = (TeamAnchors[0] + TeamAnchors[1]) * 0.5;
+        if (!bHasLiveThreat || Now >= FlankBurstUntil)
+        {
+            FlankPhase = ERiverfrontFlankPhase::None;
+            FlankBurstUntil = 0.0;
+            FlankBurstNextVolleyAt = 0.0;
+            FireAndManeuverCooldownUntil = Now + 2.0;
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_COMPLETE unit=%s posture=%s split=1"),
+                *Callsign, AttackPostureLabel(AttackPosture));
+        }
+        else if (AttackPosture == ERiverfrontAttackPosture::Tactical)
+        {
+            RunSeekAngles(true);
+        }
+        return;
+    }
+
+    // Persistent Posture behavior (Defensive / Tactical) when no Action lifecycle overrides it
+    if (bFlankTeamSplit)
+    {
+        GroundPosition = (TeamAnchors[0] + TeamAnchors[1]) * 0.5;
+    }
+    if (AttackPosture == ERiverfrontAttackPosture::Defensive)
+    {
+        ReleaseLocalAngles();
+    }
+    else
+    {
+        RunSeekAngles(bFlankTeamSplit);
+    }
 }
 
 bool ARiverfrontUnit::PlanMove(FVector2D Destination)
@@ -1579,6 +2269,36 @@ void ARiverfrontUnit::SetDirectFlightWaypoint(FVector2D Waypoint)
 
 void ARiverfrontUnit::StopOrders()
 {
+    // Preserve Bravo's split flank cover when combat ends or burst finishes — only cancel incomplete crossings!
+    if (bFlankTeamSplit)
+    {
+        if (FlankPhase == ERiverfrontFlankPhase::SmokeWait || FlankPhase == ERiverfrontFlankPhase::Crossing)
+        {
+            CancelFireAndManeuver();
+        }
+        else if (FlankPhase == ERiverfrontFlankPhase::FlankBurst)
+        {
+            FlankPhase = ERiverfrontFlankPhase::None;
+            FlankBurstUntil = 0.0;
+            FlankBurstNextVolleyAt = 0.0;
+        }
+        for (FRiverfrontSoldierVisual& S : Soldiers)
+        {
+            S.bHasAngleSlot = false;
+            S.AngleSlotElevM = 0.0;
+            S.AngleSlotLockUntil = 0.0;
+            S.bSlotSettled = false;
+            S.SlotStuckSec = 0.0;
+            if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ApproachMount)
+            {
+                S.ClimbPhase = FRiverfrontSoldierVisual::EClimbPhase::None;
+            }
+        }
+    }
+    else
+    {
+        ClearAttackPostureManeuver();
+    }
     ++OrderRevision;
     AttackTarget = nullptr;
     bDiggingFoxhole = false;
@@ -1679,8 +2399,11 @@ void ARiverfrontUnit::StopMoving()
     NextPoint = 0;
     bBoundingOverwatch = false;
     bBoundTeamMoving = false;
-    TeamAnchors[0] = GroundPosition;
-    TeamAnchors[1] = GroundPosition;
+    if (!bFlankTeamSplit)
+    {
+        TeamAnchors[0] = GroundPosition;
+        TeamAnchors[1] = GroundPosition;
+    }
 }
 
 bool ARiverfrontUnit::OrderBuddyAid()
@@ -2609,7 +3332,7 @@ int32 ARiverfrontUnit::FireAt(const ARiverfrontUnit& Target, double Now)
     }
     const double FireTacticalDistM = FVector2D::Distance(GroundPosition, Target.GroundPosition) * RiverfrontTacticalMetresPerUnit;
     const bool bAllowCQCRunFire = IsOpforInfantry() && (IsChargingPosition() || OpforPosture == ERiverfrontOpforPosture::Assault) && FireTacticalDistM <= 20.0;
-    if (IsInfantry() && (IsSuppressingFire(Now) || IsSuppressReloading(Now) || (IsMoving() && !bBoundingOverwatch && !bAllowCQCRunFire)))
+    if (IsInfantry() && ((IsSuppressingFire(Now) && !IsFlankSplitActive()) || (IsSuppressReloading(Now) && !IsFlankSplitActive()) || (IsMoving() && !bBoundingOverwatch && !bAllowCQCRunFire)))
     {
         return 0;
     }
@@ -2687,6 +3410,10 @@ int32 ARiverfrontUnit::FireAt(const ARiverfrontUnit& Target, double Now)
             {
                 continue; // Only the stationary covering fireteam shoots while bounding!
             }
+            if (bFlankTeamSplit && FlankPhase == ERiverfrontFlankPhase::Crossing && Spec.Team == ERiverfrontTeam::Bravo)
+            {
+                continue; // Bravo sprints under cover of Alpha suppression + smoke
+            }
             if (!CanSoldierFireAt(i, Target))
             {
                 continue; // Never deal phantom damage from soldiers who have no valid shot/animation!
@@ -2749,7 +3476,7 @@ bool ARiverfrontUnit::HasReadyGrenadier(double Now, const ARiverfrontUnit* Targe
         LastM203Target = Target;
         M203TargetLockUntil = Now + FMath::FRandRange(5.0f, 10.0f);
     }
-    if (Side == ERiverfrontSide::Allied && Now < NextSquadM203At)
+    if (Now < NextSquadM203At)
     {
         return false;
     }
@@ -2812,6 +3539,10 @@ bool ARiverfrontUnit::HasReadyGrenadier(double Now, const ARiverfrontUnit* Targe
         {
             continue;
         }
+        if (bFlankTeamSplit && FlankPhase == ERiverfrontFlankPhase::Crossing && Spec.Team == ERiverfrontTeam::Bravo)
+        {
+            continue;
+        }
         if (Soldiers[Index].GrenadeReadyAt >= 0.0 && Now >= Soldiers[Index].GrenadeReadyAt)
         {
             return true;
@@ -2822,6 +3553,10 @@ bool ARiverfrontUnit::HasReadyGrenadier(double Now, const ARiverfrontUnit* Targe
 
 int32 ARiverfrontUnit::TakeReadyGrenadier(double Now, const ARiverfrontUnit* Target, bool bDeconflictedRetarget)
 {
+    if (Now < NextSquadM203At)
+    {
+        return INDEX_NONE;
+    }
     if (IsPinned(Now) || IsSuppressingFire(Now) || IsSuppressReloading(Now))
     {
         return INDEX_NONE;
@@ -2898,6 +3633,10 @@ int32 ARiverfrontUnit::TakeReadyGrenadier(double Now, const ARiverfrontUnit* Tar
             continue;
         }
         if (bBoundingOverwatch && Spec.Team == BoundingTeam)
+        {
+            continue;
+        }
+        if (bFlankTeamSplit && FlankPhase == ERiverfrontFlankPhase::Crossing && Spec.Team == ERiverfrontTeam::Bravo)
         {
             continue;
         }
@@ -3024,6 +3763,16 @@ FString ARiverfrontUnit::GetLostSpecialistsSummary() const
     return FString::Join(Lost, TEXT("  |  "));
 }
 
+void ARiverfrontUnit::ConsumePendingHitVocalEvents(TArray<FRiverfrontHitVocalEvent>& OutEvents)
+{
+    if (PendingHitVocalEvents.IsEmpty())
+    {
+        return;
+    }
+    OutEvents.Append(PendingHitVocalEvents);
+    PendingHitVocalEvents.Reset();
+}
+
 bool ARiverfrontUnit::TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Source, bool bExplosive, ERiverfrontDamageClass DamageClass)
 {
     if (Amount <= 0 || !IsAlive())
@@ -3053,6 +3802,44 @@ bool ARiverfrontUnit::TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Sour
         if (Standing > 0)
         {
             Amount = FMath::Max(1, FMath::RoundToInt(Amount * (1.0 - 0.32 * Covered / Standing)));
+        }
+    }
+    const bool bSmallArmsFilter = !bExplosive && DamageClass == ERiverfrontDamageClass::SmallArms && Source && !Soldiers.IsEmpty();
+    TBitArray<> bExposedMask;
+    if (bSmallArmsFilter)
+    {
+        bExposedMask.Init(false, Soldiers.Num());
+        double TotalEffective = 0.0;
+        double ExposedEffective = 0.0;
+        for (int32 i = 0; i < Soldiers.Num(); ++i)
+        {
+            const FRiverfrontSoldierVisual& S = Soldiers[i];
+            if (S.IsDown() || S.bEvacuated || S.bCapturedByEnemy)
+            {
+                continue;
+            }
+            const double Eff = (S.Health == ERiverfrontSoldierHealth::Healthy) ? 1.0 : (S.IsLimping() ? 0.5 : 0.0);
+            TotalEffective += Eff;
+            if (IsSoldierExposedToSmallArmsFrom(i, *Source))
+            {
+                bExposedMask[i] = true;
+                ExposedEffective += Eff;
+            }
+        }
+        if (ExposedEffective <= 0.01)
+        {
+            return false;
+        }
+        const double UnexposedEffective = FMath::Max(0.0, TotalEffective - ExposedEffective);
+        if (UnexposedEffective > 0.01)
+        {
+            const int32 MinHealthToProtectUnexposed = FMath::CeilToInt(double(Combat.MaxHealth) * (UnexposedEffective / double(Soldiers.Num())));
+            const int32 MaxAllowedDamage = FMath::Max(0, Combat.Health - MinHealthToProtectUnexposed);
+            if (MaxAllowedDamage <= 0)
+            {
+                return false;
+            }
+            Amount = FMath::Min(Amount, MaxAllowedDamage);
         }
     }
     const int32 EffectiveAmount = (IsTechnical() && DamageClass == ERiverfrontDamageClass::HeavyAntiArmor)
@@ -3095,6 +3882,7 @@ bool ARiverfrontUnit::TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Sour
         {
             const bool bWasAlreadyDown = Victim.IsDown();
             const int32 VictimIdx = static_cast<int32>(&Victim - Soldiers.GetData());
+            const FVector VocalBaseLoc = Victim.Root ? Victim.Root->GetComponentLocation() : GetActorLocation();
             Victim.Health = NewState;
             Victim.bDown = Victim.IsDown();
             if (NewState == ERiverfrontSoldierHealth::Limping)
@@ -3102,6 +3890,7 @@ bool ARiverfrontUnit::TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Sour
                 AssignInjuryType(Victim, VictimIdx, bExplosive);
                 Victim.WoundedAt = Now;
                 Victim.DownSideSign = FMath::RandBool() ? 1.0 : -1.0;
+                PendingHitVocalEvents.Add({VocalBaseLoc + FVector(0.0, 0.0, 140.0), false, false, bExplosive});
             }
             else if (Victim.IsDown() && !bWasAlreadyDown)
             {
@@ -3109,6 +3898,10 @@ bool ARiverfrontUnit::TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Sour
                 {
                     AssignInjuryType(Victim, VictimIdx, bExplosive);
                 }
+                PendingHitVocalEvents.Add({VocalBaseLoc + FVector(0.0, 0.0, 140.0),
+                    NewState == ERiverfrontSoldierHealth::Killed,
+                    NewState == ERiverfrontSoldierHealth::Incapacitated,
+                    bExplosive});
                 Victim.DownAt = Now + Stagger;
                 Victim.WoundedAt = Now + Stagger;
                 const FVector WorldLoc = Victim.Root->GetComponentLocation();
@@ -3177,6 +3970,10 @@ bool ARiverfrontUnit::TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Sour
                     if (!bExplosive && Soldiers[i].bInMelee)
                     {
                         continue; // Small-arms volleys target unengaged enemies — never mysteriously kill a melee duelist!
+                    }
+                    if (bSmallArmsFilter && !bExposedMask[i])
+                    {
+                        continue; // Solid cover completely shields this soldier from direct small-arms wounds/kills!
                     }
                     if (Soldiers[i].Health == ERiverfrontSoldierHealth::Healthy)
                     {
@@ -4333,7 +5130,7 @@ bool ARiverfrontUnit::AdvanceSuppressiveFire(double Now, FVector2D& OutTargetGro
 double ARiverfrontUnit::NearestLivingSoldierDistanceM(FVector2D Point) const
 {
     double BestDist = FVector2D::Distance(GroundPosition, Point);
-    if (IsBounding())
+    if (IsBounding() || IsFlankSplitActive())
     {
         BestDist = FMath::Min(BestDist, FVector2D::Distance(TeamAnchors[0], Point));
         BestDist = FMath::Min(BestDist, FVector2D::Distance(TeamAnchors[1], Point));

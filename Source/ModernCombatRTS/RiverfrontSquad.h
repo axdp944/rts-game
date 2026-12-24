@@ -194,6 +194,38 @@ struct FRiverfrontSoldierVisual
     double VaultSideSign = 1.0;
     double VaultCooldownUntil = -10.0;
     double StuckNearBarrierSec = 0.0;
+    // Per-soldier Seek Angles tactical micro-positioning & elevated wreck perch state
+    enum class EClimbPhase : uint8
+    {
+        None,
+        ApproachMount,
+        ClimbingUp,
+        Perched,
+        StepToDismount,
+        ClimbingDown,
+    };
+    bool bHasAngleSlot = false;
+    FVector2D AngleSlotWorld = FVector2D::ZeroVector;
+    FVector2D AngleSlotFace = FVector2D::ZeroVector;
+    double AngleSlotElevM = 0.0;
+    double CurrentElevM = 0.0;
+    bool bOnElevatedWreck = false;
+    double AngleSlotLockUntil = 0.0;
+    EClimbPhase ClimbPhase = EClimbPhase::None;
+    double ClimbStartedAt = -10.0;
+    FVector2D ClimbStartXY = FVector2D::ZeroVector;
+    FVector2D ClimbMountGroundPos = FVector2D::ZeroVector;
+    FVector2D ClimbEdgeDeckPos = FVector2D::ZeroVector;
+    FVector2D ClimbPerchPos = FVector2D::ZeroVector;
+    FVector2D ClimbHullFwd = FVector2D(1.0, 0.0);
+    double ClimbDeckWorldZ = 0.0;
+    double ClimbTurretLeanSign = 1.0;
+    // Anti-treadmill post-separation displacement tracking & cover-slot settle hysteresis
+    FVector2D PrevNetAnchorPos = FVector2D::ZeroVector;
+    double NetSpeedMps = 0.0;
+    double SlotStuckSec = 0.0;
+    bool bSlotSettled = false;
+    FVector2D SettledGoalRef = FVector2D::ZeroVector;
     double LastShotAt = -10.0;
     double LastGrenadeAt = -10.0;
     double GrenadeReadyAt = -1.0;

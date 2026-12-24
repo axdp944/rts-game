@@ -1130,7 +1130,7 @@ void ARiverfrontController::TickAutonomousAlliedSOPs(double Now)
 
         // 3. Autonomous perimeter suppressive fire ONLY against dug-in enemies in cover at 22-52 m!
         // Never replace lethal aimed US rifle/SAW fire with low-DPS suppression against close-range or open-ground chargers!
-        if (Sq->IsInCasualtyPerimeter() && Sq->CanSuppressiveFireNow(Now))
+        if (Sq->IsInCasualtyPerimeter() && Sq->CanSuppressiveFireNow(Now) && !Sq->IsFireAndManeuverActive())
         {
             ARiverfrontUnit* DugInThreat = nullptr;
             double BestD = 52.0;
@@ -2273,6 +2273,36 @@ void ARiverfrontController::TickCombat()
             }
         }
 
+        // Allied Infantry Persistent Posture (Defensive / Tactical) & Fire and Maneuver Action Lifecycle
+        // Must tick BEFORE suppression early-continue so Bravo keeps advancing while Alpha suppresses!
+        if (Unit->IsInfantry() && Unit->GetSide() == ERiverfrontSide::Allied
+            && (Unit->GetAttackPosture() != ERiverfrontAttackPosture::Defensive
+                || Unit->IsFireAndManeuverActive()
+                || Unit->IsFlankSplitActive()))
+        {
+            ARiverfrontUnit* PostureThreat = Unit->GetEffectiveEngagementTarget();
+            if (!PostureThreat || !PostureThreat->IsAlive() || PostureThreat->IsEmbarked())
+            {
+                PostureThreat = nullptr;
+                double BestDistSq = FMath::Square(48.0);
+                const FVector2D MyPos = Unit->GetGroundPosition();
+                for (ARiverfrontUnit* Cand : Units)
+                {
+                    if (!Cand || !Cand->IsAlive() || Cand->IsEmbarked() || !Unit->IsOpponent(*Cand) || Cand->IsAircraft())
+                    {
+                        continue;
+                    }
+                    const double D2 = FVector2D::DistSquared(MyPos, Cand->GetGroundPosition());
+                    if (D2 < BestDistSq)
+                    {
+                        BestDistSq = D2;
+                        PostureThreat = Cand;
+                    }
+                }
+            }
+            Unit->UpdateAttackPosture(Now, GetWorld()->GetDeltaSeconds(), PostureThreat);
+        }
+
         // Intentional Suppressive Fire cyclic volley: saturate the 5.5 m beaten zone, pin enemy heads down behind cover!
         FVector2D SupGround = FVector2D::ZeroVector;
         ARiverfrontUnit* SupTarget = nullptr;
@@ -2326,6 +2356,24 @@ void ARiverfrontController::TickCombat()
                     *Unit->GetCallsign(), PinnedCount, SupGround.X, SupGround.Y);
             }
             continue;
+        }
+        // Fire and Maneuver opening heavy-fire burst: Bravo delivers immediate high-damage flanking volleys!
+        ARiverfrontUnit* BurstTarget = nullptr;
+        if (Unit->AdvanceFlankBurst(Now, BurstTarget) && BurstTarget && BurstTarget->IsAlive())
+        {
+            const int32 BurstShooters = PlaySuppressiveVolley(*Unit, BurstTarget->GetGroundPosition(), BurstTarget, Now, true);
+            const int32 ActiveBravo = FMath::Max(1, BurstShooters);
+            const FVector2D BravoPos = Unit->GetEffectiveTeamAnchor(ERiverfrontTeam::Bravo);
+            ERiverfrontCoverType FlankCovType = ERiverfrontCoverType::JerseyWall;
+            float FlankCovSmall = 1.0f, FlankCovBlast = 1.0f;
+            const bool bCovFromFlank = Environment && Environment->EvaluateCover(BurstTarget->GetGroundPosition(), BravoPos, FlankCovType, FlankCovSmall, FlankCovBlast);
+            const float EffectiveFlankMult = bCovFromFlank ? FlankCovSmall : 1.0f;
+            const float ShooterScale = FMath::Clamp(static_cast<float>(ActiveBravo) / 4.0f, 0.55f, 1.35f);
+            const int32 BurstDmg = FMath::Max(2, FMath::RoundToInt(Unit->GetCombat().Damage * 1.45f * EffectiveFlankMult * ShooterScale * 0.65f));
+            BurstTarget->AddSuppressionPressure(Now, 0.22f, 2.8);
+            ApplyCombatDamage(*BurstTarget, Unit, BurstDmg, false);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_BURST_VOLLEY attacker=%s target=%s shooters=%d dmg=%d flank_cov=%.2f"),
+                *Unit->GetCallsign(), *BurstTarget->GetCallsign(), BurstShooters, BurstDmg, EffectiveFlankMult);
         }
         if (Unit->IsDiggingFoxhole())
         {
@@ -3397,6 +3445,98 @@ void ARiverfrontController::TickMeleeCombat(double Now)
     }
 }
 
+float ARiverfrontController::ComputeSmallArmsHitChance(const ARiverfrontUnit& Target, const ARiverfrontUnit& Source, double Now,
+    bool bCover, float CoverSmall, bool bConcealed, float ConcealAimMult, bool bThroughSmoke,
+    int32 ExposedCount, int32 LivingCount, bool bHasElevatedExposed, double TacticalDistM,
+    float VolumeOverride) const
+{
+    if (LivingCount > 0 && ExposedCount <= 0)
+    {
+        return 0.0f;
+    }
+
+    // 1. Base range hit probability (2 tactical metres per world unit)
+    float RangeHit = 0.92f;
+    if (TacticalDistM <= 25.0)
+    {
+        RangeHit = 0.92f;
+    }
+    else if (TacticalDistM <= 100.0)
+    {
+        RangeHit = FMath::Lerp(0.92f, 0.72f, static_cast<float>((TacticalDistM - 25.0) / 75.0));
+    }
+    else if (TacticalDistM <= 300.0)
+    {
+        RangeHit = FMath::Lerp(0.72f, 0.40f, static_cast<float>((TacticalDistM - 100.0) / 200.0));
+    }
+    else
+    {
+        RangeHit = FMath::Lerp(0.40f, 0.12f, FMath::Clamp(static_cast<float>((TacticalDistM - 300.0) / 250.0), 0.0f, 1.0f));
+    }
+
+    // 2. Proportional exposed-soldier ratio with realistic tactical floor (higher floor for skylined elevated perches)
+    const float ExposedRatio = (LivingCount > 0) ? (float(ExposedCount) / float(LivingCount)) : 1.0f;
+    const float Floor = bHasElevatedExposed ? 0.35f : 0.12f;
+    const float ExposureHitMult = FMath::Clamp(FMath::Max(Floor, ExposedRatio), 0.0f, 1.0f);
+    float HitChance = RangeHit * ExposureHitMult;
+
+    // 3. Hard-cover silhouette reduction (shifts partial cover protection onto hit probability instead of 1 HP chip ticks)
+    if (bCover)
+    {
+        HitChance *= FMath::Lerp(0.65f, 1.0f, FMath::Clamp(CoverSmall, 0.0f, 1.0f));
+    }
+
+    // 4. Shooter volume-of-fire factor (governs blind/area fire effectiveness through concealment and smoke)
+    const float BaseVol = (VolumeOverride >= 0.0f)
+        ? VolumeOverride
+        : (Source.IsInfantry() ? (float(Source.GetEffectiveFirepowerPercent()) / 100.0f) : 1.0f);
+    const float BonusVol = (Source.IsInfantry() && (Source.IsFlankBurstActive(Now) || Source.IsSuppressingFire(Now))) ? 0.18f : 0.0f;
+    const float VolumeMult = FMath::Lerp(0.78f, 1.12f, FMath::Clamp(BaseVol + BonusVol, 0.0f, 1.25f) / 1.25f);
+
+    // 5. Concealment (no hard barrier — enemy fires at known position without direct sight)
+    if (bConcealed && !bHasElevatedExposed)
+    {
+        float ConcHit = FMath::Clamp((ConcealAimMult - 0.35f) / 0.65f, 0.28f, 0.75f);
+        if (Target.IsRecentlyFiring(Now))
+        {
+            ConcHit = FMath::Lerp(ConcHit, 1.0f, 0.30f);
+        }
+        HitChance *= FMath::Clamp(ConcHit * VolumeMult, 0.20f, 0.90f);
+    }
+
+    // 6. Firing through smoke screen beyond 10 m
+    if (bThroughSmoke)
+    {
+        HitChance *= FMath::Clamp(0.42f * VolumeMult, 0.30f, 0.56f);
+    }
+
+    // 7. Exposed / moving in the open penalty (scales sharply closer to the shooter)
+    if (!bCover && !bConcealed && !bThroughSmoke)
+    {
+        const float CloseFactor = 1.0f - static_cast<float>(FMath::Clamp((TacticalDistM - 20.0) / 380.0, 0.0, 1.0));
+        if (Target.IsMoving() && !Target.IsBounding() && !Target.IsFlankCrossing())
+        {
+            HitChance *= FMath::Lerp(1.25f, 1.65f, CloseFactor);
+        }
+        else
+        {
+            HitChance *= FMath::Lerp(1.12f, 1.45f, CloseFactor);
+        }
+        if (Target.IsSuppressedProneReady(Now))
+        {
+            HitChance *= 0.65f;
+        }
+    }
+
+    // 8. Flank Burst ("turkey shoot") hit-probability boost when Bravo opens fire on uncovered flank
+    if (Source.IsInfantry() && Source.IsFlankBurstActive(Now) && !bCover)
+    {
+        HitChance *= 1.35f;
+    }
+
+    return FMath::Clamp(HitChance, 0.0f, 1.0f);
+}
+
 void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARiverfrontUnit* Source, int32 Damage,
     bool bExplosive, ERiverfrontDamageClass DamageClass)
 {
@@ -3457,7 +3597,11 @@ void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARi
                 BlastMult *= CoverBlast;
                 Target.MarkCoverCue(Now, CoverType, FMath::RoundToInt((1.0f - CoverBlast) * 100.0f));
             }
-            else
+            if (Target.IsInfantry() && Target.HasElevatedShooter())
+            {
+                BlastMult *= 1.25f;
+            }
+            else if (!bBlastCovered)
             {
                 // Concealment offers ZERO blast protection — and Woodland Copse canopy causes +10% tree-burst shrapnel lethality!
                 ERiverfrontConcealmentType ConcType = ERiverfrontConcealmentType::TallGrass;
@@ -3479,6 +3623,40 @@ void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARi
     }
     else if (!bExplosive && Target.IsInfantry() && Source && Environment)
     {
+        int32 ExposedCount = Target.GetLivingSoldierCount();
+        int32 LivingCount = ExposedCount;
+        bool bHasElevatedExposed = Target.HasElevatedShooter();
+        if (DamageClass == ERiverfrontDamageClass::SmallArms)
+        {
+            TArray<int32> ExposedSoldiers;
+            Target.GetSoldiersExposedToSmallArmsFrom(*Source, ExposedSoldiers);
+            LivingCount = 0;
+            for (int32 i = 0; i < Target.GetSoldierCount(); ++i)
+            {
+                if (!Target.IsSoldierDown(i) && !Target.IsSoldierEvacuated(i)
+                    && !Target.IsSoldierCaptured(i) && !Target.IsSoldierInMelee(i))
+                {
+                    ++LivingCount;
+                }
+            }
+            ExposedCount = ExposedSoldiers.Num();
+            bHasElevatedExposed = false;
+            for (int32 Idx : ExposedSoldiers)
+            {
+                if (Target.IsSoldierOnElevatedWreck(Idx))
+                {
+                    bHasElevatedExposed = true;
+                    break;
+                }
+            }
+            if (LivingCount > 0 && ExposedCount == 0)
+            {
+                Target.AddSuppressionPressure(Now, 0.08f, 1.8);
+                UE_LOG(LogTemp, Verbose, TEXT("RIVERFRONT_SMALL_ARMS_OCCLUDED shooter=%s target=%s living=%d"),
+                    *Source->GetCallsign(), *Target.GetCallsign(), LivingCount);
+                return;
+            }
+        }
         const FVector2D SrcPos = Source->GetGroundPosition();
         ERiverfrontCoverType CoverType = ERiverfrontCoverType::JerseyWall;
         float CoverSmall = 1.0f;
@@ -3487,6 +3665,42 @@ void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARi
         if (!bCover && Target.IsBounding())
         {
             bCover = Environment->EvaluateCover(Target.GetTeamAnchor(Target.GetCoveringTeam()), SrcPos, CoverType, CoverSmall, UnusedBlast);
+        }
+        // Split Flank & Assault enfilade evaluation: Alpha & Bravo evaluate target cover from their own distinct positions!
+        if (Source->IsInfantry() && Source->IsFlankSplitActive())
+        {
+            const FVector2D AlphaPos = Source->GetEffectiveTeamAnchor(ERiverfrontTeam::Alpha);
+            const FVector2D BravoPos = Source->GetEffectiveTeamAnchor(ERiverfrontTeam::Bravo);
+            ERiverfrontCoverType AlphaType = ERiverfrontCoverType::JerseyWall, BravoType = ERiverfrontCoverType::JerseyWall;
+            float AlphaSmall = 1.0f, BravoSmall = 1.0f, AlphaBlast = 1.0f, BravoBlast = 1.0f;
+            const bool bAlphaCov = Environment->EvaluateCover(Target.GetGroundPosition(), AlphaPos, AlphaType, AlphaSmall, AlphaBlast);
+            const bool bBravoCov = Environment->EvaluateCover(Target.GetGroundPosition(), BravoPos, BravoType, BravoSmall, BravoBlast);
+            const float AlphaEff = bAlphaCov ? AlphaSmall : 1.0f;
+            const float BravoEff = bBravoCov ? BravoSmall : 1.0f;
+            if (!Source->IsFlankCrossing())
+            {
+                int32 AlphaLiving = 0, BravoLiving = 0;
+                for (int32 i = 0; i < Source->GetSoldierCount(); ++i)
+                {
+                    if (Source->IsSoldierDown(i)) continue;
+                    if (Source->GetSoldierSpec(i).Team == ERiverfrontTeam::Alpha) ++AlphaLiving;
+                    else ++BravoLiving;
+                }
+                const float Total = FMath::Max(1.0f, float(AlphaLiving + BravoLiving));
+                CoverSmall = (AlphaEff * AlphaLiving + BravoEff * BravoLiving) / Total;
+                bCover = (CoverSmall < 0.99f);
+                CoverType = bBravoCov ? BravoType : AlphaType;
+                if (BravoEff >= 0.90f && AlphaEff < 0.70f && BravoLiving > 0)
+                {
+                    Target.AddSuppressionPressure(Now, 0.14f, 2.5);
+                }
+            }
+            else
+            {
+                CoverSmall = AlphaEff;
+                bCover = bAlphaCov;
+                CoverType = AlphaType;
+            }
         }
         // Per-soldier natural cover fallback (soldiers spread behind individual rocks/tree trunks)
         if (!bCover && Target.GetSoldierCount() > 0)
@@ -3523,6 +3737,14 @@ void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARi
                 bCover = true;
             }
         }
+        // Elevated wreck perch advantage: shooters elevated on a T-72/BMP-2/rubble crest partially bypass enemy low/mid cover!
+        if (bCover && Source->IsInfantry() && Source->HasElevatedShooter()
+            && CoverType != ERiverfrontCoverType::HescoBastion
+            && CoverType != ERiverfrontCoverType::T72Wreck
+            && CoverType != ERiverfrontCoverType::BMP2Wreck)
+        {
+            CoverSmall = FMath::Lerp(CoverSmall, 1.0f, 0.35f);
+        }
         float Mult = 1.0f;
         if (Target.IsBounding() && bCover)
         {
@@ -3530,38 +3752,56 @@ void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARi
         }
         else if (bCover)
         {
-            Mult = CoverSmall;
+            // Connecting small-arms bullets retain lethal flesh impact (cover reduction lives mainly on hit probability!)
+            Mult = (DamageClass == ERiverfrontDamageClass::SmallArms)
+                ? FMath::Lerp(0.72f, 1.0f, CoverSmall)
+                : CoverSmall;
         }
         else if (Target.IsBounding())
         {
             Mult = 0.60f;
         }
+        const bool bTargetElevated = Target.IsInfantry() && Target.HasElevatedShooter();
         if (bCover)
         {
             Target.MarkCoverCue(Now, CoverType, FMath::RoundToInt((1.0f - CoverSmall) * 100.0f));
         }
-        else
+        // Evaluate concealment independently — reduces hit probability rather than bullet velocity/lethality
+        ERiverfrontConcealmentType ConcType = ERiverfrontConcealmentType::TallGrass;
+        float UnusedDet = 1.0f;
+        float ConcealAimMult = 1.0f;
+        const bool bConcealed = !bTargetElevated
+            && Environment->EvaluateConcealment(Target.GetGroundPosition(), ConcType, UnusedDet, ConcealAimMult);
+        // Exposed silhouette penalty for perched tank-top shooters: no concealment + 20% higher incoming small arms
+        if (bTargetElevated)
         {
-            // Concealment degrades enemy aimed small-arms fire even when firing blindly into foliage/smoke (does NOT stop bullets!)
-            ERiverfrontConcealmentType ConcType = ERiverfrontConcealmentType::TallGrass;
-            float UnusedDet = 1.0f;
-            float AimMult = 1.0f;
-            if (Environment->EvaluateConcealment(Target.GetGroundPosition(), ConcType, UnusedDet, AimMult))
-            {
-                Mult *= Target.IsRecentlyFiring(Now) ? FMath::Lerp(AimMult, 1.0f, 0.35f) : AimMult;
-            }
+            Mult *= 1.20f;
         }
-        // Firing THROUGH a smoke screen degrades accuracy beyond 10 m, rather than acting as a bulletproof wall!
-        if (Environment->IsLineBlockedBySmoke(SrcPos, Target.GetGroundPosition()))
+        // Fire and Maneuver opening heavy-fire burst bonus damage when Bravo opens up from flank cover!
+        if (Source->IsInfantry() && Source->IsFlankBurstActive(Now))
         {
-            const double WorldDist = FVector2D::Distance(SrcPos, Target.GetGroundPosition());
-            if (WorldDist > 10.0)
+            Mult *= 1.45f;
+            Target.AddSuppressionPressure(Now, 0.18f, 2.5);
+        }
+        // Smoke degrades hit probability beyond 10 m rather than acting as a bulletproof wall or softening bullet damage
+        const bool bThroughSmoke = Environment->IsLineBlockedBySmoke(SrcPos, Target.GetGroundPosition())
+            && FVector2D::Distance(SrcPos, Target.GetGroundPosition()) > 10.0;
+        // Flank & Assault crossing defense:
+        //  - Smoke + Alpha suppression combined: short defensive boost (0.65x) during crossing + 1.5 s settle window!
+        //  - Suppression only (0 smoke canisters left): modest 0.90x (riskier against unpinned threats, no reckless 1.55x penalty).
+        if (Target.IsFlankCrossing() || Target.HasFlankCombinedBoost(Now))
+        {
+            if (Target.HasFlankCombinedBoost(Now))
             {
-                Mult *= 0.55f;
+                Mult *= 0.65f;
+            }
+            else if (!Target.HasFlankSmokeCover())
+            {
+                Mult *= 0.90f;
             }
         }
         // Exposed open-ground charge vulnerability: sprinting across open ground without cover into rifle/SAW fire is brutally lethal!
-        if (!bCover && Target.IsMoving() && !Target.IsBounding())
+        else if (!bCover && Target.IsMoving() && !Target.IsBounding())
         {
             const bool bRecklessCharge = Target.IsChargingPosition() || Target.GetOpforPosture() == ERiverfrontOpforPosture::SeizeCasualty;
             Mult *= bRecklessCharge ? 1.85f : 1.55f;
@@ -3570,35 +3810,37 @@ void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARi
                 Target.AddSuppressionPressure(Now, bRecklessCharge ? 0.24f : 0.16f, 2.2);
             }
         }
-        // Small-arms range accuracy & effectiveness curve (2 tactical metres per world unit):
-        //   <= 100 m: high close-quarters lethality
-        //   100-300 m: ideal engagement range
-        //   300-550 m: long-range harassing fire with very low hit probability
+        const double TacticalDistM = FVector2D::Distance(SrcPos, Target.GetGroundPosition()) * RiverfrontTacticalMetresPerUnit;
+        // Unified GWOT-inspired small-arms hit probability across cover, concealment, smoke, volume, and exposed flank fire!
+        if (DamageClass == ERiverfrontDamageClass::SmallArms)
+        {
+            const float HitChance = ComputeSmallArmsHitChance(Target, *Source, Now,
+                bCover, CoverSmall, bConcealed, ConcealAimMult, bThroughSmoke,
+                ExposedCount, LivingCount, bHasElevatedExposed, TacticalDistM);
+            if (HitChance < 0.999f && FMath::FRand() > HitChance)
+            {
+                // Missed volleys still deliver suppressive pressure onto known positions!
+                Target.AddSuppressionPressure(Now, bCover ? 0.07f : (bConcealed ? 0.09f : 0.08f), 2.0);
+                return;
+            }
+        }
+        // Small-arms range damage effectiveness curve (2 tactical metres per world unit)
         if (Source->IsInfantry())
         {
-            const double TacticalDistM = FVector2D::Distance(SrcPos, Target.GetGroundPosition()) * RiverfrontTacticalMetresPerUnit;
             float RangeMult = 1.0f;
-            float HitChance = 1.0f;
             if (TacticalDistM <= 100.0)
             {
                 RangeMult = FMath::Lerp(1.30f, 1.05f, static_cast<float>(TacticalDistM / 100.0));
-                HitChance = 1.0f;
             }
             else if (TacticalDistM <= 300.0)
             {
                 const float T = static_cast<float>((TacticalDistM - 100.0) / 200.0);
                 RangeMult = FMath::Lerp(1.05f, 0.58f, T);
-                HitChance = FMath::Lerp(0.95f, 0.72f, T);
             }
             else
             {
                 const float T = FMath::Clamp(static_cast<float>((TacticalDistM - 300.0) / 250.0), 0.0f, 1.0f);
                 RangeMult = FMath::Lerp(0.58f, 0.22f, T);
-                HitChance = FMath::Lerp(0.65f, 0.16f, T);
-            }
-            if (HitChance < 0.999f && FMath::FRand() > HitChance)
-            {
-                return;
             }
             Mult *= RangeMult;
             // Taliban close-quarters lethality bonus: +15% deadlier within ~10 yards (10 m tactical)
@@ -3607,15 +3849,11 @@ void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARi
                 Mult *= 1.15f;
             }
         }
-        // Suppressed infantry in the open drop prone: after the brief initial reaction delay (0.85 s),
-        // incoming rounds suffer reduced accuracy against the lower prone silhouette (damage stays normalized during the initial drop)
-        if (!bCover && Target.IsSuppressedProneReady(Now))
-        {
-            Mult *= 0.65f;
-        }
         FinalDamage = FMath::Max(1, FMath::RoundToInt(Damage * Mult));
     }
-    if (!Target.TakeVolleyDamage(FinalDamage, Source, bExplosive, DamageClass))
+    const bool bDefeatedTarget = Target.TakeVolleyDamage(FinalDamage, Source, bExplosive, DamageClass);
+    ProcessHitVocalEvents(Target, Now);
+    if (!bDefeatedTarget)
     {
         return;
     }

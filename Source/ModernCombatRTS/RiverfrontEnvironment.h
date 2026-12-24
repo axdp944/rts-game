@@ -115,6 +115,20 @@ struct FRiverfrontBarrierCrossInfo
     bool bVaultable = false;
 };
 
+struct FRiverfrontAngleCandidate
+{
+    FVector2D Position = FVector2D::ZeroVector;
+    FVector2D FacingDir = FVector2D(1.0, 0.0);
+    FVector2D MountGroundPos = FVector2D::ZeroVector;
+    FVector2D EdgeDeckPos = FVector2D::ZeroVector;
+    FVector2D HullFwdDir = FVector2D(1.0, 0.0);
+    double DeckWorldZ = 0.0;
+    double TurretLeanSign = 1.0;
+    double ElevationM = 0.0;
+    bool bElevatedWreck = false;
+    double Score = 0.0;
+};
+
 enum class ERiverfrontImpactSurface : uint8
 {
     Dirt,
@@ -193,6 +207,12 @@ public:
     bool FindCoverWallAheadOnLane(FVector2D TeamPos, FVector2D RouteOrigin, FVector2D Forward, FVector2D Right,
         double LaneSign, double MinForward, double MaxForward, FVector2D& OutAnchor, double& OutRouteAdvance) const;
     bool FindBarrierBetween(FVector2D From, FVector2D To, FRiverfrontBarrierCrossInfo& OutInfo) const;
+    bool IsPointInsideElevatedWreck(FVector2D Pos, double& OutDeckHeightM) const;
+    bool GetElevatedWreckDeckWorldZ(FVector2D Pos, double& OutDeckWorldZ) const;
+    void FindLocalAnglePositions(FVector2D AnchorPos, FVector2D ThreatPos,
+        const TArray<FVector2D>& Occupied, TArray<FRiverfrontAngleCandidate>& OutCandidates) const;
+    bool FindFlankCoverPosition(FVector2D SquadPos, FVector2D ThreatPos,
+        FVector2D& OutFlankPos, FVector2D& OutFacingDir, FVector2D& OutSmokePoint, bool& OutNeedsSmoke) const;
     FRiverfrontBulletHit TraceBulletImpact(const FVector& MuzzleCm, const FVector& AimTargetCm) const;
     void AddBulletPockmark(const FVector& WorldPosCm, const FVector& Normal, ERiverfrontImpactSurface Surface);
     void ClearBulletPockmarks();

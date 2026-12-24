@@ -23,6 +23,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
+#include "RiverfrontNavigation.h"
 #include "RiverfrontSquad.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -1430,6 +1431,514 @@ bool ARiverfrontEnvironment::FindBarrierBetween(FVector2D From, FVector2D To, FR
         }
     }
     return bFound;
+}
+
+bool ARiverfrontEnvironment::IsPointInsideElevatedWreck(FVector2D Pos, double& OutDeckHeightM) const
+{
+    for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+    {
+        double DeckTopOffset = 0.0;
+        if (Entry.Type == ERiverfrontCoverType::T72Wreck)
+        {
+            DeckTopOffset = 1.35;
+        }
+        else if (Entry.Type == ERiverfrontCoverType::BMP2Wreck)
+        {
+            DeckTopOffset = 1.43;
+        }
+        else
+        {
+            continue;
+        }
+        if (Entry.Bounds.ExpandBy(0.55).IsInside(Pos))
+        {
+            const double BaseCenterZ = IsNaturalValley() ? double(SurfaceZ(Entry.Center)) : Grade;
+            OutDeckHeightM = (BaseCenterZ + DeckTopOffset) - double(SurfaceZ(Pos));
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ARiverfrontEnvironment::GetElevatedWreckDeckWorldZ(FVector2D Pos, double& OutDeckWorldZ) const
+{
+    for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+    {
+        double DeckTopOffset = 0.0;
+        if (Entry.Type == ERiverfrontCoverType::T72Wreck)
+        {
+            DeckTopOffset = 1.35;
+        }
+        else if (Entry.Type == ERiverfrontCoverType::BMP2Wreck)
+        {
+            DeckTopOffset = 1.43;
+        }
+        else
+        {
+            continue;
+        }
+        if (Entry.Bounds.ExpandBy(0.55).IsInside(Pos))
+        {
+            const double BaseCenterZ = IsNaturalValley() ? double(SurfaceZ(Entry.Center)) : Grade;
+            OutDeckWorldZ = BaseCenterZ + DeckTopOffset;
+            return true;
+        }
+    }
+    return false;
+}
+
+void ARiverfrontEnvironment::FindLocalAnglePositions(FVector2D AnchorPos, FVector2D ThreatPos,
+    const TArray<FVector2D>& Occupied, TArray<FRiverfrontAngleCandidate>& OutCandidates) const
+{
+    OutCandidates.Reset();
+    const FVector2D ToThreat = (ThreatPos - AnchorPos).GetSafeNormal();
+    if (ToThreat.IsNearlyZero())
+    {
+        return;
+    }
+    const FVector2D Right(-ToThreat.Y, ToThreat.X);
+
+    auto IsFree = [&](FVector2D Spot) -> bool
+    {
+        for (const FVector2D& Occ : Occupied)
+        {
+            if (FVector2D::DistSquared(Spot, Occ) < FMath::Square(0.88))
+            {
+                return false;
+            }
+        }
+        for (const FRiverfrontAngleCandidate& Existing : OutCandidates)
+        {
+            if (FVector2D::DistSquared(Spot, Existing.Position) < FMath::Square(0.88))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    const FRiverfrontCoverEntry* NearestCover = nullptr;
+    double NearestCoverDistSq = FMath::Square(6.5);
+
+    // Category A: Elevated armored wreck rear engine-deck turret-cheek perch (at most 1 per wreck, T-72/BMP-2 only)
+    for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+    {
+        const double DistSq = FVector2D::DistSquared(Entry.Center, AnchorPos);
+        if (DistSq < NearestCoverDistSq && Entry.Type != ERiverfrontCoverType::Foxhole)
+        {
+            NearestCoverDistSq = DistSq;
+            NearestCover = &Entry;
+        }
+
+        double DeckTopOffset = 0.0;
+        double PerchLatMag = 0.56;
+        double PerchRearY = 1.92;
+        double EdgeRearY = 2.92;
+        double MountRearY = 4.05;
+        if (Entry.Type == ERiverfrontCoverType::T72Wreck)
+        {
+            // Measured from SM_Wreck_T72 after HullShift (0,-1.05,0): louver slats top at +1.335m, turret bustle ends at +1.25m, rear hull lip at +3.16m
+            DeckTopOffset = 1.35;
+            PerchLatMag = 0.44;
+            PerchRearY = 1.66;
+            EdgeRearY = 2.98;
+            MountRearY = 4.20;
+        }
+        else if (Entry.Type == ERiverfrontCoverType::BMP2Wreck)
+        {
+            // Measured from SM_Wreck_BMP2: rear troop roof top +1.38m (hatches +1.425m), turret ends rear at ~+1.1m, rear doors at +3.30m
+            DeckTopOffset = 1.43;
+            PerchLatMag = 0.45;
+            PerchRearY = 1.88;
+            EdgeRearY = 2.86;
+            MountRearY = 4.05;
+        }
+        else
+        {
+            continue;
+        }
+        if (DistSq > FMath::Square(7.5))
+        {
+            continue;
+        }
+
+        const double BaseYaw = Entry.bNorthSouth ? 0.0 : 90.0;
+        const FQuat BaseQ(FRotator(0.0, BaseYaw, 0.0));
+        const double BaseCenterZ = IsNaturalValley() ? double(SurfaceZ(Entry.Center)) : Grade;
+        auto WreckLocalToWorld2D = [&](double LX, double LY) -> FVector2D
+        {
+            const FVector W = BaseQ.RotateVector(FVector(LX, LY, 0.0));
+            return Entry.Center + FVector2D(W.X, W.Y);
+        };
+
+        // In glTF/UE space after HullShift: local -Y is hull bow/front, local +Y is rear engine deck
+        const FVector2D HullFwd = FVector2D(BaseQ.RotateVector(FVector(0.0, -1.0, 0.0))).GetSafeNormal();
+        const FVector2D HullRight = FVector2D(BaseQ.RotateVector(FVector(1.0, 0.0, 0.0))).GetSafeNormal();
+
+        // Only mount the rear engine deck when the turret dome sits between the perched soldier and the threat!
+        const double ThreatVsHull = FVector2D::DotProduct(ToThreat, HullFwd);
+        if (ThreatVsHull < -0.15)
+        {
+            continue;
+        }
+
+        const double TurretLeanSign = (FVector2D::DotProduct(ToThreat, HullRight) >= 0.0) ? 1.0 : -1.0;
+        const FVector2D PerchPos = WreckLocalToWorld2D(TurretLeanSign * PerchLatMag, PerchRearY);
+        const FVector2D EdgeDeckPos = WreckLocalToWorld2D(TurretLeanSign * (PerchLatMag + 0.42), EdgeRearY);
+        if (!PlayableBounds.IsInside(PerchPos) || !IsFree(PerchPos))
+        {
+            continue;
+        }
+
+        // Mount/dismount from the CLEAR outer rear-corner flank with maximum separation from ALL occupied squadmates!
+        // Guarantee the climber's entire mantle/drop silhouette and landing ground are unobstructed.
+        FVector2D MountGroundPos = FVector2D::ZeroVector;
+        bool bFoundMount = false;
+        double BestClearanceSq = -1.0;
+        const double MountLXChoices[] = {TurretLeanSign * 2.45, TurretLeanSign * 2.10, -TurretLeanSign * 2.10, TurretLeanSign * 1.35};
+        const double MountLYChoices[] = {3.85, 4.45, 5.15};
+        for (double LY : MountLYChoices)
+        {
+            for (double LX : MountLXChoices)
+            {
+                const FVector2D CandMount = WreckLocalToWorld2D(LX, LY);
+                if (!CanMoveTo(CandMount, 0.22f))
+                {
+                    continue;
+                }
+                double MinOccSq = 1e9;
+                for (const FVector2D& Occ : Occupied)
+                {
+                    MinOccSq = FMath::Min(MinOccSq, FVector2D::DistSquared(CandMount, Occ));
+                }
+                // Strongly prefer a spot >= 1.25m clear of every squadmate on the closest rear-corner lane
+                if (MinOccSq >= FMath::Square(1.25))
+                {
+                    MountGroundPos = CandMount;
+                    bFoundMount = true;
+                    BestClearanceSq = MinOccSq;
+                    break;
+                }
+                if (MinOccSq > BestClearanceSq)
+                {
+                    BestClearanceSq = MinOccSq;
+                    MountGroundPos = CandMount;
+                    bFoundMount = true;
+                }
+            }
+            if (bFoundMount && BestClearanceSq >= FMath::Square(1.25))
+            {
+                break;
+            }
+        }
+        if (!bFoundMount)
+        {
+            continue;
+        }
+
+        const double DeckWorldZ = BaseCenterZ + DeckTopOffset;
+        FRiverfrontAngleCandidate Cand;
+        Cand.Position = PerchPos;
+        Cand.FacingDir = (ThreatPos - PerchPos).GetSafeNormal();
+        Cand.MountGroundPos = MountGroundPos;
+        Cand.EdgeDeckPos = EdgeDeckPos;
+        Cand.HullFwdDir = HullFwd;
+        Cand.DeckWorldZ = DeckWorldZ;
+        Cand.TurretLeanSign = TurretLeanSign;
+        Cand.ElevationM = FMath::Max(0.25, DeckWorldZ - double(SurfaceZ(PerchPos)));
+        Cand.bElevatedWreck = true;
+        Cand.Score = 92.0 + (Entry.Type == ERiverfrontCoverType::T72Wreck ? 6.0 : 2.0);
+        OutCandidates.Add(Cand);
+    }
+
+    // Category B: Cover side-edge pieing strictly in threat-aligned orthogonal basis (ZERO front-of-cover exposure!)
+    if (NearestCover)
+    {
+        const FVector2D HalfSz = NearestCover->Bounds.GetSize() * 0.5;
+        const double HalfDepth = FMath::Abs(ToThreat.X) * HalfSz.X + FMath::Abs(ToThreat.Y) * HalfSz.Y;
+        const double HalfWidth = FMath::Abs(Right.X) * HalfSz.X + FMath::Abs(Right.Y) * HalfSz.Y;
+        const double CoverToThreatSq = FVector2D::DistSquared(NearestCover->Center, ThreatPos);
+        for (double SideSign : {-1.0, 1.0})
+        {
+            bool bAddedSide = false;
+            for (double DepthFrac : {-0.45, -0.25, -0.72})
+            {
+                for (double LatPad : {0.58, 0.92})
+                {
+                    const FVector2D Spot = NearestCover->Center
+                        + Right * (SideSign * (HalfWidth + LatPad))
+                        + ToThreat * (DepthFrac * HalfDepth);
+                    // Hard geometric invariant: NEVER step ahead of cover midpoint or closer to threat than cover center!
+                    if (FVector2D::DotProduct(Spot - NearestCover->Center, ToThreat) > 0.0)
+                    {
+                        continue;
+                    }
+                    if (FVector2D::DistSquared(Spot, ThreatPos) < CoverToThreatSq)
+                    {
+                        continue;
+                    }
+                    if (!CanMoveTo(Spot, 0.26f) || !IsFree(Spot))
+                    {
+                        continue;
+                    }
+                    if (!HasClearShot(Spot, ThreatPos))
+                    {
+                        continue;
+                    }
+                    FRiverfrontAngleCandidate Cand;
+                    Cand.Position = Spot;
+                    Cand.FacingDir = (ThreatPos - Spot).GetSafeNormal();
+                    Cand.ElevationM = 0.0;
+                    Cand.bElevatedWreck = false;
+                    Cand.Score = 54.0 + (DepthFrac * -4.0);
+                    OutCandidates.Add(Cand);
+                    bAddedSide = true;
+                    break;
+                }
+                if (bAddedSide)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Category C: Adjacent micro-cover peel (trees, boulders, fallen logs within 2.2..13.5 m on the flanks)
+    const FVector2D BaseDir = (AnchorPos - ThreatPos).GetSafeNormal();
+    for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+    {
+        if (Entry.Type == ERiverfrontCoverType::Foxhole)
+        {
+            continue;
+        }
+        const double DistFromAnchor = FVector2D::Distance(Entry.Center, AnchorPos);
+        if (DistFromAnchor < 2.2 || DistFromAnchor > 13.5)
+        {
+            continue;
+        }
+        const double DistToThreat = FVector2D::Distance(Entry.Center, ThreatPos);
+        if (DistToThreat < 6.0)
+        {
+            continue;
+        }
+        const bool bNaturalFlank = (Entry.Type == ERiverfrontCoverType::TreeTrunk
+            || Entry.Type == ERiverfrontCoverType::NaturalBoulder
+            || Entry.Type == ERiverfrontCoverType::FallenTrunk);
+        const FVector2D AwayFromThreat = (Entry.Center - ThreatPos).GetSafeNormal();
+        const double HalfR = FMath::Max(Entry.Bounds.GetSize().X, Entry.Bounds.GetSize().Y) * 0.5;
+        const FVector2D EntryRight(-AwayFromThreat.Y, AwayFromThreat.X);
+
+        FVector2D ChosenSpot = FVector2D::ZeroVector;
+        bool bFoundSpot = false;
+        for (double LatOff : {0.0, 0.48, -0.48})
+        {
+            const FVector2D Spot = Entry.Center + AwayFromThreat * FMath::Max(0.84, HalfR + 0.50) + EntryRight * LatOff;
+            // Strict zero-front-exposure rule: NEVER place a SeekAngles flanker ahead of the primary cover mid-line!
+            if (NearestCover && FVector2D::DotProduct(Spot - NearestCover->Center, ToThreat) > -0.35)
+            {
+                continue;
+            }
+            if (!bNaturalFlank && FVector2D::DotProduct(Spot - AnchorPos, ToThreat) > 2.5)
+            {
+                continue;
+            }
+            if (bNaturalFlank && FVector2D::DotProduct(Spot - AnchorPos, ToThreat) > 6.5)
+            {
+                continue;
+            }
+            if (!CanMoveTo(Spot, 0.24f) || !IsFree(Spot))
+            {
+                continue;
+            }
+            if (!HasClearShot(Spot, ThreatPos))
+            {
+                continue;
+            }
+            ChosenSpot = Spot;
+            bFoundSpot = true;
+            break;
+        }
+        if (!bFoundSpot)
+        {
+            continue;
+        }
+        const double AngleCos = FMath::Clamp(FVector2D::DotProduct(BaseDir, AwayFromThreat), -1.0, 1.0);
+        const double AngleDeg = FMath::RadiansToDegrees(FMath::Acos(AngleCos));
+        FRiverfrontAngleCandidate Cand;
+        Cand.Position = ChosenSpot;
+        Cand.FacingDir = -AwayFromThreat;
+        Cand.ElevationM = 0.0;
+        Cand.bElevatedWreck = false;
+        Cand.Score = 44.0 + AngleDeg * 0.90 - DistFromAnchor * 1.4;
+        if (bNaturalFlank)
+        {
+            Cand.Score += 18.0;
+        }
+        OutCandidates.Add(Cand);
+    }
+
+    OutCandidates.Sort([](const FRiverfrontAngleCandidate& A, const FRiverfrontAngleCandidate& B)
+    {
+        return A.Score > B.Score;
+    });
+}
+
+bool ARiverfrontEnvironment::FindFlankCoverPosition(FVector2D SquadPos, FVector2D ThreatPos,
+    FVector2D& OutFlankPos, FVector2D& OutFacingDir, FVector2D& OutSmokePoint, bool& OutNeedsSmoke) const
+{
+    const FVector2D BaseDir = (SquadPos - ThreatPos).GetSafeNormal();
+    if (BaseDir.IsNearlyZero())
+    {
+        return false;
+    }
+
+    ERiverfrontCoverType UnusedType = ERiverfrontCoverType::JerseyWall;
+    float BaseEnemyCoverSmall = 1.0f;
+    float UnusedBlast = 1.0f;
+    if (!EvaluateCover(ThreatPos, SquadPos, UnusedType, BaseEnemyCoverSmall, UnusedBlast))
+    {
+        BaseEnemyCoverSmall = 1.0f;
+    }
+
+    struct FScoredFlank
+    {
+        FVector2D Pos;
+        FVector2D Face;
+        double Score;
+    };
+    TArray<FScoredFlank> Scored;
+
+    for (const FRiverfrontCoverEntry& Entry : CoverEntries)
+    {
+        const bool bHardCover = (Entry.Type == ERiverfrontCoverType::RubblePile
+            || Entry.Type == ERiverfrontCoverType::JerseyWall
+            || Entry.Type == ERiverfrontCoverType::SandbagEmplacement
+            || Entry.Type == ERiverfrontCoverType::HescoBastion
+            || Entry.Type == ERiverfrontCoverType::HiluxWreck
+            || Entry.Type == ERiverfrontCoverType::T72Wreck
+            || Entry.Type == ERiverfrontCoverType::BMP2Wreck);
+        const bool bNatural = (Entry.Type == ERiverfrontCoverType::NaturalBoulder
+            || Entry.Type == ERiverfrontCoverType::TreeTrunk);
+        if (!bHardCover && !bNatural)
+        {
+            continue;
+        }
+
+        const double DistFromSquad = FVector2D::Distance(Entry.Center, SquadPos);
+        if (DistFromSquad < 9.0 || DistFromSquad > 26.0)
+        {
+            continue;
+        }
+        const double DistToThreat = FVector2D::Distance(Entry.Center, ThreatPos);
+        if (DistToThreat < 7.5 || DistToThreat > 36.0)
+        {
+            continue;
+        }
+
+        const FVector2D AwayDir = (Entry.Center - ThreatPos).GetSafeNormal();
+        const double MaxHalf = FMath::Max(Entry.Bounds.GetSize().X, Entry.Bounds.GetSize().Y) * 0.5;
+        FVector2D Cand = Entry.Center + AwayDir * (MaxHalf + 0.85);
+        if (!bNatural && Entry.Type != ERiverfrontCoverType::RubblePile)
+        {
+            // For directional walls/wrecks, hug the safe face opposite the threat
+            const FVector2D Normal = Entry.bNorthSouth ? FVector2D(1.0, 0.0) : FVector2D(0.0, 1.0);
+            const double SideSign = (FVector2D::DotProduct(AwayDir, Normal) >= 0.0) ? 1.0 : -1.0;
+            const double HalfThick = (Entry.bNorthSouth ? Entry.Bounds.GetSize().X : Entry.Bounds.GetSize().Y) * 0.5;
+            Cand = Entry.Center + Normal * (SideSign * (HalfThick + 0.78));
+        }
+
+        // Probe minor angular offsets around RubblePile/hard cover so a corner near a road/bush never disqualifies it!
+        bool bValidCand = CanMoveTo(Cand, 0.35f) && HasClearShot(Cand, ThreatPos);
+        if (!bValidCand && bHardCover)
+        {
+            for (const double Deg : {22.0, -22.0, 42.0, -42.0})
+            {
+                const FVector2D AltDir = AwayDir.GetRotated(Deg);
+                const FVector2D AltCand = Entry.Center + AltDir * (MaxHalf + 0.90);
+                if (CanMoveTo(AltCand, 0.35f) && HasClearShot(AltCand, ThreatPos))
+                {
+                    Cand = AltCand;
+                    bValidCand = true;
+                    break;
+                }
+            }
+        }
+        if (!bValidCand)
+        {
+            if (Entry.Type == ERiverfrontCoverType::RubblePile)
+            {
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_SKIP rubble=(%.1f,%.1f) cand=(%.1f,%.1f) canMove=%d clearShot=%d"),
+                    Entry.Center.X, Entry.Center.Y, Cand.X, Cand.Y, CanMoveTo(Cand, 0.35f) ? 1 : 0, HasClearShot(Cand, ThreatPos) ? 1 : 0);
+            }
+            continue;
+        }
+
+        const FVector2D FlankDir = (Cand - ThreatPos).GetSafeNormal();
+        const double AngleCos = FMath::Clamp(FVector2D::DotProduct(BaseDir, FlankDir), -1.0, 1.0);
+        const double AngleDeg = FMath::RadiansToDegrees(FMath::Acos(AngleCos));
+        if (AngleDeg < 28.0)
+        {
+            if (Entry.Type == ERiverfrontCoverType::RubblePile)
+            {
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_SKIP rubble=(%.1f,%.1f) angle=%.1f < 28"), Entry.Center.X, Entry.Center.Y, AngleDeg);
+            }
+            continue;
+        }
+
+        float FlankEnemyCoverSmall = 1.0f;
+        if (!EvaluateCover(ThreatPos, Cand, UnusedType, FlankEnemyCoverSmall, UnusedBlast))
+        {
+            FlankEnemyCoverSmall = 1.0f;
+        }
+
+        double Score = (FlankEnemyCoverSmall - BaseEnemyCoverSmall) * 140.0 + AngleDeg * 0.8 - DistFromSquad * 0.6;
+        if (bHardCover)
+        {
+            Score += 110.0; // Always prioritize multi-man hard cover (rubble piles, walls, wrecks) over narrow trees/boulders!
+        }
+        if (Entry.Type == ERiverfrontCoverType::RubblePile)
+        {
+            Score += 25.0;
+        }
+        if (FlankEnemyCoverSmall >= 0.90f)
+        {
+            Score += 35.0; // decisive exposed enfilade angle!
+        }
+        Scored.Add({Cand, -FlankDir, Score});
+    }
+
+    if (Scored.IsEmpty())
+    {
+        return false;
+    }
+
+    Scored.Sort([](const FScoredFlank& A, const FScoredFlank& B) { return A.Score > B.Score; });
+
+    for (const FScoredFlank& S : Scored)
+    {
+        const TArray<FVector2D> Route = FindRiverfrontPath(*this, SquadPos, S.Pos, 0.45f);
+        if (!Route.IsEmpty())
+        {
+            OutFlankPos = S.Pos;
+            OutFacingDir = S.Face;
+            const FVector2D MidCross = FMath::Lerp(SquadPos, S.Pos, 0.50);
+            FVector2D SmokePt = FMath::Lerp(MidCross, ThreatPos, 0.32);
+            const FVector2D FromSquad = SmokePt - SquadPos;
+            const double SmokeDist = FromSquad.Size();
+            if (SmokeDist > 42.0 && SmokeDist > UE_SMALL_NUMBER)
+            {
+                SmokePt = SquadPos + (FromSquad / SmokeDist) * 42.0;
+            }
+            else if (SmokeDist < 6.0 && SmokeDist > UE_SMALL_NUMBER)
+            {
+                SmokePt = SquadPos + (FromSquad / SmokeDist) * 6.0;
+            }
+            OutSmokePoint = SmokePt;
+            OutNeedsSmoke = HasClearShot(MidCross, ThreatPos) && !IsLineBlockedBySmoke(MidCross, ThreatPos);
+            return true;
+        }
+    }
+    return false;
 }
 
 FRiverfrontBulletHit ARiverfrontEnvironment::TraceBulletImpact(const FVector& MuzzleCm, const FVector& AimTargetCm) const

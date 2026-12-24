@@ -213,6 +213,25 @@ void ARiverfrontController::LoadWeaponAudio()
             MeleeDeathSounds.Add(Sound);
         }
     }
+    auto LoadIndexedBank = [](const TCHAR* Prefix, int32 Count, TArray<TObjectPtr<USoundBase>>& OutBank)
+    {
+        OutBank.Reset();
+        for (int32 Take = 1; Take <= Count; ++Take)
+        {
+            const FString Name = FString::Printf(TEXT("%s%02d"), Prefix, Take);
+            const FString Path = FString::Printf(TEXT("/Game/Riverfront/Audio/%s.%s"), *Name, *Name);
+            if (USoundBase* Sound = LoadObject<USoundBase>(nullptr, *Path))
+            {
+                OutBank.Add(Sound);
+            }
+        }
+    };
+    LoadIndexedBank(TEXT("SW_USHitsWounded"), 6, USHitWoundedSounds);
+    LoadIndexedBank(TEXT("SW_USHitsDeath"), 4, USHitDeathSounds);
+    LoadIndexedBank(TEXT("SW_OpforHitsWounded"), 6, OpforHitWoundedSounds);
+    LoadIndexedBank(TEXT("SW_OpforHitsDeath"), 4, OpforHitDeathSounds);
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_HIT_VOCAL_BANKS us_wnd=%d us_kia=%d op_wnd=%d op_kia=%d"),
+        USHitWoundedSounds.Num(), USHitDeathSounds.Num(), OpforHitWoundedSounds.Num(), OpforHitDeathSounds.Num());
 
     WeaponAttenuation = NewObject<USoundAttenuation>(this);
     FSoundAttenuationSettings& Settings = WeaponAttenuation->Attenuation;
@@ -526,7 +545,7 @@ int32 ARiverfrontController::PickSquadVoicePair(const ARiverfrontUnit& Squad, do
     return Chosen;
 }
 
-int32 ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now)
+int32 ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, bool bBravoOnly)
 {
     if (TargetUnit && TargetUnit->IsInfantry() && TargetUnit->IsAnySoldierInMelee())
     {
@@ -540,6 +559,8 @@ int32 ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FV
         const FRiverfrontSoldierSpec& Spec = Attacker.GetSoldierSpec(Index);
         if (Attacker.IsSoldierDown(Index) || Attacker.IsSoldierMedicBusy(Index) || Attacker.IsSoldierBusyThrowing(Index, Now)
             || Attacker.IsSoldierBusyAT4(Index, Now)
+            || (bBravoOnly && Spec.Team != ERiverfrontTeam::Bravo)
+            || (Attacker.IsFlankCrossing() && Spec.Team == ERiverfrontTeam::Bravo)
             || !Attacker.CanSoldierFireAtPoint(Index, TargetGround)
             || Spec.Weapon == ERiverfrontSquadWeapon::RPG)
         {
@@ -600,6 +621,13 @@ int32 ARiverfrontController::PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FV
 
 void ARiverfrontController::UpdateCombatPresentation(double Now)
 {
+    for (ARiverfrontUnit* Unit : Units)
+    {
+        if (Unit && Unit->IsInfantry())
+        {
+            ProcessHitVocalEvents(*Unit, Now);
+        }
+    }
     // Fire scheduled follow-up Hydra-70 rockets in an active Apache rippling salvo
     PendingApacheRockets.RemoveAll([this, Now](const FRiverfrontPendingApacheRocket& R)
     {
@@ -1732,6 +1760,106 @@ void ARiverfrontController::SpawnSingleApacheFlare(ARiverfrontUnit& Apache, bool
             }
         }
     }
+}
+
+void ARiverfrontController::ProcessHitVocalEvents(ARiverfrontUnit& Target, double Now)
+{
+    TArray<FRiverfrontHitVocalEvent> Events;
+    Target.ConsumePendingHitVocalEvents(Events);
+    if (Events.IsEmpty())
+    {
+        return;
+    }
+
+    const double VoiceClock = (IsCQCShowcaseCapture() || bCaptureEdgeCaseProof) ? CaptureTime : FPlatformTime::Seconds();
+    const bool bAllied = (Target.GetSide() == ERiverfrontSide::Allied);
+    double& LastSideAt = bAllied ? LastUSHitVocalAt : LastOpforHitVocalAt;
+    if ((VoiceClock - LastSideAt) < 1.65 || (VoiceClock - LastAnyHitVocalAt) < 0.55)
+    {
+        return;
+    }
+
+    // Highest priority event from this volley: Incapacitated > Killed > Limping
+    const FRiverfrontHitVocalEvent* Best = &Events[0];
+    auto EventRank = [](const FRiverfrontHitVocalEvent& Ev) -> int32
+    {
+        if (Ev.bIncapacitated) return 3;
+        if (Ev.bKilled) return 2;
+        return 1;
+    };
+    for (int32 i = 1; i < Events.Num(); ++i)
+    {
+        if (EventRank(Events[i]) > EventRank(*Best))
+        {
+            Best = &Events[i];
+        }
+    }
+
+    USoundBase* Played = nullptr;
+    const TCHAR* Kind = Best->bKilled ? TEXT("KIA") : (Best->bIncapacitated ? TEXT("INCAP") : TEXT("WND"));
+    if (bAllied)
+    {
+        const bool bCallMedicForKIA = Best->bKilled && Target.GetLivingSoldierCount() >= 2
+            && !USHitWoundedSounds.IsEmpty() && FMath::FRand() < 0.30f;
+        if (bCallMedicForKIA)
+        {
+            Played = USHitWoundedSounds.Last().Get();
+            if (Played)
+            {
+                UGameplayStatics::PlaySoundAtLocation(this, Played, Best->WorldPosCm, 1.18f, 1.0f, 0.0f, LocalVoiceAttenuation);
+            }
+            Kind = TEXT("MAN_DOWN_CALL");
+        }
+        else if (Best->bKilled)
+        {
+            Played = PlaySpatialTake(USHitDeathSounds, LastUSHitDeathSound, Best->WorldPosCm, 1.18f, LocalVoiceAttenuation);
+        }
+        else if (Best->bIncapacitated)
+        {
+            Played = PlaySpatialTake(USHitWoundedSounds, LastUSHitWoundedSound, Best->WorldPosCm, 1.18f, LocalVoiceAttenuation);
+        }
+        else
+        {
+            // Self-limping hit: exclude index 5 ("MEDIC! Man down!") which belongs to downed/incap calls
+            const int32 SelfCount = FMath::Max(1, USHitWoundedSounds.Num() - 1);
+            TArray<TObjectPtr<USoundBase>> SelfBank;
+            for (int32 i = 0; i < SelfCount && i < USHitWoundedSounds.Num(); ++i)
+            {
+                SelfBank.Add(USHitWoundedSounds[i]);
+            }
+            Played = PlaySpatialTake(SelfBank, LastUSHitWoundedSound, Best->WorldPosCm, 1.14f, LocalVoiceAttenuation);
+        }
+    }
+    else
+    {
+        if (Best->bKilled)
+        {
+            Played = PlaySpatialTake(OpforHitDeathSounds, LastOpforHitDeathSound, Best->WorldPosCm, 1.12f, LocalVoiceAttenuation);
+        }
+        else
+        {
+            Played = PlaySpatialTake(OpforHitWoundedSounds, LastOpforHitWoundedSound, Best->WorldPosCm, 1.12f, LocalVoiceAttenuation);
+        }
+    }
+
+    if (!Played)
+    {
+        return;
+    }
+    LastSideAt = VoiceClock;
+    LastAnyHitVocalAt = VoiceClock;
+    HitVocalBusyUntil = VoiceClock + FMath::Max(0.8, static_cast<double>(Played->GetDuration())) + 0.25;
+    NextVoiceLineAt = FMath::Max(NextVoiceLineAt, Now + 2.0);
+    if (bAllied)
+    {
+        ++HitVocalCountUS;
+    }
+    else
+    {
+        ++HitVocalCountOpfor;
+    }
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_HIT_VOCAL side=%s unit=%s kind=%s cue=%s dur=%.2f"),
+        bAllied ? TEXT("ALLIED") : TEXT("OPFOR"), *Target.GetCallsign(), Kind, *Played->GetName(), Played->GetDuration());
 }
 
 USoundBase* ARiverfrontController::PlaySpatialTake(const TArray<TObjectPtr<USoundBase>>& Bank, int32& Last,

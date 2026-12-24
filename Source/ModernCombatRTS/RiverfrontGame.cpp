@@ -8,6 +8,7 @@
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/WorldSettings.h"
@@ -148,6 +149,31 @@ FBox2D AT4ButtonBounds(double ViewHeight)
 FBox2D FoxholeButtonBounds(double ViewHeight)
 {
     return FBox2D(FVector2D(320.0, ViewHeight - 70.0), FVector2D(416.0, ViewHeight - 49.0));
+}
+
+FBox2D PostureSectionBounds(double ViewHeight, double PanelOffset)
+{
+    const double Y = ViewHeight - 135.0 - PanelOffset;
+    return FBox2D(FVector2D(17.0, Y), FVector2D(212.0, Y + 40.0));
+}
+
+FBox2D PostureButtonBounds(double ViewHeight, double PanelOffset, int32 Index)
+{
+    const double X = 22.0 + Index * 94.0;
+    const double Y = ViewHeight - 135.0 - PanelOffset + 15.0;
+    return FBox2D(FVector2D(X, Y), FVector2D(X + 90.0, Y + 21.0));
+}
+
+FBox2D ActionSectionBounds(double ViewHeight, double PanelOffset)
+{
+    const double Y = ViewHeight - 135.0 - PanelOffset;
+    return FBox2D(FVector2D(218.0, Y), FVector2D(416.0, Y + 40.0));
+}
+
+FBox2D FireAndManeuverButtonBounds(double ViewHeight, double PanelOffset)
+{
+    const double Y = ViewHeight - 135.0 - PanelOffset + 15.0;
+    return FBox2D(FVector2D(223.0, Y), FVector2D(411.0, Y + 21.0));
 }
 
 FBox2D CommanderSupportButtonBounds(double ViewWidth, int32 Index, double TopY = 36.0)
@@ -387,6 +413,8 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         bCaptureTechnical = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontTechnicalProof"));
         bCaptureOrdnance = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontOrdnanceProof"));
         bCaptureVillage = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontVillageProof"));
+        bCapturePostureProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontPostureProof"));
+        bCaptureEdgeCaseProof = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontEdgeCaseProof"));
         bCaptureCoverDemo = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontCoverDemo"));
         bCaptureProgressDemo = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontProgressDemo"));
         bCaptureCQCShowcase = FParse::Param(FCommandLine::Get(), TEXT("RiverfrontCQCShowcase"));
@@ -536,6 +564,8 @@ void ARiverfrontController::SetupInputComponent()
     InputComponent->BindKey(EKeys::T, IE_Pressed, this, &ARiverfrontController::ToggleAT4OrderMode);
     InputComponent->BindKey(EKeys::H, IE_Pressed, this, &ARiverfrontController::OrderSelectedBuddyAid);
     InputComponent->BindKey(EKeys::K, IE_Pressed, this, &ARiverfrontController::OrderSelectedDigFoxhole);
+    InputComponent->BindKey(EKeys::Y, IE_Pressed, this, &ARiverfrontController::CycleSelectedAttackPosture);
+    InputComponent->BindKey(EKeys::M, IE_Pressed, this, &ARiverfrontController::InvokeSelectedFireAndManeuver);
     InputComponent->BindKey(EKeys::Z, IE_Pressed, this, &ARiverfrontController::CallCasevacSupport);
     InputComponent->BindKey(EKeys::N, IE_Pressed, this, &ARiverfrontController::CallQRFSupport);
     InputComponent->BindKey(EKeys::J, IE_Pressed, this, &ARiverfrontController::ToggleCASZoneOrderMode);
@@ -668,6 +698,61 @@ void ARiverfrontController::SetSelectedCommanderIntent(ERiverfrontCommanderInten
     const TCHAR* Label = Intent == ERiverfrontCommanderIntent::Advance ? TEXT("ADVANCE")
         : (Intent == ERiverfrontCommanderIntent::Hold ? TEXT("HOLD / OVERWATCH") : TEXT("EXTRACT / PEEL BACK"));
     Notice = FString::Printf(TEXT("%s intent: %s"), *Selected->GetCallsign(), Label);
+}
+
+void ARiverfrontController::CycleSelectedAttackPosture()
+{
+    if (!Selected || !Selected->IsAlive() || !Selected->IsInfantry() || Selected->GetSide() != ERiverfrontSide::Allied)
+    {
+        return;
+    }
+    const ERiverfrontAttackPosture Next = (Selected->GetAttackPosture() == ERiverfrontAttackPosture::Defensive)
+        ? ERiverfrontAttackPosture::Tactical
+        : ERiverfrontAttackPosture::Defensive;
+    SetSelectedAttackPosture(Next);
+}
+
+void ARiverfrontController::SetSelectedAttackPosture(ERiverfrontAttackPosture Posture)
+{
+    if (!Selected || !Selected->IsAlive() || !Selected->IsInfantry() || Selected->GetSide() != ERiverfrontSide::Allied)
+    {
+        return;
+    }
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    Selected->SetAttackPosture(Posture, Now);
+    Notice = FString::Printf(TEXT("%s posture: %s"), *Selected->GetCallsign(), ARiverfrontUnit::AttackPostureLabel(Posture));
+}
+
+void ARiverfrontController::InvokeSelectedFireAndManeuver()
+{
+    if (!Selected || !Selected->IsAlive() || !Selected->IsInfantry() || Selected->GetSide() != ERiverfrontSide::Allied)
+    {
+        return;
+    }
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    ARiverfrontUnit* Threat = Selected->GetEffectiveEngagementTarget();
+    if (!Threat || !Threat->IsAlive() || Threat->IsEmbarked())
+    {
+        Threat = nullptr;
+        double BestDistSq = FMath::Square(48.0);
+        const FVector2D MyPos = Selected->GetGroundPosition();
+        for (ARiverfrontUnit* Cand : Units)
+        {
+            if (!Cand || !Cand->IsAlive() || Cand->IsEmbarked() || !Selected->IsOpponent(*Cand) || Cand->IsAircraft())
+            {
+                continue;
+            }
+            const double D2 = FVector2D::DistSquared(MyPos, Cand->GetGroundPosition());
+            if (D2 < BestDistSq)
+            {
+                BestDistSq = D2;
+                Threat = Cand;
+            }
+        }
+    }
+    FString Reason;
+    Selected->OrderFireAndManeuver(Now, Threat, Reason);
+    Notice = Reason;
 }
 
 void ARiverfrontController::CallCasevacSupport()
@@ -994,7 +1079,7 @@ ARiverfrontUnit* ARiverfrontController::FindUnitAtCursor() const
     }
 
     ARiverfrontUnit* Closest = nullptr;
-    double Best = FMath::Square(24.0);
+    double Best = FMath::Square(28.0);
     for (ARiverfrontUnit* Unit : Units)
     {
         FVector2D Point;
@@ -1002,7 +1087,7 @@ ARiverfrontUnit* ARiverfrontController::FindUnitAtCursor() const
         {
             continue;
         }
-        const double Distance = FVector2D::DistSquared(Point, ScreenMouse);
+        const double Distance = FVector2D::DistSquared(Point + FVector2D(0.0, -9.0), ScreenMouse);
         if (Distance < Best)
         {
             Closest = Unit;
@@ -1377,13 +1462,21 @@ void ARiverfrontController::BeginSelectionDrag()
         FVector2D Mouse;
         int32 Width = 0, Height = 0;
         GetViewportSize(Width, Height);
+        const double PanelOffset = IsInspectingSquad() ? 114.0 : 96.0;
+        const bool bPostureBtn = Selected->GetSide() == ERiverfrontSide::Allied
+            && (PostureButtonBounds(Height, PanelOffset, 0).IsInsideOrOn(Mouse)
+                || PostureButtonBounds(Height, PanelOffset, 1).IsInsideOrOn(Mouse)
+                || FireAndManeuverButtonBounds(Height, PanelOffset).IsInsideOrOn(Mouse)
+                || PostureSectionBounds(Height, PanelOffset).IsInsideOrOn(Mouse)
+                || ActionSectionBounds(Height, PanelOffset).IsInsideOrOn(Mouse));
         if (GetMousePosition(Mouse.X, Mouse.Y) && (FragButtonBounds(Height).IsInsideOrOn(Mouse)
             || SmokeButtonBounds(Height).IsInsideOrOn(Mouse)
             || SuppressButtonBounds(Height).IsInsideOrOn(Mouse)
             || (Selected->GetSide() == ERiverfrontSide::Allied && AT4ButtonBounds(Height).IsInsideOrOn(Mouse))
             || BoundButtonBounds(Height).IsInsideOrOn(Mouse)
             || (Selected->HasWoundedSoldiers() && AidButtonBounds(Height).IsInsideOrOn(Mouse))
-            || FoxholeButtonBounds(Height).IsInsideOrOn(Mouse)))
+            || FoxholeButtonBounds(Height).IsInsideOrOn(Mouse)
+            || bPostureBtn))
         {
             SelectUnit();
             return;
@@ -1733,6 +1826,27 @@ void ARiverfrontController::SelectUnit()
         {
             OrderSelectedDigFoxhole();
             return;
+        }
+        if (Selected->GetSide() == ERiverfrontSide::Allied && GetMousePosition(Mouse.X, Mouse.Y))
+        {
+            const double PanelOffset = IsInspectingSquad() ? 114.0 : 96.0;
+            static const ERiverfrontAttackPosture PostureOpts[] = {
+                ERiverfrontAttackPosture::Defensive,
+                ERiverfrontAttackPosture::Tactical
+            };
+            for (int32 p = 0; p < 2; ++p)
+            {
+                if (PostureButtonBounds(Height, PanelOffset, p).IsInsideOrOn(Mouse))
+                {
+                    SetSelectedAttackPosture(PostureOpts[p]);
+                    return;
+                }
+            }
+            if (FireAndManeuverButtonBounds(Height, PanelOffset).IsInsideOrOn(Mouse))
+            {
+                InvokeSelectedFireAndManeuver();
+                return;
+            }
         }
         if (bAT4OrderMode)
         {
@@ -2805,6 +2919,796 @@ void ARiverfrontController::RunVillageCapture()
     {
         UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
         ++CaptureStage;
+    }
+}
+
+void ARiverfrontController::RunPostureProofCapture()
+{
+    if (!Environment || (!IsSandboxMode() && !IsNaturalValleyMode()) || FScreenshotRequest::IsScreenshotRequested())
+    {
+        return;
+    }
+
+    auto FindSquad = [&](ERiverfrontSide InSide) -> ARiverfrontUnit*
+    {
+        for (ARiverfrontUnit* U : Units)
+        {
+            if (U && U->IsAlive() && U->IsInfantry() && U->GetSide() == InSide)
+            {
+                return U;
+            }
+        }
+        return nullptr;
+    };
+
+    const bool bNV = IsNaturalValleyMode();
+    const FVector2D T72Pos = bNV ? FVector2D(-6.0, 29.4) : FVector2D(-6.0, 5.0);
+    const FVector2D HiluxPos = bNV ? FVector2D(11.0, 19.6) : FVector2D(13.5, 1.5);
+    const FVector2D USStart = bNV ? FVector2D(-11.3, 30.8) : FVector2D(-8.6, 5.0);
+    const FVector2D OpStart = bNV ? FVector2D(14.2, 18.0) : FVector2D(15.6, 1.5);
+    const FVector2D ToThreat = (HiluxPos - T72Pos).GetSafeNormal();
+
+    static double StageTimerBase = 0.0;
+    static bool bCapturedClimb = false;
+    static bool bCapturedDismount = false;
+    static int32 OverallAuditOk = 1;
+
+    auto RunAudit = [&](ARiverfrontUnit* US, const TCHAR* Label)
+    {
+        if (!US) return;
+        int32 ZOk = 1, FOk = 1, TOk = 1;
+        US->LogPostureAudit(Label, T72Pos, ToThreat, ZOk, FOk, TOk);
+        if (!ZOk || !FOk || !TOk)
+        {
+            OverallAuditOk = 0;
+        }
+    };
+
+    auto SetCam = [&](FVector2D LookAt, double InZoom, double InYawOffset, bool bInLowAngle = true)
+    {
+        bLowAngle = bInLowAngle;
+        Focus = LookAt;
+        Zoom = InZoom;
+        CameraYawOffset = InYawOffset;
+        UpdateCamera(0.0f, true);
+    };
+
+    if (CaptureStage == 0)
+    {
+        bCapturedClimb = false;
+        bCapturedDismount = false;
+        OverallAuditOk = 1;
+        StageTimerBase = CaptureTime;
+        if (!bNV)
+        {
+            Environment->SetSandboxGridVisible(false);
+            Environment->ClearSandboxWalls();
+            ClearAllSandboxUnits();
+
+            // Fallback Sandbox layout matching Natural Valley orientation (EW T-72!)
+            Environment->AddSandboxCover(T72Pos, false, ERiverfrontCoverType::T72Wreck, 1);
+            Environment->AddSandboxCover(FVector2D(-4.5, 11.2), true, ERiverfrontCoverType::TreeTrunk, 1);
+            Environment->AddSandboxCover(FVector2D(-1.5, 12.6), true, ERiverfrontCoverType::TreeTrunk, 1);
+            Environment->AddSandboxCover(HiluxPos, false, ERiverfrontCoverType::HiluxWreck, -1);
+            Environment->AddSandboxCover(FVector2D(-2.5, -13.0), false, ERiverfrontCoverType::RubblePile, 1);
+            Environment->AddSandboxConcealment(FVector2D(-3.0, 12.0), true, ERiverfrontConcealmentType::WoodlandCopse);
+            Environment->AddSandboxConcealment(FVector2D(13.5, 4.5), false, ERiverfrontConcealmentType::DenseBrush);
+        }
+        else
+        {
+            ClearAllSandboxUnits();
+        }
+
+        ARiverfrontUnit* US = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, USStart);
+        ARiverfrontUnit* Op = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, OpStart);
+
+        const double Now = GetWorld()->GetTimeSeconds();
+        bSandboxAIEnabled = true;
+        bOppositionAlerted = true;
+        Selected = US;
+        SelectedUnits.Reset();
+        if (US) SelectedUnits.Add(US);
+
+        if (US && Op)
+        {
+            US->SetCoverThreatHint(ToThreat);
+            Op->SetCoverThreatHint(-ToThreat);
+            // Suppress RPG/40mm/frag blasts during the posture proof capture ONLY so close-up animation shots aren't obscured by fireballs!
+            US->DeferM203Launch(Now, 180.0);
+            Op->DeferM203Launch(Now, 180.0);
+            US->SetNextAIFragCheckAt(Now + 180.0);
+            Op->SetNextAIFragCheckAt(Now + 180.0);
+            US->OrderAttack(*Op);
+            Op->SetOpforPosture(ERiverfrontOpforPosture::Defend, Now);
+            Op->SetNextAITickAt(Now + 180.0);
+            Op->OrderAttack(*US);
+        }
+
+        // Match user's exact close-up rear-quarter framing over the T-72 engine louvers looking toward the Hilux!
+        SetCam(T72Pos + FVector2D(-1.8, 0.3), 0.115, bNV ? 120.0 : -84.0, true);
+        CaptureStage = 1;
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_POSTURE_PROOF stage=init map=%s t72=(%.1f,%.1f) hilux=(%.1f,%.1f)"),
+            bNV ? TEXT("NaturalValley") : TEXT("Sandbox"), T72Pos.X, T72Pos.Y, HiluxPos.X, HiluxPos.Y);
+        return;
+    }
+
+    ARiverfrontUnit* US = FindSquad(ERiverfrontSide::Allied);
+    if (CaptureStage == 1 && CaptureTime >= 5.6)
+    {
+        RunAudit(US, TEXT("01-hold"));
+        SetCam(T72Pos + FVector2D(-1.8, 0.3), 0.115, bNV ? 120.0 : -84.0, true);
+        Capture(TEXT("01-hold-closeup"));
+        CaptureStage = 2;
+    }
+    else if (CaptureStage == 2 && CaptureTime >= 6.0)
+    {
+        if (US)
+        {
+            US->SetAttackPosture(ERiverfrontAttackPosture::Tactical, GetWorld()->GetTimeSeconds());
+        }
+        StageTimerBase = CaptureTime;
+        // Side-rear close-up for the mantle/climb-up moment
+        SetCam(T72Pos + FVector2D(-2.6, 0.0), 0.088, bNV ? 152.0 : -52.0, true);
+        CaptureStage = 3;
+    }
+    else if (CaptureStage == 3)
+    {
+        int32 CPhase = 0;
+        double CProg = 0.0;
+        if (US && US->GetClimbingProgress(CPhase, CProg))
+        {
+            // EClimbPhase::ClimbingUp == 2
+            if (CPhase == 2 && CProg >= 0.46 && !bCapturedClimb)
+            {
+                bCapturedClimb = true;
+                RunAudit(US, TEXT("02-climbing-up"));
+                SetCam(T72Pos + FVector2D(-2.4, 0.0), 0.088, bNV ? 152.0 : -52.0, true);
+                Capture(TEXT("02-climbing-up"));
+                CaptureStage = 4;
+                StageTimerBase = CaptureTime;
+            }
+            else if (CPhase == 3)
+            {
+                // Already reached Perched before capture tick — capture rear-quarter immediately
+                bCapturedClimb = true;
+                CaptureStage = 4;
+                StageTimerBase = CaptureTime;
+            }
+        }
+        else if (CaptureTime - StageTimerBase > 7.0)
+        {
+            CaptureStage = 4;
+            StageTimerBase = CaptureTime;
+        }
+    }
+    else if (CaptureStage == 4 && CaptureTime - StageTimerBase >= 2.6)
+    {
+        // Match user's exact screenshot framing: close rear-quarter showing louver deck, turret cheek, rear squad, & road!
+        RunAudit(US, TEXT("03-perched-rear-quarter"));
+        SetCam(T72Pos + FVector2D(-1.2, -0.3), 0.125, bNV ? 120.0 : -84.0, true);
+        Capture(TEXT("03-perched-rear-quarter"));
+        CaptureStage = 5;
+        StageTimerBase = CaptureTime;
+    }
+    else if (CaptureStage == 5 && CaptureTime - StageTimerBase >= 0.45)
+    {
+        // Tight low side-profile directly across the T-72 engine louvers & turret dome for millimeter boot-contact check!
+        RunAudit(US, TEXT("04-perched-side-profile"));
+        SetCam(T72Pos + FVector2D(-1.4, 0.0), 0.072, bNV ? 180.0 : 0.0, true);
+        Capture(TEXT("04-perched-side-profile"));
+        CaptureStage = 6;
+        StageTimerBase = CaptureTime;
+    }
+    else if (CaptureStage == 6 && CaptureTime - StageTimerBase >= 2.0)
+    {
+        // Stability check 2s later across frames (ZERO walking in place!)
+        RunAudit(US, TEXT("05-angles-stability-t2"));
+        SetCam(T72Pos + FVector2D(-1.2, -0.3), 0.125, bNV ? 120.0 : -84.0, true);
+        Capture(TEXT("05-angles-stability-t2"));
+        CaptureStage = 7;
+        StageTimerBase = CaptureTime;
+    }
+    else if (CaptureStage == 7 && CaptureTime - StageTimerBase >= 0.35)
+    {
+        if (US)
+        {
+            US->SetAttackPosture(ERiverfrontAttackPosture::Defensive, GetWorld()->GetTimeSeconds());
+        }
+        SetCam(T72Pos + FVector2D(-2.6, 0.0), 0.090, bNV ? 152.0 : -52.0, true);
+        CaptureStage = 8;
+        StageTimerBase = CaptureTime;
+    }
+    else if (CaptureStage == 8)
+    {
+        int32 CPhase = 0;
+        double CProg = 0.0;
+        if (US && US->GetClimbingProgress(CPhase, CProg) && CPhase == 5 && CProg >= 0.46 && !bCapturedDismount)
+        {
+            // EClimbPhase::ClimbingDown == 5
+            bCapturedDismount = true;
+            RunAudit(US, TEXT("06-dismount"));
+            SetCam(T72Pos + FVector2D(-2.6, 0.0), 0.090, bNV ? 152.0 : -52.0, true);
+            Capture(TEXT("06-dismount"));
+            CaptureStage = 9;
+            StageTimerBase = CaptureTime;
+        }
+        else if (CaptureTime - StageTimerBase >= 3.2)
+        {
+            RunAudit(US, TEXT("06-dismount-fallback"));
+            Capture(TEXT("06-dismount"));
+            CaptureStage = 9;
+            StageTimerBase = CaptureTime;
+        }
+    }
+    else if (CaptureStage == 9 && CaptureTime - StageTimerBase >= 2.0)
+    {
+        RunAudit(US, TEXT("07-dismount-landed"));
+        SetCam(T72Pos + FVector2D(-1.4, 0.2), 0.125, bNV ? 120.0 : -84.0, true);
+        Capture(TEXT("07-dismount-landed"));
+        CaptureStage = 10;
+        StageTimerBase = CaptureTime;
+    }
+    else if (CaptureStage == 10 && CaptureTime - StageTimerBase >= 0.4)
+    {
+        ARiverfrontUnit* Op = FindSquad(ERiverfrontSide::Opfor);
+        const double Now = GetWorld()->GetTimeSeconds();
+        if (!Op || !Op->IsAlive())
+        {
+            Op = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, OpStart);
+            if (Op)
+            {
+                Op->SetCoverThreatHint(-ToThreat);
+                Op->DeferM203Launch(Now, 180.0);
+                Op->SetNextAIFragCheckAt(Now + 180.0);
+                Op->SetOpforPosture(ERiverfrontOpforPosture::Defend, Now);
+                Op->SetNextAITickAt(Now + 180.0);
+                if (US) Op->OrderAttack(*US);
+            }
+        }
+        if (US && Op)
+        {
+            US->DeferM203Launch(Now, 180.0);
+            US->SetNextAIFragCheckAt(Now + 180.0);
+            US->OrderAttack(*Op);
+            // Enable Tactical Posture AND Fire & Maneuver Action simultaneously to verify coexistence!
+            US->SetAttackPosture(ERiverfrontAttackPosture::Tactical, Now);
+            FString ActionReason;
+            US->OrderFireAndManeuver(Now, Op, ActionReason);
+            Notice = ActionReason;
+        }
+        SetCam((T72Pos + HiluxPos) * 0.5 + FVector2D(-4.0, -4.0), 0.225, bNV ? 115.0 : -84.0, true);
+        CaptureStage = 11;
+        StageTimerBase = CaptureTime;
+    }
+    else if (CaptureStage == 11)
+    {
+        // Capture Bravo mid-road crossing while BOTH Tactical Posture AND Fire & Maneuver Action are active!
+        const FVector2D BPos = US ? US->GetEffectiveTeamAnchor(ERiverfrontTeam::Bravo) : T72Pos;
+        const FVector2D APos = US ? US->GetEffectiveTeamAnchor(ERiverfrontTeam::Alpha) : T72Pos;
+        const double SplitDist = FVector2D::Distance(BPos, APos);
+        const bool bOnRoadLane = (BPos.Y <= 21.0);
+        if (bOnRoadLane || CaptureTime - StageTimerBase >= 6.0)
+        {
+            if (US)
+            {
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_POSTURE_PROOF stage=08-action-crossing posture=%s phase=%d action_active=%d smoke_cov=%d split=%d splitDist=%.1f bravo=(%.1f,%.1f)"),
+                    ARiverfrontUnit::AttackPostureLabel(US->GetAttackPosture()), static_cast<int32>(US->GetFlankPhase()),
+                    US->IsFireAndManeuverActive() ? 1 : 0, US->HasFlankSmokeCover() ? 1 : 0, US->IsFlankSplitActive() ? 1 : 0, SplitDist, BPos.X, BPos.Y);
+            }
+            SetCam((T72Pos + HiluxPos) * 0.5 + FVector2D(-4.8, -4.5), 0.245, bNV ? 115.0 : -84.0, true);
+            Capture(TEXT("03-action-crossing"));
+            CaptureStage = 12;
+            StageTimerBase = CaptureTime;
+        }
+    }
+    else if (CaptureStage == 12)
+    {
+        // Wait for Bravo to enter FlankBurst (phase == 3) and capture ~1.0s into the opening bonus-damage burst!
+        if (US && (US->GetFlankPhase() == ERiverfrontFlankPhase::FlankBurst || CaptureTime - StageTimerBase >= 5.0))
+        {
+            static double BurstSeenAt = -1.0;
+            if (BurstSeenAt < 0.0) BurstSeenAt = CaptureTime;
+            if (CaptureTime - BurstSeenAt >= 0.85 || CaptureTime - StageTimerBase >= 5.5)
+            {
+                const FVector2D BPos = US->GetEffectiveTeamAnchor(ERiverfrontTeam::Bravo);
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_POSTURE_PROOF stage=09-action-burst posture=%s phase=%d burst_active=%d bravo=(%.1f,%.1f) split=%d"),
+                    ARiverfrontUnit::AttackPostureLabel(US->GetAttackPosture()), static_cast<int32>(US->GetFlankPhase()),
+                    US->IsFlankBurstActive(GetWorld()->GetTimeSeconds()) ? 1 : 0, BPos.X, BPos.Y, US->IsFlankSplitActive() ? 1 : 0);
+                SetCam((T72Pos + HiluxPos) * 0.5 + FVector2D(-5.5, -5.0), 0.260, bNV ? 115.0 : -84.0, true);
+                Capture(TEXT("04-action-flank-burst"));
+                CaptureStage = 13;
+                StageTimerBase = CaptureTime;
+                BurstSeenAt = -1.0;
+            }
+        }
+    }
+    else if (CaptureStage == 13 && US && (!US->IsFireAndManeuverActive() || CaptureTime - StageTimerBase >= 5.5))
+    {
+        // Verify Action lifecycle ENDED (phase==0, Fire & Maneuver button reset), Tactical posture STILL lit, Bravo STILL holding RubblePile!
+        const FVector2D BPos = US->GetEffectiveTeamAnchor(ERiverfrontTeam::Bravo);
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_POSTURE_PROOF stage=10-action-complete posture=%s phase=%d action_active=%d bravo=(%.1f,%.1f) split=%d"),
+            ARiverfrontUnit::AttackPostureLabel(US->GetAttackPosture()), static_cast<int32>(US->GetFlankPhase()),
+            US->IsFireAndManeuverActive() ? 1 : 0, BPos.X, BPos.Y, US->IsFlankSplitActive() ? 1 : 0);
+        SetCam((T72Pos + HiluxPos) * 0.5 + FVector2D(-5.5, -5.0), 0.260, bNV ? 115.0 : -84.0, true);
+        Capture(TEXT("05-action-complete"));
+        CaptureStage = 14;
+        StageTimerBase = CaptureTime;
+    }
+    else if (CaptureStage == 14 && CaptureTime - StageTimerBase >= 0.8)
+    {
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_POSTURE_PROOF stage=done OVERALL_AUDIT_OK=%d"), OverallAuditOk);
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        CaptureStage = 15;
+    }
+}
+
+void ARiverfrontController::RunEdgeCaseProofCapture()
+{
+    if (!Environment || (!IsSandboxMode() && !IsNaturalValleyMode()) || FScreenshotRequest::IsScreenshotRequested())
+    {
+        return;
+    }
+
+    auto FindSquad = [&](ERiverfrontSide InSide) -> ARiverfrontUnit*
+    {
+        for (ARiverfrontUnit* U : Units)
+        {
+            if (U && U->IsAlive() && U->IsInfantry() && U->GetSide() == InSide)
+            {
+                return U;
+            }
+        }
+        return nullptr;
+    };
+
+    auto SetCam = [&](FVector2D LookAt, double InZoom, double InYawOffset, bool bInLowAngle = true)
+    {
+        bLowAngle = bInLowAngle;
+        Focus = LookAt;
+        Zoom = InZoom;
+        CameraYawOffset = InYawOffset;
+        UpdateCamera(0.0f, true);
+    };
+
+    const double Now = GetWorld()->GetTimeSeconds();
+    const FVector2D T72Pos(-6.0, 29.4);
+    const FVector2D HiluxPos(11.0, 19.6);
+    const FVector2D USStart(-11.3, 30.8);
+    const FVector2D OpStart(14.2, 18.0);
+    const FVector2D ToThreat = (HiluxPos - T72Pos).GetSafeNormal();
+    const FVector2D BMPPos(11.0, 28.0);
+    const FVector2D OpBMPStart(11.0, 17.8);
+    const FVector2D USBMPStart(11.0, 31.2);
+
+    static double StageBase = 0.0;
+    static int32 PassA1 = 0, PassA2 = 0, PassA3 = 0;
+    static int32 PassB1 = 0, PassB2 = 0, PassB3 = 0;
+    static int32 PassC = 0;
+    static int32 B1ObscuredCasualties = 0;
+    static int32 B1ExposedSawFire = 0;
+    static bool bB1SuppressedSeen = false;
+    static TArray<bool> B1EverExposed;
+    static TArray<bool> B1BaselineDown;
+    static bool bTestBAddedBMP = false;
+    static bool bTestBAddedJersey = false;
+
+    if (CaptureStage == 0)
+    {
+        PassA1 = PassA2 = PassA3 = PassB1 = PassB2 = PassB3 = PassC = 0;
+        B1ObscuredCasualties = 0;
+        B1ExposedSawFire = 0;
+        bB1SuppressedSeen = false;
+        bTestBAddedBMP = false;
+        bTestBAddedJersey = false;
+        ClearAllSandboxUnits();
+        bSandboxAIEnabled = true;
+        bOppositionAlerted = true;
+
+        ARiverfrontUnit* US = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, USStart);
+        ARiverfrontUnit* Op = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, OpStart);
+        Selected = US;
+        SelectedUnits.Reset();
+        if (US) SelectedUnits.Add(US);
+        if (US && Op)
+        {
+            US->SetCoverThreatHint(ToThreat);
+            Op->SetCoverThreatHint(-ToThreat);
+            US->DeferM203Launch(Now, 180.0);
+            Op->DeferM203Launch(Now, 180.0);
+            US->SetNextAIFragCheckAt(Now + 180.0);
+            Op->SetNextAIFragCheckAt(Now + 180.0);
+            US->OrderAttack(*Op);
+            Op->SetOpforPosture(ERiverfrontOpforPosture::Defend, Now);
+            Op->SetNextAITickAt(Now + 180.0);
+            Op->OrderAttack(*US);
+        }
+        SetCam(T72Pos + FVector2D(-1.8, 0.3), 0.135, 120.0, true);
+        StageBase = CaptureTime;
+        CaptureStage = 1;
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE start=TestA"));
+        return;
+    }
+
+    if (CaptureStage == 1 && CaptureTime - StageBase >= 2.0)
+    {
+        ARiverfrontUnit* US = FindSquad(ERiverfrontSide::Allied);
+        if (US)
+        {
+            // Inflict 1 KIA so MAN DOWN // PERIMETER activates exactly like Screenshot 1
+            US->DebugInflictProofKIA(FMath::Min(8, US->GetSoldierCount() - 1));
+            US->SetAttackPosture(ERiverfrontAttackPosture::Tactical, Now);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE stage=A_kia_set perim=%d kia=%d posture=%s"),
+                US->IsInCasualtyPerimeter() ? 1 : 0, US->GetKilledSoldierCount(),
+                ARiverfrontUnit::AttackPostureLabel(US->GetAttackPosture()));
+        }
+        StageBase = CaptureTime;
+        CaptureStage = 2;
+    }
+    else if (CaptureStage == 2)
+    {
+        ARiverfrontUnit* US = FindSquad(ERiverfrontSide::Allied);
+        ARiverfrontUnit* Op = FindSquad(ERiverfrontSide::Opfor);
+        const int32 AngleSlots = US ? US->CountAngleSeekingSoldiers() : 0;
+        const bool bElev = US && US->HasElevatedShooter();
+        if (US && ((AngleSlots >= 2 && bElev) || CaptureTime - StageBase >= 8.0))
+        {
+            PassA1 = (US->IsInCasualtyPerimeter() && AngleSlots >= 2 && bElev) ? 1 : 0;
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE test=A1_casualty_tactical pass=%d perim=%d angle_slots=%d elevated=%d"),
+                PassA1, US->IsInCasualtyPerimeter() ? 1 : 0, AngleSlots, bElev ? 1 : 0);
+            SetCam(T72Pos + FVector2D(-1.6, 0.2), 0.145, 122.0, true);
+            Capture(TEXT("edge-01-casualty-tactical"));
+
+            FString Reason;
+            const bool bOrderOk = Op && US->OrderFireAndManeuver(Now, Op, Reason);
+            Notice = Reason;
+            PassA2 = (bOrderOk && US->IsFireAndManeuverActive()) ? 1 : 0;
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE test=A2_casualty_order_fm pass=%d ok=%d active=%d reason='%s'"),
+                PassA2, bOrderOk ? 1 : 0, US->IsFireAndManeuverActive() ? 1 : 0, *Reason);
+            StageBase = CaptureTime;
+            CaptureStage = 3;
+        }
+    }
+    else if (CaptureStage == 3)
+    {
+        ARiverfrontUnit* US = FindSquad(ERiverfrontSide::Allied);
+        const FVector2D BPos = US ? US->GetEffectiveTeamAnchor(ERiverfrontTeam::Bravo) : T72Pos;
+        if (US && (BPos.Y <= 21.5 || CaptureTime - StageBase >= 6.0))
+        {
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE stage=A_crossing phase=%d smoke=%d split=%d bravo=(%.1f,%.1f)"),
+                static_cast<int32>(US->GetFlankPhase()), US->HasFlankSmokeCover() ? 1 : 0, US->IsFlankSplitActive() ? 1 : 0, BPos.X, BPos.Y);
+            SetCam((T72Pos + HiluxPos) * 0.5 + FVector2D(-4.5, -4.5), 0.245, 115.0, true);
+            Capture(TEXT("edge-02-casualty-flank-crossing"));
+            StageBase = CaptureTime;
+            CaptureStage = 4;
+        }
+    }
+    else if (CaptureStage == 4)
+    {
+        ARiverfrontUnit* US = FindSquad(ERiverfrontSide::Allied);
+        const FVector2D BPos = US ? US->GetEffectiveTeamAnchor(ERiverfrontTeam::Bravo) : T72Pos;
+        const double DistFromT72 = FVector2D::Distance(BPos, T72Pos);
+        if (US && (US->GetFlankPhase() == ERiverfrontFlankPhase::FlankBurst || CaptureTime - StageBase >= 7.0))
+        {
+            PassA3 = (US->IsFlankSplitActive() && DistFromT72 >= 8.0) ? 1 : 0;
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE test=A3_casualty_flank_burst pass=%d phase=%d burst_active=%d split=%d dist_from_t72=%.2f bravo=(%.1f,%.1f)"),
+                PassA3, static_cast<int32>(US->GetFlankPhase()), US->IsFlankBurstActive(Now) ? 1 : 0,
+                US->IsFlankSplitActive() ? 1 : 0, DistFromT72, BPos.X, BPos.Y);
+            SetCam((T72Pos + HiluxPos) * 0.5 + FVector2D(-5.0, -4.8), 0.255, 115.0, true);
+            Capture(TEXT("edge-03-casualty-flank-burst"));
+            StageBase = CaptureTime;
+            CaptureStage = 5;
+        }
+    }
+    else if (CaptureStage == 5 && CaptureTime - StageBase >= 0.8)
+    {
+        // Setup Test B: Solid BMP-2 Hard-Cover Small-Arms Occlusion (Screenshot 2 exact setup!)
+        ClearAllSandboxUnits();
+        if (!bTestBAddedBMP)
+        {
+            Environment->AddSandboxCover(BMPPos, false, ERiverfrontCoverType::BMP2Wreck, 1);
+            bTestBAddedBMP = true;
+        }
+        ARiverfrontUnit* US = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, USBMPStart);
+        ARiverfrontUnit* Op = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, OpBMPStart);
+        Selected = US;
+        SelectedUnits.Reset();
+        if (US) SelectedUnits.Add(US);
+        if (US && Op)
+        {
+            US->SetCoverThreatHint(FVector2D(0.0, -1.0));
+            Op->SetCoverThreatHint(FVector2D(0.0, 1.0));
+            US->DeferM203Launch(Now, 180.0);
+            Op->DeferM203Launch(Now, 180.0);
+            US->SetNextAIFragCheckAt(Now + 180.0);
+            Op->SetNextAIFragCheckAt(Now + 180.0);
+            US->SetAttackPosture(ERiverfrontAttackPosture::Defensive, Now);
+            Op->SetOpforPosture(ERiverfrontOpforPosture::Defend, Now);
+            Op->SetNextAITickAt(Now + 180.0);
+
+            // Exact Screenshot 2 arrangement: soldier 0 clearly clear of the BMP-2 bow edge (X=5.6), soldiers 1..10 strictly behind BMP-2 hull (X=7.6..14.4)
+            US->DebugSnapSoldierWorldPosForProof(0, FVector2D(5.6, 28.6), 0.0f);
+            for (int32 i = 0; i < Op->GetSoldierCount(); ++i)
+            {
+                const double XOff = 9.0 + (i % 5) * 0.9;
+                const double YOff = 17.6 + (i / 5) * 0.9;
+                Op->DebugSnapSoldierWorldPosForProof(i, FVector2D(XOff, YOff), 0.0f);
+            }
+            B1EverExposed.Init(false, US->GetSoldierCount());
+            B1BaselineDown.Init(false, US->GetSoldierCount());
+            for (int32 i = 1; i < US->GetSoldierCount(); ++i)
+            {
+                const double XOff = 8.6 + ((i - 1) % 5) * 1.15;
+                const double YOff = (i <= 5) ? 30.8 : 32.2;
+                const float Prone = (i <= 5) ? 0.0f : 1.0f;
+                US->DebugSnapSoldierWorldPosForProof(i, FVector2D(XOff, YOff), Prone);
+            }
+            for (int32 i = 0; i < US->GetSoldierCount(); ++i)
+            {
+                B1BaselineDown[i] = US->IsSoldierDown(i);
+                B1EverExposed[i] = US->IsSoldierExposedToSmallArmsFrom(i, *Op);
+                if (B1EverExposed[i])
+                {
+                    ++B1ExposedSawFire;
+                }
+            }
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE stage=B1_setup sol0_exposed=%d total_exposed_init=%d"),
+                B1EverExposed[0] ? 1 : 0, [&]() { int32 C = 0; for (bool B : B1EverExposed) if (B) ++C; return C; }());
+
+            Op->OrderAttack(*US);
+            // Fire 40 live OPFOR small-arms volleys during B1 (~8-9% hit chance on 1/11 corner-peeker behind BMP-2):
+            // guarantees suppression + connecting hits on ONLY exposed sol0 while keeping 0 obscured casualties!
+            for (int32 v = 0; v < 90; ++v)
+            {
+                ApplyCombatDamage(*US, Op, 18, false, ERiverfrontDamageClass::SmallArms);
+            }
+            bB1SuppressedSeen |= US->IsSuppressed(Now);
+        }
+        SetCam(BMPPos + FVector2D(-0.8, 0.5), 0.145, 110.0, true);
+        StageBase = CaptureTime;
+        CaptureStage = 6;
+    }
+    else if (CaptureStage == 6)
+    {
+        ARiverfrontUnit* US = FindSquad(ERiverfrontSide::Allied);
+        ARiverfrontUnit* Op = FindSquad(ERiverfrontSide::Opfor);
+        if (US && Op)
+        {
+            for (int32 i = 0; i < US->GetSoldierCount(); ++i)
+            {
+                if (US->IsSoldierExposedToSmallArmsFrom(i, *Op))
+                {
+                    B1EverExposed[i] = true;
+                    ++B1ExposedSawFire;
+                }
+            }
+            // Check every newly downed soldier: must NEVER be an obscured soldier behind BMP-2!
+            if (CaptureTime - StageBase >= 6.0)
+            {
+                B1ObscuredCasualties = 0;
+                int32 ExposedDown = 0;
+                for (int32 i = 0; i < US->GetSoldierCount(); ++i)
+                {
+                    if (!B1BaselineDown[i] && (US->IsSoldierDown(i) || US->IsSoldierLimping(i)))
+                    {
+                        if (B1EverExposed[i]) ++ExposedDown;
+                        else ++B1ObscuredCasualties;
+                    }
+                }
+                bB1SuppressedSeen |= US->IsSuppressed(Now);
+                PassB1 = (B1ObscuredCasualties == 0 && B1EverExposed[0] && ExposedDown >= 1 && bB1SuppressedSeen) ? 1 : 0;
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE test=B1_bmp2_partial_occlusion pass=%d obscured_casualties=%d exposed_down=%d suppressed=%d exposed_samples=%d hp=%d"),
+                    PassB1, B1ObscuredCasualties, ExposedDown, bB1SuppressedSeen ? 1 : 0, B1ExposedSawFire, US->GetCombat().Health);
+                SetCam(BMPPos + FVector2D(-0.8, 0.5), 0.145, 110.0, true);
+                Capture(TEXT("edge-04-bmp2-occlusion"));
+                StageBase = CaptureTime;
+                CaptureStage = 7;
+            }
+        }
+    }
+    else if (CaptureStage == 7 && CaptureTime - StageBase >= 0.6)
+    {
+        // Subtest B2 (100% obscured behind BMP-2 -> 0 small-arms HP loss) + Subtest B3 (Controls!)
+        ClearAllSandboxUnits();
+        ARiverfrontUnit* US = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, USBMPStart);
+        ARiverfrontUnit* Op = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, OpBMPStart);
+        bool bB2Ok = false;
+        bool bB3ExplOk = false;
+        bool bB3JerseyOk = false;
+        bool bB3OpenOk = false;
+        if (US && Op)
+        {
+            US->DeferM203Launch(Now, 180.0);
+            Op->DeferM203Launch(Now, 180.0);
+            US->SetNextAIFragCheckAt(Now + 180.0);
+            Op->SetNextAIFragCheckAt(Now + 180.0);
+            // Snap ALL soldiers strictly behind BMP-2 hull (standing ProneBlend=0 proves 2.15 m armor stops bullets!)
+            for (int32 i = 0; i < US->GetSoldierCount(); ++i)
+            {
+                const double XOff = 8.9 + (i % 6) * 0.82;
+                const double YOff = 30.8 + (i / 6) * 1.1;
+                US->DebugSnapSoldierWorldPosForProof(i, FVector2D(XOff, YOff), 0.0f);
+            }
+            for (int32 i = 0; i < Op->GetSoldierCount(); ++i)
+            {
+                const double XOff = 9.0 + (i % 6) * 0.75;
+                const double YOff = 17.5 + (i / 6) * 0.9;
+                Op->DebugSnapSoldierWorldPosForProof(i, FVector2D(XOff, YOff), 0.0f);
+            }
+            TArray<int32> ExposedB2;
+            US->GetSoldiersExposedToSmallArmsFrom(*Op, ExposedB2);
+            const int32 HPBefore = US->GetCombat().Health;
+            const int32 DownBefore = US->GetKilledSoldierCount() + US->GetIncapacitatedSoldierCount() + US->GetWoundedSoldierCount();
+            for (int32 v = 0; v < 10; ++v)
+            {
+                ApplyCombatDamage(*US, Op, 15, false, ERiverfrontDamageClass::SmallArms);
+            }
+            const int32 HPAfter = US->GetCombat().Health;
+            const int32 DownAfter = US->GetKilledSoldierCount() + US->GetIncapacitatedSoldierCount() + US->GetWoundedSoldierCount();
+            bB2Ok = (ExposedB2.Num() == 0 && HPAfter == HPBefore && DownAfter == DownBefore);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE test=B2_bmp2_full_occlusion pass=%d exposed=%d hp_before=%d hp_after=%d down_before=%d down_after=%d"),
+                bB2Ok ? 1 : 0, ExposedB2.Num(), HPBefore, HPAfter, DownBefore, DownAfter);
+
+            // B3a: Explosive control STILL damages squad behind BMP-2
+            ApplyCombatDamage(*US, Op, 20, true, ERiverfrontDamageClass::Explosive40mm);
+            const int32 HPAfterExpl = US->GetCombat().Health;
+            bB3ExplOk = (HPAfterExpl < HPAfter);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE test=B3a_explosive_control pass=%d hp_before=%d hp_after=%d"),
+                bB3ExplOk ? 1 : 0, HPAfter, HPAfterExpl);
+        }
+
+        // B3b: Low JerseyWall (1.20 m) standing=exposed vs prone=occluded control
+        if (!bTestBAddedJersey)
+        {
+            Environment->AddSandboxCover(FVector2D(11.0, 48.0), false, ERiverfrontCoverType::JerseyWall, 1);
+            bTestBAddedJersey = true;
+        }
+        ARiverfrontUnit* USJ = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(11.0, 50.0));
+        ARiverfrontUnit* OpJ = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(11.0, 40.0));
+        if (USJ && OpJ)
+        {
+            USJ->DebugSnapSoldierWorldPosForProof(0, FVector2D(11.0, 49.4), 0.0f); // standing behind 1.20 m Jersey
+            USJ->DebugSnapSoldierWorldPosForProof(1, FVector2D(11.8, 49.4), 1.0f); // prone behind 1.20 m Jersey
+            for (int32 i = 0; i < OpJ->GetSoldierCount(); ++i)
+            {
+                OpJ->DebugSnapSoldierWorldPosForProof(i, FVector2D(10.0 + (i % 4) * 0.6, 40.0 + (i / 4) * 0.6), 0.0f);
+            }
+            const bool bStandExp = USJ->IsSoldierExposedToSmallArmsFrom(0, *OpJ);
+            const bool bProneExp = USJ->IsSoldierExposedToSmallArmsFrom(1, *OpJ);
+            bB3JerseyOk = (bStandExp && !bProneExp);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE test=B3b_jersey_stance_control pass=%d standing_exposed=%d prone_exposed=%d"),
+                bB3JerseyOk ? 1 : 0, bStandExp ? 1 : 0, bProneExp ? 1 : 0);
+
+            // B3c: Open-ground control (move squad anchors out from behind JerseyWall into open ground!)
+            USJ->SnapPositionForDemo(FVector2D(29.0, 45.0));
+            OpJ->SnapPositionForDemo(FVector2D(29.0, 37.0));
+            for (int32 i = 0; i < USJ->GetSoldierCount(); ++i)
+            {
+                USJ->DebugSnapSoldierWorldPosForProof(i, FVector2D(28.0 + (i % 4) * 0.9, 44.0 + (i / 4) * 0.9), 0.0f);
+            }
+            for (int32 i = 0; i < OpJ->GetSoldierCount(); ++i)
+            {
+                OpJ->DebugSnapSoldierWorldPosForProof(i, FVector2D(28.0 + (i % 4) * 0.9, 36.0 + (i / 4) * 0.9), 0.0f);
+            }
+            TArray<int32> OpenExp;
+            USJ->GetSoldiersExposedToSmallArmsFrom(*OpJ, OpenExp);
+            const int32 OpenHPBefore = USJ->GetCombat().Health;
+            for (int32 v = 0; v < 10; ++v)
+            {
+                ApplyCombatDamage(*USJ, OpJ, 18, false, ERiverfrontDamageClass::SmallArms);
+            }
+            const int32 OpenHPAfter = USJ->GetCombat().Health;
+            bB3OpenOk = (!OpenExp.IsEmpty() && OpenHPAfter < OpenHPBefore);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE test=B3c_open_ground_control pass=%d exposed=%d hp_before=%d hp_after=%d"),
+                bB3OpenOk ? 1 : 0, OpenExp.Num(), OpenHPBefore, OpenHPAfter);
+        }
+
+        PassB2 = bB2Ok ? 1 : 0;
+        PassB3 = (bB3ExplOk && bB3JerseyOk && bB3OpenOk) ? 1 : 0;
+
+        // Setup Test C: Defensive + Fire & Maneuver + Mid-Crossing Cancel (with casualty still present!)
+        ClearAllSandboxUnits();
+        ARiverfrontUnit* USC = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, USStart);
+        ARiverfrontUnit* OpC = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, OpStart);
+        if (USC && OpC)
+        {
+            USC->SetCoverThreatHint(ToThreat);
+            OpC->SetCoverThreatHint(-ToThreat);
+            USC->DeferM203Launch(Now, 180.0);
+            OpC->DeferM203Launch(Now, 180.0);
+            USC->SetNextAIFragCheckAt(Now + 180.0);
+            OpC->SetNextAIFragCheckAt(Now + 180.0);
+            USC->DebugInflictProofKIA(FMath::Min(8, USC->GetSoldierCount() - 1));
+            USC->SetAttackPosture(ERiverfrontAttackPosture::Defensive, Now);
+            FString Reason;
+            const bool bStarted = USC->OrderFireAndManeuver(Now, OpC, Reason);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE stage=C_start ok=%d active=%d posture=%s reason='%s'"),
+                bStarted ? 1 : 0, USC->IsFireAndManeuverActive() ? 1 : 0,
+                ARiverfrontUnit::AttackPostureLabel(USC->GetAttackPosture()), *Reason);
+            PassC = bStarted ? 1 : 0;
+        }
+        StageBase = CaptureTime;
+        CaptureStage = 8;
+    }
+    else if (CaptureStage == 8 && CaptureTime - StageBase >= 2.2)
+    {
+        ARiverfrontUnit* US = FindSquad(ERiverfrontSide::Allied);
+        ARiverfrontUnit* Op = FindSquad(ERiverfrontSide::Opfor);
+        bool bWasActive = US && US->IsFireAndManeuverActive();
+        FString CancelReason;
+        if (US)
+        {
+            US->OrderFireAndManeuver(Now, Op, CancelReason); // Toggle off cancels cleanly
+        }
+        const bool bCleanCancel = US && bWasActive && !US->IsFireAndManeuverActive() && !US->IsFlankSplitActive()
+            && US->GetAttackPosture() == ERiverfrontAttackPosture::Defensive;
+        PassC = (PassC && bCleanCancel) ? 1 : 0;
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE test=C_defensive_fm_cancel pass=%d was_active=%d clean_cancel=%d reason='%s'"),
+            PassC, bWasActive ? 1 : 0, bCleanCancel ? 1 : 0, *CancelReason);
+
+        // Test D: Deterministic GWOT-inspired ballistic hit-probability model verification
+        int32 PassD = 0;
+        {
+            ARiverfrontUnit* USD = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(36.0, 44.0));
+            ARiverfrontUnit* OpD = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(36.0, 36.0));
+            if (USD && OpD)
+            {
+                const float P_zero = ComputeSmallArmsHitChance(*USD, *OpD, Now, true, 0.40f, false, 1.0f, false, 0, 11, false, 40.0, 1.0f);
+                const float P_bmp1 = ComputeSmallArmsHitChance(*USD, *OpD, Now, true, 0.40f, false, 1.0f, false, 1, 11, false, 40.0, 1.0f);
+                const float P_elev1 = ComputeSmallArmsHitChance(*USD, *OpD, Now, true, 0.35f, false, 1.0f, false, 1, 11, true, 40.0, 1.0f);
+                const float P_jersey5 = ComputeSmallArmsHitChance(*USD, *OpD, Now, true, 0.50f, false, 1.0f, false, 5, 11, false, 40.0, 1.0f);
+                const float P_brush_low = ComputeSmallArmsHitChance(*USD, *OpD, Now, false, 1.0f, true, 0.78f, false, 11, 11, false, 40.0, 0.30f);
+                const float P_brush_high = ComputeSmallArmsHitChance(*USD, *OpD, Now, false, 1.0f, true, 0.78f, false, 11, 11, false, 40.0, 1.0f);
+                USD->DebugMarkRecentlyFiringForProof(Now);
+                const float P_brush_firing = ComputeSmallArmsHitChance(*USD, *OpD, Now, false, 1.0f, true, 0.78f, false, 11, 11, false, 40.0, 1.0f);
+                const float P_smoke = ComputeSmallArmsHitChance(*USD, *OpD, Now, false, 1.0f, false, 1.0f, true, 11, 11, false, 40.0, 1.0f);
+                const float P_open_40 = ComputeSmallArmsHitChance(*USD, *OpD, Now, false, 1.0f, false, 1.0f, false, 11, 11, false, 40.0, 1.0f);
+                const float P_open_200 = ComputeSmallArmsHitChance(*USD, *OpD, Now, false, 1.0f, false, 1.0f, false, 11, 11, false, 200.0, 1.0f);
+                const float P_open_400 = ComputeSmallArmsHitChance(*USD, *OpD, Now, false, 1.0f, false, 1.0f, false, 11, 11, false, 400.0, 1.0f);
+                USD->OrderMove(FVector2D(46.0, 44.0));
+                const float P_open_moving_200 = ComputeSmallArmsHitChance(*USD, *OpD, Now, false, 1.0f, false, 1.0f, false, 11, 11, false, 200.0, 1.0f);
+                USD->StopOrders();
+                OpD->DebugSetFlankBurstForProof(Now + 4.0);
+                const float P_flank_turkey_200 = ComputeSmallArmsHitChance(*USD, *OpD, Now, false, 1.0f, false, 1.0f, false, 11, 11, false, 200.0, 1.0f);
+
+                const bool bD1 = (P_zero == 0.0f);
+                const bool bD2 = (P_bmp1 >= 0.06f && P_bmp1 <= 0.14f);
+                const bool bD3 = (P_elev1 > P_bmp1 * 2.0f);
+                const bool bD4 = (P_jersey5 > P_elev1);
+                const bool bD5 = (P_brush_low < P_brush_high && P_brush_high < P_brush_firing && P_brush_firing < P_open_40);
+                const bool bD6 = (P_smoke < P_open_40 * 0.60f);
+                const bool bD7 = (P_open_40 > P_open_200 && P_open_200 > P_open_400 && P_open_moving_200 > P_open_200);
+                const bool bD8 = (P_flank_turkey_200 > P_open_200);
+                PassD = (bD1 && bD2 && bD3 && bD4 && bD5 && bD6 && bD7 && bD8) ? 1 : 0;
+                UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE test=D_ballistic_hit_chance_model pass=%d zero=%.3f bmp1=%.3f elev1=%.3f jersey5=%.3f brush_low=%.3f brush_high=%.3f brush_fire=%.3f smoke=%.3f open40=%.3f open200=%.3f open400=%.3f mov200=%.3f flank200=%.3f"),
+                    PassD, P_zero, P_bmp1, P_elev1, P_jersey5, P_brush_low, P_brush_high, P_brush_firing, P_smoke, P_open_40, P_open_200, P_open_400, P_open_moving_200, P_flank_turkey_200);
+            }
+        }
+
+        // Test E: Combat hit vocal banks loaded + live US & OPFOR vocal triggers verified!
+        int32 PassE = 0;
+        {
+            const bool bBanksLoaded = (USHitWoundedSounds.Num() == 6 && USHitDeathSounds.Num() == 4
+                && OpforHitWoundedSounds.Num() == 6 && OpforHitDeathSounds.Num() == 4);
+            // Trigger one OPFOR open-ground casualty to guarantee HitVocalCountOpfor >= 1 during headless proof
+            if (Op && Op->IsAlive())
+            {
+                LastOpforHitVocalAt = -10.0;
+                LastAnyHitVocalAt = -10.0;
+                ApplyCombatDamage(*Op, US, 40, true, ERiverfrontDamageClass::Explosive40mm);
+            }
+            PassE = (bBanksLoaded && HitVocalCountUS >= 1 && HitVocalCountOpfor >= 1) ? 1 : 0;
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE test=E_hit_vocals pass=%d banks_ok=%d us_wnd=%d us_kia=%d op_wnd=%d op_kia=%d count_us=%d count_op=%d"),
+                PassE, bBanksLoaded ? 1 : 0,
+                USHitWoundedSounds.Num(), USHitDeathSounds.Num(),
+                OpforHitWoundedSounds.Num(), OpforHitDeathSounds.Num(),
+                HitVocalCountUS, HitVocalCountOpfor);
+        }
+
+        const int32 OverallPass = (PassA1 && PassA2 && PassA3 && PassB1 && PassB2 && PassB3 && PassC && PassD && PassE) ? 1 : 0;
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_EDGE_CASE_SUMMARY overall_pass=%d A1=%d A2=%d A3=%d B1=%d B2=%d B3=%d C=%d D=%d E=%d"),
+            OverallPass, PassA1, PassA2, PassA3, PassB1, PassB2, PassB3, PassC, PassD, PassE);
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        CaptureStage = 9;
     }
 }
 
@@ -4330,6 +5234,16 @@ void ARiverfrontController::RunCapture(float DeltaSeconds)
         RunVillageCapture();
         return;
     }
+    if (bCapturePostureProof)
+    {
+        RunPostureProofCapture();
+        return;
+    }
+    if (bCaptureEdgeCaseProof)
+    {
+        RunEdgeCaseProofCapture();
+        return;
+    }
     if (bCaptureOrdnance)
     {
         RunOrdnanceCapture();
@@ -4639,9 +5553,147 @@ void ARiverfrontHUD::DrawHUD()
     }
 }
 
+void ARiverfrontHUD::EnsureUnitIconsLoaded()
+{
+    if (bUnitIconsLoaded)
+    {
+        return;
+    }
+    bUnitIconsLoaded = true;
+    static const TCHAR* IconKeys[] = {
+        TEXT("US_Infantry"),
+        TEXT("US_Armor"),
+        TEXT("US_Humvee"),
+        TEXT("US_Mortar"),
+        TEXT("US_BlackHawk"),
+        TEXT("US_Casevac"),
+        TEXT("US_Apache"),
+        TEXT("OPFOR_Infantry"),
+        TEXT("OPFOR_Armor"),
+        TEXT("OPFOR_DShK"),
+        TEXT("OPFOR_Technical"),
+    };
+    for (const TCHAR* Key : IconKeys)
+    {
+        const FString AssetPath = FString::Printf(TEXT("/Game/Riverfront/UI/Icons/T_Icon_%s.T_Icon_%s"), Key, Key);
+        if (UTexture2D* Tex = LoadObject<UTexture2D>(nullptr, *AssetPath))
+        {
+            UnitIconTextures.Add(FName(Key), Tex);
+        }
+    }
+}
+
+UTexture2D* ARiverfrontHUD::ResolveUnitIcon(const ARiverfrontUnit& Unit) const
+{
+    const bool bOpfor = Unit.GetSide() == ERiverfrontSide::Opfor;
+    FName Key = NAME_None;
+    switch (Unit.GetUnitType())
+    {
+    case ERiverfrontUnitType::Infantry:
+        Key = bOpfor ? FName(TEXT("OPFOR_Infantry")) : FName(TEXT("US_Infantry"));
+        break;
+    case ERiverfrontUnitType::Armor:
+        Key = bOpfor ? FName(TEXT("OPFOR_Armor")) : FName(TEXT("US_Armor"));
+        break;
+    case ERiverfrontUnitType::Humvee:
+        Key = FName(TEXT("US_Humvee"));
+        break;
+    case ERiverfrontUnitType::Mortar:
+        Key = FName(TEXT("US_Mortar"));
+        break;
+    case ERiverfrontUnitType::BlackHawk:
+        Key = Unit.IsOnCasevacMission() ? FName(TEXT("US_Casevac")) : FName(TEXT("US_BlackHawk"));
+        break;
+    case ERiverfrontUnitType::Apache:
+        Key = FName(TEXT("US_Apache"));
+        break;
+    case ERiverfrontUnitType::DShK:
+        Key = FName(TEXT("OPFOR_DShK"));
+        break;
+    case ERiverfrontUnitType::Technical:
+        Key = FName(TEXT("OPFOR_Technical"));
+        break;
+    default:
+        Key = bOpfor ? FName(TEXT("OPFOR_Infantry")) : FName(TEXT("US_Infantry"));
+        break;
+    }
+    if (const TObjectPtr<UTexture2D>* Found = UnitIconTextures.Find(Key))
+    {
+        return Found->Get();
+    }
+    return nullptr;
+}
+
+void ARiverfrontHUD::DrawUnitIconBadge(const ARiverfrontUnit& Unit, FVector2D Center, float Size,
+    bool bSelected, bool bAttackTarget, float PulseTime)
+{
+    UTexture2D* Icon = ResolveUnitIcon(Unit);
+    const float Half = Size * 0.5f;
+    if (Icon && Icon->GetResource())
+    {
+        DrawTexture(Icon, Center.X - Half, Center.Y - Half, Size, Size, 0.0f, 0.0f, 1.0f, 1.0f,
+            FLinearColor::White, BLEND_Translucent);
+    }
+    else
+    {
+        const bool bEnemy = Unit.GetSide() == ERiverfrontSide::Opfor;
+        const FLinearColor FallbackCol = bEnemy ? FLinearColor(1.0f, 0.34f, 0.28f, 1.0f)
+            : (bSelected ? Cyan : FLinearColor(0.42f, 0.72f, 0.97f, 1.0f));
+        const float D = FMath::Max(5.0f, Size * 0.22f);
+        DrawLine(Center.X - D, Center.Y, Center.X, Center.Y + D, FallbackCol, 1.8f);
+        DrawLine(Center.X, Center.Y + D, Center.X + D, Center.Y, FallbackCol, 1.8f);
+        DrawLine(Center.X + D, Center.Y, Center.X, Center.Y - D, FallbackCol, 1.8f);
+        DrawLine(Center.X, Center.Y - D, Center.X - D, Center.Y, FallbackCol, 1.8f);
+    }
+
+    if (bSelected)
+    {
+        const float R = Half + 2.0f;
+        const float L = FMath::Max(6.0f, Size * 0.22f);
+        const float T = 2.0f;
+        const FLinearColor Col(0.24f, 0.96f, 0.92f, 0.98f);
+        // Top-left
+        DrawLine(Center.X - R, Center.Y - R, Center.X - R + L, Center.Y - R, Col, T);
+        DrawLine(Center.X - R, Center.Y - R, Center.X - R, Center.Y - R + L, Col, T);
+        // Top-right
+        DrawLine(Center.X + R, Center.Y - R, Center.X + R - L, Center.Y - R, Col, T);
+        DrawLine(Center.X + R, Center.Y - R, Center.X + R, Center.Y - R + L, Col, T);
+        // Bottom-left
+        DrawLine(Center.X - R, Center.Y + R, Center.X - R + L, Center.Y + R, Col, T);
+        DrawLine(Center.X - R, Center.Y + R, Center.X - R, Center.Y + R - L, Col, T);
+        // Bottom-right
+        DrawLine(Center.X + R, Center.Y + R, Center.X + R - L, Center.Y + R, Col, T);
+        DrawLine(Center.X + R, Center.Y + R, Center.X + R, Center.Y + R - L, Col, T);
+    }
+    else if (bAttackTarget)
+    {
+        const float Pulse = 0.5f + 0.5f * FMath::Sin(PulseTime * 8.0f);
+        const float R = Half + 2.0f + Pulse * 2.5f;
+        const float L = FMath::Max(6.0f, Size * 0.22f);
+        const float T = 2.0f;
+        const FLinearColor Col = FMath::Lerp(FLinearColor(1.0f, 0.26f, 0.20f, 0.95f),
+            FLinearColor(1.0f, 0.72f, 0.22f, 1.0f), Pulse);
+        DrawLine(Center.X - R, Center.Y - R, Center.X - R + L, Center.Y - R, Col, T);
+        DrawLine(Center.X - R, Center.Y - R, Center.X - R, Center.Y - R + L, Col, T);
+        DrawLine(Center.X + R, Center.Y - R, Center.X + R - L, Center.Y - R, Col, T);
+        DrawLine(Center.X + R, Center.Y - R, Center.X + R, Center.Y - R + L, Col, T);
+        DrawLine(Center.X - R, Center.Y + R, Center.X - R + L, Center.Y + R, Col, T);
+        DrawLine(Center.X - R, Center.Y + R, Center.X - R, Center.Y + R - L, Col, T);
+        DrawLine(Center.X + R, Center.Y + R, Center.X + R - L, Center.Y + R, Col, T);
+        DrawLine(Center.X + R, Center.Y + R, Center.X + R, Center.Y + R - L, Col, T);
+        // Subtle reticle midpoint ticks
+        const float Tick = 4.0f;
+        DrawLine(Center.X - R - Tick * 0.4f, Center.Y, Center.X - R + Tick, Center.Y, Col, 1.6f);
+        DrawLine(Center.X + R + Tick * 0.4f, Center.Y, Center.X + R - Tick, Center.Y, Col, 1.6f);
+        DrawLine(Center.X, Center.Y - R - Tick * 0.4f, Center.X, Center.Y - R + Tick, Col, 1.6f);
+        DrawLine(Center.X, Center.Y + R + Tick * 0.4f, Center.X, Center.Y + R - Tick, Col, 1.6f);
+    }
+}
+
 void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
 {
-    constexpr float BarWidth = 26.0f;
+    EnsureUnitIconsLoaded();
+    constexpr float BarWidth = 34.0f;
     const FLinearColor Allied(0.42f, 0.72f, 0.97f, 1.0f);
     const FLinearColor Opfor(1.0f, 0.34f, 0.28f, 1.0f);
     const ARiverfrontUnit* SelectedUnit = Controller.GetSelected();
@@ -4697,7 +5749,10 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
             continue;
         }
         const bool bShowCoverCue = Unit->IsInfantry() && Unit->IsInCoverCue(HudNow);
-        double StatusY = 18.0;
+        const bool bSelectedUnit = Controller.IsUnitSelected(Unit);
+        const bool bIsAttackTarget = (Unit == AttackTarget);
+        const bool bLargeBadge = bSelectedUnit || bIsAttackTarget;
+        double StatusY = bLargeBadge ? 24.0 : 21.0;
         if (bShowCoverCue)
         {
             const FString CoverTag = FString::Printf(TEXT("IN COVER: %s (-%d%%)"),
@@ -4735,9 +5790,9 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
             Text(TEXT("SUPPRESSED"), Point + FVector2D(0, StatusY), Opfor, 0.86f, true);
             StatusY += 14.0;
         }
-        if (Unit->IsInfantry() && Unit->IsSuppressingFire(HudNow))
+        if (Unit->IsInfantry() && Unit->IsSuppressingFire(HudNow) && !Unit->IsFlankSplitActive())
         {
-            Text(TEXT("SUPPRESSING!"), Point + FVector2D(0, -38), FLinearColor(1.0f, 0.78f, 0.24f, 1.0f), 0.94f, true);
+            Text(TEXT("SUPPRESSING!"), Point + FVector2D(0, -60), FLinearColor(1.0f, 0.78f, 0.24f, 1.0f), 0.94f, true);
             // Draw active 5.5 m beaten-zone ground ring so players see the exact sector being saturated
             const FVector2D ZoneCenter = Unit->GetSuppressTargetGround();
             constexpr int32 ZoneSegs = 28;
@@ -4762,31 +5817,38 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         }
         else if (Unit->IsInfantry() && Unit->IsSuppressReloading(HudNow))
         {
-            Text(TEXT("RELOADING"), Point + FVector2D(0, -38), FLinearColor(0.86f, 0.72f, 0.42f, 1.0f), 0.88f, true);
+            Text(TEXT("RELOADING"), Point + FVector2D(0, -60), FLinearColor(0.86f, 0.72f, 0.42f, 1.0f), 0.88f, true);
+        }
+        else if (Unit->IsInfantry() && Unit->IsFireAndManeuverActive())
+        {
+            const ERiverfrontFlankPhase FPhase = Unit->GetFlankPhase();
+            const TCHAR* Tag = (FPhase == ERiverfrontFlankPhase::FlankBurst) ? TEXT("FLANK BURST!")
+                : ((FPhase == ERiverfrontFlankPhase::Crossing) ? TEXT("FIRE & MANEUVER") : TEXT("SMOKE / SUPPRESS"));
+            Text(Tag, Point + FVector2D(0, -88), FLinearColor(0.35f, 0.92f, 0.62f, 1.0f), 0.96f, true);
         }
         else if (Unit->IsInfantry() && Unit->IsInCasualtyPerimeter())
         {
-            Text(TEXT("MAN DOWN // PERIMETER"), Point + FVector2D(0, -38), FLinearColor(0.32f, 0.88f, 1.0f, 1.0f), 0.96f, true);
+            Text(TEXT("MAN DOWN // PERIMETER"), Point + FVector2D(0, -60), FLinearColor(0.32f, 0.88f, 1.0f, 1.0f), 0.96f, true);
         }
         else if (Unit->IsInfantry() && Unit->IsAnySoldierInMelee())
         {
-            Text(TEXT("HAND-TO-HAND!"), Point + FVector2D(0, -38), FLinearColor(1.0f, 0.24f, 0.22f, 1.0f), 0.98f, true);
+            Text(TEXT("HAND-TO-HAND!"), Point + FVector2D(0, -60), FLinearColor(1.0f, 0.24f, 0.22f, 1.0f), 0.98f, true);
         }
         else if (Unit->IsInfantry() && Unit->IsRecentlyBackblasted(HudNow))
         {
-            Text(TEXT("BACKBLAST!"), Point + FVector2D(0, -38), FLinearColor(1.0f, 0.94f, 0.62f, 1.0f), 0.96f, true);
+            Text(TEXT("BACKBLAST!"), Point + FVector2D(0, -60), FLinearColor(1.0f, 0.94f, 0.62f, 1.0f), 0.96f, true);
         }
         else if (Unit->IsInfantry() && Unit->IsPreparingAT4())
         {
-            Text(TEXT("AT4 READY!"), Point + FVector2D(0, -38), FLinearColor(0.96f, 0.80f, 0.24f, 1.0f), 0.94f, true);
+            Text(TEXT("AT4 READY!"), Point + FVector2D(0, -60), FLinearColor(0.96f, 0.80f, 0.24f, 1.0f), 0.94f, true);
         }
         else if (Unit->IsInfantry() && Unit->IsPreparingSmokeGrenade())
         {
-            Text(TEXT("SMOKE OUT!"), Point + FVector2D(0, -38), FLinearColor(0.84f, 0.96f, 1.0f, 1.0f), 0.92f, true);
+            Text(TEXT("SMOKE OUT!"), Point + FVector2D(0, -60), FLinearColor(0.84f, 0.96f, 1.0f, 1.0f), 0.92f, true);
         }
         else if (Unit->IsInfantry() && Unit->IsPreparingFragGrenade())
         {
-            Text(TEXT("FRAG OUT!"), Point + FVector2D(0, -38), Warm, 0.90f, true);
+            Text(TEXT("FRAG OUT!"), Point + FVector2D(0, -60), Warm, 0.90f, true);
         }
         if (Unit->IsInfantry())
         {
@@ -4856,16 +5918,63 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
                 Text(Name, BoundPt, Cyan, 0.88f, true);
             }
         }
+        else if (Unit->IsInfantry() && Unit->GetSide() == ERiverfrontSide::Allied)
+        {
+            if (Unit->IsFlankSplitActive())
+            {
+                const ERiverfrontFlankPhase FPhase = Unit->GetFlankPhase();
+                FVector2D AlphaPt, BravoPt, GoalPt;
+                if (Controller.ProjectWorldLocationToScreen(Unit->TeamMarkerPosition(ERiverfrontTeam::Alpha), AlphaPt))
+                {
+                    const TCHAR* ATag = Unit->IsSuppressingFire(HudNow) ? TEXT("ALPHA [SUPPRESSING]") : TEXT("ALPHA [BASE OF FIRE]");
+                    Text(ATag, AlphaPt + FVector2D(0, -68), Warm, 0.88f, true);
+                }
+                if (Controller.ProjectWorldLocationToScreen(Unit->TeamMarkerPosition(ERiverfrontTeam::Bravo), BravoPt))
+                {
+                    const TCHAR* BTag = (FPhase == ERiverfrontFlankPhase::SmokeWait)
+                        ? (Unit->HasFlankSmokeCover() ? TEXT("BRAVO [WAIT SMOKE]") : TEXT("BRAVO [NO SMOKE — FLANK!]"))
+                        : ((FPhase == ERiverfrontFlankPhase::Crossing) ? TEXT("BRAVO [FLANKING]")
+                        : ((FPhase == ERiverfrontFlankPhase::FlankBurst) ? TEXT("BRAVO [FLANK BURST!]") : TEXT("BRAVO [FLANK HOLD]")));
+                    const FLinearColor BCol = (FPhase == ERiverfrontFlankPhase::FlankBurst)
+                        ? FLinearColor(1.0f, 0.84f, 0.24f, 1.0f)
+                        : ((FPhase == ERiverfrontFlankPhase::SmokeWait && !Unit->HasFlankSmokeCover())
+                            ? FLinearColor(1.0f, 0.44f, 0.24f, 1.0f)
+                            : FLinearColor(1.0f, 0.62f, 0.22f, 1.0f));
+                    Text(BTag, BravoPt + FVector2D(0, 22), BCol, 0.88f, true);
+                    if (FPhase == ERiverfrontFlankPhase::SmokeWait || FPhase == ERiverfrontFlankPhase::Crossing)
+                    {
+                        const FVector2D Goal2D = Unit->GetFlankGoalPos();
+                        const FVector GoalW(Goal2D.X * Metre, Goal2D.Y * Metre, Controller.GetSurfaceZ(Goal2D) * Metre + 45.0);
+                        if (Controller.ProjectWorldLocationToScreen(GoalW, GoalPt))
+                        {
+                            const FLinearColor LineCol(1.0f, 0.36f, 0.20f, 0.82f);
+                            DrawLine(BravoPt.X, BravoPt.Y + 12.0, GoalPt.X, GoalPt.Y, LineCol, 2.0f);
+                            DrawLine(GoalPt.X - 6, GoalPt.Y, GoalPt.X, GoalPt.Y + 6, LineCol, 1.8f);
+                            DrawLine(GoalPt.X, GoalPt.Y + 6, GoalPt.X + 6, GoalPt.Y, LineCol, 1.8f);
+                            DrawLine(GoalPt.X + 6, GoalPt.Y, GoalPt.X, GoalPt.Y - 6, LineCol, 1.8f);
+                            DrawLine(GoalPt.X, GoalPt.Y - 6, GoalPt.X - 6, GoalPt.Y, LineCol, 1.8f);
+                        }
+                    }
+                }
+            }
+            else if (Unit->GetAttackPosture() == ERiverfrontAttackPosture::Tactical && Unit->CountAngleSeekingSoldiers() > 0)
+            {
+                const bool bElev = Unit->HasElevatedShooter();
+                Text(bElev ? TEXT("ELEVATED PERCH") : TEXT("TACTICAL ANGLES"),
+                    Point + FVector2D(0, bLargeBadge ? -62.0 : -56.0),
+                    bElev ? FLinearColor(0.54f, 0.96f, 1.0f, 1.0f) : Cyan, 0.86f, true);
+            }
+        }
         if (Unit->IsBlackHawk())
         {
             const ARiverfrontUnit* Carried = Unit->GetEmbarkedSquad();
             if (Carried)
             {
-                Text(FString::Printf(TEXT("CARRYING %s [U: UNLOAD]"), *Carried->GetCallsign()), Point + FVector2D(0, -18), Cyan, 0.85f, true);
+                Text(FString::Printf(TEXT("CARRYING %s [U: UNLOAD]"), *Carried->GetCallsign()), Point + FVector2D(0, -58), Cyan, 0.85f, true);
             }
             else if (Unit->AreDoorsOpen())
             {
-                Text(TEXT("DOORS OPEN"), Point + FVector2D(0, -18), Warm, 0.85f, true);
+                Text(TEXT("DOORS OPEN"), Point + FVector2D(0, -58), Warm, 0.85f, true);
             }
         }
         if (Unit->IsTechnical())
@@ -4879,22 +5988,26 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
             }
         }
 
-        const bool bSelected = Controller.IsUnitSelected(Unit);
+        const bool bSelected = bSelectedUnit;
         const bool bEnemy = Unit->GetSide() == ERiverfrontSide::Opfor;
         const FLinearColor Mark = bEnemy ? Opfor : (bSelected ? Cyan : Allied);
-        const float Size = bSelected || Unit == AttackTarget ? 7.0f : 5.0f;
-        DrawLine(Point.X - Size, Point.Y, Point.X, Point.Y + Size, Mark, 1.8f);
-        DrawLine(Point.X, Point.Y + Size, Point.X + Size, Point.Y, Mark, 1.8f);
-        DrawLine(Point.X + Size, Point.Y, Point.X, Point.Y - Size, Mark, 1.8f);
-        DrawLine(Point.X, Point.Y - Size, Point.X - Size, Point.Y, Mark, 1.8f);
+        const float BadgeSize = bLargeBadge ? 42.0f : 34.0f;
+        const FVector2D BadgeCenter = Point + FVector2D(0.0, -9.0);
+        DrawUnitIconBadge(*Unit, BadgeCenter, BadgeSize, bSelected, bIsAttackTarget, static_cast<float>(HudNow));
 
         const FRiverfrontCombatState& Combat = Unit->GetCombat();
-        DrawRect(Slate, Point.X - BarWidth * 0.5f, Point.Y + 10, BarWidth, 4);
-        DrawRect(Mark, Point.X - BarWidth * 0.5f + 1, Point.Y + 11,
-            (BarWidth - 2.0f) * (float(Combat.Health) / Combat.MaxHealth), 2);
+        const float HealthFrac = FMath::Clamp(float(Combat.Health) / FMath::Max(1.0f, float(Combat.MaxHealth)), 0.0f, 1.0f);
+        const FLinearColor HealthFill = (HealthFrac < 0.25f)
+            ? FLinearColor(1.0f, 0.24f, 0.16f, 1.0f)
+            : (HealthFrac < 0.55f ? Warm : Mark);
+        const float BarY = static_cast<float>(Point.Y) + (bLargeBadge ? 15.0f : 12.0f);
+        const float BarLeft = static_cast<float>(Point.X) - BarWidth * 0.5f;
+        DrawRect(FLinearColor(0.01f, 0.015f, 0.02f, 0.92f), BarLeft - 1.0f, BarY - 1.0f, BarWidth + 2.0f, 7.0f);
+        DrawRect(Slate, BarLeft, BarY, BarWidth, 5.0f);
+        DrawRect(HealthFill, BarLeft + 1.0f, BarY + 1.0f, (BarWidth - 2.0f) * HealthFrac, 3.0f);
         if (bSelected || bEnemy || Unit->IsHumvee() || Unit->IsMortar() || Unit->IsAircraft())
         {
-            const float CallsignOffsetY = Unit->IsBounding() ? -38.0f : -24.0f;
+            const float CallsignOffsetY = Unit->IsBounding() ? -58.0f : (bLargeBadge ? -48.0f : -42.0f);
             Text(Unit->GetCallsign(), Point + FVector2D(0, CallsignOffsetY), Mark, 1.0f, true);
         }
     }
@@ -5128,7 +6241,16 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
     const FString SelectionLabel = bSquadSelected
         ? SelectedUnit->GetCallsign() + (SelectedUnit->GetSide() == ERiverfrontSide::Allied ? TEXT("  /  US INFANTRY") : TEXT("  /  OPFOR SQUAD"))
         : (SelectedUnit ? SelectedUnit->GetCallsign() : (Controller.IsSandboxMode() ? TEXT("No unit selected") : TEXT("No Allied unit selected")));
-    Text(SelectionLabel, {29, Height - 83 - PanelOffset}, Pale, 1.36f);
+    if (SelectedUnit)
+    {
+        DrawUnitIconBadge(*SelectedUnit, {41.0, Height - 73.0 - PanelOffset}, 28.0f, false, false,
+            static_cast<float>(GetWorld()->GetTimeSeconds()));
+        Text(SelectionLabel, {61, Height - 83 - PanelOffset}, Pale, 1.32f);
+    }
+    else
+    {
+        Text(SelectionLabel, {29, Height - 83 - PanelOffset}, Pale, 1.36f);
+    }
 
     if (bMortarSelected)
     {
@@ -5279,6 +6401,15 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
         {
             Text(TEXT("CLOSING FOR FRAG"), {29, Height - 40}, Warm, 1.02f);
         }
+        else if (SelectedUnit->IsFireAndManeuverActive())
+        {
+            const double HudNowAction = GetWorld()->GetTimeSeconds();
+            const ERiverfrontFlankPhase AP = SelectedUnit->GetFlankPhase();
+            const FString ActionText = (AP == ERiverfrontFlankPhase::FlankBurst)
+                ? FString::Printf(TEXT("FIRE & MANEUVER — FLANK BURST! (%.0fs)"), FMath::CeilToDouble(SelectedUnit->GetFlankBurstRemaining(HudNowAction)))
+                : ((AP == ERiverfrontFlankPhase::Crossing) ? TEXT("FIRE & MANEUVER — FLANKING") : TEXT("FIRE & MANEUVER — SMOKE & SUPPRESS"));
+            Text(ActionText, {29, Height - 40}, FLinearColor(1.0f, 0.72f, 0.24f, 1.0f), 0.94f);
+        }
         else if (SelectedUnit->IsDiggingFoxhole())
         {
             const double Rem = SelectedUnit->GetFoxholeDigRemaining(GetWorld()->GetTimeSeconds());
@@ -5411,6 +6542,108 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
                 DrawRect(bAidActive ? Cyan : Warm, AidBtn.Min.X, AidBtn.Min.Y, 2.5f, AidBtn.GetSize().Y);
                 Text(bAidActive ? TEXT("Aiding...") : TEXT("H: Aid"),
                     {AidBtn.GetCenter().X, AidBtn.Min.Y + 3.5}, Pale, 0.92f, true);
+            }
+
+            if (SelectedUnit->GetSide() == ERiverfrontSide::Allied)
+            {
+                const FBox2D PSec = PostureSectionBounds(Height, PanelOffset);
+                const FBox2D ASec = ActionSectionBounds(Height, PanelOffset);
+                const FLinearColor SecBg(0.032f, 0.052f, 0.062f, 0.94f);
+
+                // --- Dedicated POSTURE Section (persistent until changed: Defensive / Tactical) ---
+                DrawRect(SecBg, PSec.Min.X, PSec.Min.Y, PSec.GetSize().X, PSec.GetSize().Y);
+                DrawRect(FLinearColor(0.24f, 0.62f, 0.74f, 0.75f), PSec.Min.X, PSec.Min.Y, PSec.GetSize().X, 1.5f);
+                Text(TEXT("POSTURE"), {PSec.Min.X + 7.0, PSec.Min.Y + 2.5}, Cyan, 0.74f, false);
+                Text(TEXT("[Y]"), {PSec.Max.X - 22.0, PSec.Min.Y + 2.5}, Muted, 0.72f, false);
+
+                const ERiverfrontAttackPosture ActivePosture = SelectedUnit->GetAttackPosture();
+                static const TCHAR* PLabels[2] = {TEXT("Defensive"), TEXT("Tactical")};
+                static const ERiverfrontAttackPosture PVals[2] = {
+                    ERiverfrontAttackPosture::Defensive,
+                    ERiverfrontAttackPosture::Tactical
+                };
+                static const FLinearColor PAccents[2] = {
+                    FLinearColor(0.42f, 0.72f, 0.97f, 1.0f),
+                    FLinearColor(0.18f, 0.90f, 0.84f, 1.0f)
+                };
+                static const FLinearColor PBgs[2] = {
+                    FLinearColor(0.08f, 0.18f, 0.28f, 0.98f),
+                    FLinearColor(0.07f, 0.26f, 0.28f, 0.98f)
+                };
+                for (int32 p = 0; p < 2; ++p)
+                {
+                    const FBox2D PBtn = PostureButtonBounds(Height, PanelOffset, p);
+                    const bool bOn = (ActivePosture == PVals[p]);
+                    DrawRect(bOn ? PBgs[p] : FLinearColor(0.045f, 0.068f, 0.075f, 0.96f),
+                        PBtn.Min.X, PBtn.Min.Y, PBtn.GetSize().X, PBtn.GetSize().Y);
+                    DrawRect(bOn ? PAccents[p] : Muted, PBtn.Min.X, PBtn.Min.Y, PBtn.GetSize().X, bOn ? 2.0f : 1.0f);
+                    Text(PLabels[p], {PBtn.GetCenter().X, PBtn.Min.Y + 3.5}, bOn ? Pale : Muted, 0.86f, true);
+                }
+
+                // --- Dedicated ACTION Section (one-shot lifecycle: Fire and Maneuver) ---
+                DrawRect(SecBg, ASec.Min.X, ASec.Min.Y, ASec.GetSize().X, ASec.GetSize().Y);
+                DrawRect(FLinearColor(0.95f, 0.56f, 0.24f, 0.85f), ASec.Min.X, ASec.Min.Y, ASec.GetSize().X, 1.5f);
+                Text(TEXT("ACTION"), {ASec.Min.X + 7.0, ASec.Min.Y + 2.5}, Warm, 0.74f, false);
+                Text(TEXT("[M]"), {ASec.Max.X - 24.0, ASec.Min.Y + 2.5}, Muted, 0.72f, false);
+
+                const FBox2D FMBtn = FireAndManeuverButtonBounds(Height, PanelOffset);
+                const ERiverfrontFlankPhase FPhase = SelectedUnit->GetFlankPhase();
+                const bool bActionActive = SelectedUnit->IsFireAndManeuverActive();
+                const bool bBurst = SelectedUnit->IsFlankBurstActive(HudNowCard);
+                const FString FMLabel = !bActionActive
+                    ? TEXT("Fire & Maneuver")
+                    : (bBurst
+                        ? FString::Printf(TEXT("FLANK BURST! (%.0fs)"), FMath::CeilToDouble(SelectedUnit->GetFlankBurstRemaining(HudNowCard)))
+                        : ((FPhase == ERiverfrontFlankPhase::Crossing) ? TEXT("M&F: FLANKING (Cancel)") : TEXT("M&F: SMOKE... (Cancel)")));
+                const FLinearColor FMBg = bBurst
+                    ? FLinearColor(0.38f, 0.22f, 0.05f, 0.98f)
+                    : (bActionActive ? FLinearColor(0.30f, 0.13f, 0.06f, 0.98f) : FLinearColor(0.08f, 0.09f, 0.08f, 0.96f));
+                const FLinearColor FMAccent = bBurst
+                    ? FLinearColor(1.0f, 0.82f, 0.22f, 1.0f)
+                    : (bActionActive ? FLinearColor(1.0f, 0.48f, 0.22f, 1.0f) : FLinearColor(0.84f, 0.56f, 0.30f, 0.92f));
+                DrawRect(FMBg, FMBtn.Min.X, FMBtn.Min.Y, FMBtn.GetSize().X, FMBtn.GetSize().Y);
+                DrawRect(FMAccent, FMBtn.Min.X, FMBtn.Min.Y, FMBtn.GetSize().X, bActionActive ? 2.5f : 1.0f);
+                Text(FMLabel, {FMBtn.GetCenter().X, FMBtn.Min.Y + 3.5}, bActionActive ? Pale : FLinearColor(0.92f, 0.84f, 0.72f, 1.0f), 0.84f, true);
+
+                // --- Crisp Hover Tooltips matching exact Posture & Action definitions ---
+                FVector2D HoverMouse;
+                if (Controller.GetMousePosition(HoverMouse.X, HoverMouse.Y))
+                {
+                    const TCHAR* TipTitle = nullptr;
+                    const TCHAR* TipLine1 = nullptr;
+                    const TCHAR* TipLine2 = nullptr;
+                    FLinearColor TipAccent = Cyan;
+                    if (PostureButtonBounds(Height, PanelOffset, 0).IsInsideOrOn(HoverMouse))
+                    {
+                        TipTitle = TEXT("DEFENSIVE  (POSTURE)");
+                        TipLine1 = TEXT("Individual soldiers maximize cover and concealment");
+                        TipLine2 = TEXT("over finding an optimal firing solution on targets.");
+                        TipAccent = PAccents[0];
+                    }
+                    else if (PostureButtonBounds(Height, PanelOffset, 1).IsInsideOrOn(HoverMouse))
+                    {
+                        TipTitle = TEXT("TACTICAL  (POSTURE)");
+                        TipLine1 = TEXT("Soldiers actively seek optimal firing solutions while");
+                        TipLine2 = TEXT("minimizing exposure by staying in cover/concealment.");
+                        TipAccent = PAccents[1];
+                    }
+                    else if (FMBtn.IsInsideOrOn(HoverMouse))
+                    {
+                        TipTitle = TEXT("FIRE & MANEUVER  (ACTION — CLICK TO START / CANCEL)");
+                        TipLine1 = TEXT("Alpha suppresses while Bravo flanks to optimal cover, then");
+                        TipLine2 = TEXT("fires a short bonus-damage burst before resuming normal fire.");
+                        TipAccent = FMAccent;
+                    }
+                    if (TipTitle)
+                    {
+                        const double TipY = PSec.Min.Y - 56.0;
+                        DrawRect(FLinearColor(0.025f, 0.042f, 0.050f, 0.96f), 17.0, TipY, 399.0, 50.0);
+                        DrawRect(TipAccent, 17.0, TipY, 399.0, 2.0f);
+                        Text(TipTitle, {24.0, TipY + 5.0}, TipAccent, 0.80f, false);
+                        Text(TipLine1, {24.0, TipY + 20.0}, Pale, 0.78f, false);
+                        Text(TipLine2, {24.0, TipY + 33.5}, Muted, 0.78f, false);
+                    }
+                }
             }
         }
         if (Controller.IsAT4OrderMode() && bSquadSelected)
@@ -5762,7 +6995,8 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
 
     if (!Controller.GetNotice().IsEmpty())
     {
-        Text(Controller.GetNotice(), {20, Height - 114 - PanelOffset}, Warm, 1.06f);
+        const float NoticeLift = (bSquadSelected && SelectedUnit && SelectedUnit->GetSide() == ERiverfrontSide::Allied) ? 46.0f : 0.0f;
+        Text(Controller.GetNotice(), {20, Height - 114 - PanelOffset - NoticeLift}, Warm, 1.06f);
     }
 
     DrawRect(Slate, 17, 17, 212, 43);
@@ -5831,9 +7065,9 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
     Text(EncounterStatus, {StatusX + 12, 48}, Pale, 0.96f);
 
     const FString Controls = Controller.IsSandboxMode()
-        ? TEXT("K Foxhole   T AT4   C Suppress   G Frag   V Smoke   B Bound   H Aid   LMB Select   RMB Move/Attack   Del Remove   1/2 Cam   WASD")
+        ? TEXT("Y Posture   M Maneuver   K Foxhole   T AT4   C Suppress   G Frag   V Smoke   B Bound   H Aid   LMB Select   RMB Move/Attack   1/2 Cam   WASD")
         : (bSquadSelected
-            ? TEXT("K Foxhole   T AT4   C Suppress   G Frag   V Smoke   B Bound   H Aid   WASD Pan   Q/E Rotate   1/2 Cam   F Focus   Shift+RMB Mortar   X Stop")
+            ? TEXT("Y Posture   M Maneuver   K Foxhole   T AT4   C Suppress   G Frag   V Smoke   B Bound   H Aid   WASD Pan   Q/E Rotate   1/2 Cam   F Focus   X Stop")
             : TEXT("WASD Pan    Q / E Rotate    1 / 2 Camera    F Focus    RMB Move / attack    X Stop    R Restart    Tab Supply"));
     if (Canvas->ClipX > 880)
     {

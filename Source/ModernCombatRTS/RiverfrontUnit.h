@@ -409,6 +409,7 @@ private:
     UPoseableMeshComponent* BuildSkinnedInfantryVisual(FRiverfrontSoldierVisual& Soldier, USkeletalMesh* Mesh, bool bOpfor);
     TConstArrayView<FRiverfrontSoldierSpec> GetSoldierRoster() const;
     void AnimateSquad(double Now, float DeltaSeconds, bool bMoving);
+    void ResolveSoldierPersonalSpaceCollisions(float DeltaSeconds, const FQuat& Rotation, bool bMoving, bool bAlert, FVector2D WallOutNormal);
     void PoseSoldierArm(FRiverfrontSoldierVisual& Soldier, int32 Limb, const FRotator& RestPose, double GripBlend, double Prone);
     void BuildArmoredVehicle();
     void BuildHumvee();

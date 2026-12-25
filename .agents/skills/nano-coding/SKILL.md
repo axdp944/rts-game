@@ -1,8 +1,8 @@
 ---
 name: nano-coding
 description: >-
-  User-invoked lean engineering workflow for ModernCombatRTS (`Source/` C++ gameplay systems,
-  `Tools/` Python scripts, feature edits, and refactoring). Applies tight blast-radius discipline,
+  Lean engineering workflow for ModernCombatRTS — load automatically before editing or refactoring
+  Source/ C++ gameplay systems or Tools/ Python scripts. Applies tight blast-radius discipline,
   flat module structure, reuse before abstraction, and exact trust boundaries without token-golf.
 ---
 
@@ -40,4 +40,4 @@ Keep values in native form (UE structs/containers; Python dicts, tuples, arrays,
 ---
 
 Adapted from `NVlabs/nanolize` (`nano-skill/SKILL.md`), Apache License 2.0 — see [APACHE-2.0.txt](../APACHE-2.0.txt).
-Modifications: changed from always-on to user-invoked; adapted guidance for UE5 C++ and Python `Tools/`; removed the 1–2 line reply mandate.
+Modifications: changed to task-based automatic loading for Source/ and Tools/ work; adapted guidance for UE5 C++ and Python `Tools/`; removed the 1–2 line reply mandate.

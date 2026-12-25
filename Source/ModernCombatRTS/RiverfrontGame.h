@@ -294,13 +294,9 @@ public:
     bool IsAfghanVillageMode() const { return Environment && Environment->IsAfghanVillage(); }
     bool IsNaturalValleyMode() const { return Environment && Environment->IsNaturalValley(); }
     bool IsNaturalValleyAridBiome() const { return Environment && Environment->IsNaturalValleyArid(); }
-    bool IsProgressDemoCapture() const { return bCaptureProgressDemo; }
     bool IsCQCShowcaseCapture() const { return bCaptureCQCShowcase || bCaptureRescueProof; }
     bool IsCASQRFProofCapture() const { return bCaptureCASQRFProof; }
-    bool IsGrenadeRPGProofCapture() const { return bCaptureGrenadeRPGProof; }
     bool IsTerrainProofCapture() const { return bCaptureTerrainProof; }
-    bool IsAccountabilityProofCapture() const { return bCaptureAccountabilityProof; }
-    bool IsFogProofHUDHidden() const { return bCaptureFogProof && bFogProofHideHUD; }
     const FRiverfrontDistanceCullStats& GetDistanceCullStats() const { return LastDistanceCullStats; }
     double GetSandboxSize() const;
     bool IsSandboxAIEnabled() const { return bSandboxAIEnabled; }
@@ -379,24 +375,14 @@ private:
     void SetSandboxArenaSize(double NewSizeMetres);
     bool HandleSandboxClick(FVector2D Mouse, int32 ViewWidth, int32 ViewHeight);
     bool IsSandboxUIHovered() const;
-    void RunSandboxCapture();
-    void RunBoundCapture();
-    void RunInjuryCapture();
     void RunFragCapture();
     void RunSmokeCapture();
     void RunCoverShowcaseCapture();
-    void RunFluidMoveCapture();
-    void RunGunfireCapture();
-    void RunVaultCapture();
-    void RunWeaponStanceCapture();
     void RunAT4Capture();
     void RunTechnicalCapture();
     void RunOrdnanceCapture();
     void RunVillageCapture();
     void RunPostureProofCapture();
-    void RunEdgeCaseProofCapture();
-    void RunCoverDemoCapture();
-    void RunProgressDemoCapture();
     void RunCQCShowcaseCapture();
     void RunRescueProofCapture();
     void UpdateCamera(float DeltaSeconds, bool bSnap = false);
@@ -405,7 +391,6 @@ private:
     void RunSquadCapture();
     void RunInfantryArtCapture();
     void RunHumveeCapture();
-    void RunBlackHawkCapture();
     void RunRPGCapture();
     void RunSupportUnitsCapture();
     void Capture(const FString& Name);
@@ -440,12 +425,9 @@ private:
     void TickBodyCaptureAndAccountability(double Now);
     void TickOpforTacticalAI(double Now);
     void TickMeleeCombat(double Now);
-    void RunAccountabilityProofCapture();
     void RunCASQRFProofCapture();
-    void RunGrenadeRPGProofCapture();
-    void Run40mmTimingProofCapture();
     void RunTerrainProofCapture();
-    void RunFogProofCapture();
+    void ParseProofFlags();
     void UpdateAtmosphericDistanceCulling(double Now);
     void EmitMeleeBark(const FVector& WorldPosCm, const FString& Text, FLinearColor Color, double Now, double Duration = 2.0);
     float ComputeSmallArmsHitChance(const ARiverfrontUnit& Target, const ARiverfrontUnit& Source, double Now,
@@ -723,38 +705,22 @@ private:
     bool bCaptureSquad = false;
     bool bCaptureInfantryArt = false;
     bool bCaptureHumvee = false;
-    bool bCaptureBlackHawk = false;
     bool bCaptureRPG = false;
     bool bCaptureSupportUnits = false;
     bool bCaptureMortar = false;
     bool bCaptureMortarRadio = false;
-    bool bCaptureSandbox = false;
-    bool bCaptureBound = false;
-    bool bCaptureInjury = false;
     bool bCaptureFrag = false;
     bool bCaptureSmoke = false;
     bool bCaptureCoverShowcase = false;
-    bool bCaptureFluidMove = false;
-    bool bCaptureGunfire = false;
-    bool bCaptureWeaponStance = false;
-    bool bCaptureVault = false;
     bool bCaptureAT4 = false;
     bool bCaptureTechnical = false;
     bool bCaptureOrdnance = false;
     bool bCaptureVillage = false;
     bool bCapturePostureProof = false;
-    bool bCaptureEdgeCaseProof = false;
-    bool bCaptureCoverDemo = false;
-    bool bCaptureProgressDemo = false;
     bool bCaptureCQCShowcase = false;
     bool bCaptureRescueProof = false;
-    bool bCaptureAccountabilityProof = false;
     bool bCaptureCASQRFProof = false;
-    bool bCaptureGrenadeRPGProof = false;
-    bool bCapture40mmTimingProof = false;
     bool bCaptureTerrainProof = false;
-    bool bCaptureFogProof = false;
-    bool bFogProofHideHUD = false;
     bool bOppositionAlerted = false;
     bool bEncounterEnded = false;
     bool bBoundOrderMode = false;
@@ -787,6 +753,13 @@ public:
 
 private:
     void DrawTactical(const ARiverfrontController& Controller);
+    void DrawTacticalUnitOverlays(const ARiverfrontController& Controller, const ARiverfrontUnit* SelectedUnit,
+        const ARiverfrontUnit* AttackTarget, const FLinearColor& Allied, const FLinearColor& Opfor);
+    void DrawTacticalCommandChrome(const ARiverfrontController& Controller);
+    void DrawTacticalSelectionPanel(const ARiverfrontController& Controller, const ARiverfrontUnit* SelectedUnit,
+        bool bSquadSelected, float PanelOffset, float Height);
+    void DrawTacticalStatusAndCaptions(const ARiverfrontController& Controller, const ARiverfrontUnit* SelectedUnit,
+        bool bSquadSelected, float PanelOffset, float Height, const FLinearColor& Allied, const FLinearColor& Opfor);
     void DrawOperational(const ARiverfrontController& Controller);
     void DrawBoardMenu(const ARiverfrontController& Controller);
     void DrawSandboxControls(const ARiverfrontController& Controller);

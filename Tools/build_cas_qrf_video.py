@@ -9,49 +9,32 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from riverfront_media import (
+    AUDIO_SYNC_RE,
+    ROOT,
+    encode_image_sequence_mp4,
+    finalize_audio_mix,
+    load_mono,
+    make_contact_sheet,
+    pitch_resample,
+    put_audio,
+    sample_evenly,
+)
+
 DEFAULT_CAP_DIR = ROOT / "Saved" / "CASQRFProof"
 AUDIO_DIR = ROOT / "Tools" / "RiverfrontAudio"
 APACHE_RADIO_DIR = AUDIO_DIR / "ApacheRadio"
 DEFAULT_OUT_VIDEO = ROOT / "Saved" / "Videos" / "CASQRFShowcase.mp4"
-FFMPEG = ROOT / "Intermediate" / "RiverfrontMedia" / "imageio_ffmpeg" / "binaries" / "ffmpeg-win-x86_64-v9.0.2.exe"
 
 SR = 48_000
-SYNC_RE = re.compile(
-    r"RIVERFRONT_AUDIO_SYNC\s+frame=(\d+)\s+t=([0-9.]+)\s+cue=([A-Za-z0-9_]+)\s+vol=([0-9.]+)\s+pitch=([0-9.]+)"
-)
-ROTOR_RE = re.compile(
-    r"RIVERFRONT_APACHE_ROTOR\s+t=([0-9.]+)\s+dist=([0-9.]+)\s+alt=([0-9.]+)"
-)
-
-
-def pitch_resample(wav: np.ndarray, pitch: float) -> np.ndarray:
-    if abs(pitch - 1.0) < 0.005 or len(wav) < 4:
-        return wav
-    n_out = max(1, int(round(len(wav) / pitch)))
-    x_old = np.linspace(0.0, 1.0, len(wav), endpoint=False)
-    x_new = np.linspace(0.0, 1.0, n_out, endpoint=False)
-    return np.interp(x_new, x_old, wav).astype(np.float32)
-
-
-def load_mono_48k(path: Path) -> np.ndarray:
-    data, sr_in = sf.read(path, dtype="float32")
-    if data.ndim > 1:
-        data = data.mean(axis=1)
-    if sr_in != SR:
-        n_out = int(round(len(data) * SR / sr_in))
-        data = np.interp(
-            np.linspace(0.0, 1.0, n_out, endpoint=False),
-            np.linspace(0.0, 1.0, len(data), endpoint=False),
-            data,
-        ).astype(np.float32)
-    return data
+ROTOR_RE = re.compile(r"RIVERFRONT_APACHE_ROTOR\s+t=([0-9.]+)\s+dist=([0-9.]+)\s+alt=([0-9.]+)")
 
 
 def resolve_cue_wav(cue: str) -> Path | None:
@@ -70,6 +53,7 @@ def main() -> None:
     parser.add_argument("--fps", type=float, default=10.0)
     parser.add_argument("--prefix", type=str, default="casqrf")
     parser.add_argument("--use-frame-time", action="store_true", help="Place cues at frame/fps instead of raw log t")
+    parser.add_argument("--qa-sheet", type=Path, default=None, help="Optional output path for a 4x2 QA contact sheet")
     args = parser.parse_args()
 
     cap_dir = args.cap_dir
@@ -85,25 +69,23 @@ def main() -> None:
     n_total = int(round(duration_sec * SR))
     print(f"Found {total_frames} frames ({duration_sec:.2f}s at {fps:.1f} fps) from {cap_dir}", flush=True)
 
-    mix = np.zeros(n_total + SR * 2, dtype=np.float32)
+    mix = np.zeros(n_total, dtype=np.float32)
     cache: dict[str, np.ndarray] = {}
     events = 0
     radio_events = 0
+    rotor_mixed = False
 
     text = log_file.read_text(encoding="utf-8", errors="ignore") if log_file.is_file() else ""
 
     # 1) Distance-modulated AH-64 Apache rotor blade-slap bed while VIPER 1 is airborne
     rotor_path = AUDIO_DIR / "SW_ApacheRotorLoop.wav"
-    rotor_pts: list[tuple[float, float]] = []
-    for m in ROTOR_RE.finditer(text):
-        t = float(m.group(1))
-        dist = float(m.group(2))
-        # Natural spatial falloff: loud & deep overhead (~0.24), receding gently (~0.06) during wide 220m+ turnaround
-        gain = float(np.clip(0.24 / (1.0 + (dist / 42.0) ** 1.35), 0.04, 0.24))
-        rotor_pts.append((t, gain))
+    rotor_pts = [
+        (float(m.group(1)), float(np.clip(0.24 / (1.0 + (float(m.group(2)) / 42.0) ** 1.35), 0.04, 0.24)))
+        for m in ROTOR_RE.finditer(text)
+    ]
 
     if rotor_path.is_file() and rotor_pts:
-        rotor_loop = load_mono_48k(rotor_path)
+        rotor_loop = load_mono(rotor_path, SR)
         if len(rotor_loop) > 0:
             env = np.zeros(n_total, dtype=np.float32)
             t_start = rotor_pts[0][0]
@@ -113,20 +95,19 @@ def main() -> None:
             sample_t = np.arange(n_total, dtype=np.float64) / SR
             mask = (sample_t >= t_start) & (sample_t <= t_end + 0.35)
             env[mask] = np.interp(sample_t[mask], ts, gs).astype(np.float32)
-            # Smooth 0.4s fade-in/out on rotor bed edges
             s0 = max(0, int(t_start * SR))
             s1 = min(n_total, int((t_end + 0.35) * SR))
             edge = min(int(0.4 * SR), max(1, (s1 - s0) // 4))
             if s1 > s0 + 2 * edge:
                 env[s0 : s0 + edge] *= np.linspace(0.0, 1.0, edge, dtype=np.float32)
                 env[s1 - edge : s1] *= np.linspace(1.0, 0.0, edge, dtype=np.float32)
-            reps = int(np.ceil(n_total / len(rotor_loop)))
-            tiled = np.tile(rotor_loop, reps)[:n_total]
-            mix[:n_total] += tiled * env
+            tiled = np.tile(rotor_loop, int(np.ceil(n_total / len(rotor_loop))))[:n_total]
+            mix += tiled * env
+            rotor_mixed = True
             print(f"Mixed AH-64 rotor bed across {t_start:.1f}s..{t_end:.1f}s ({len(rotor_pts)} distance samples)", flush=True)
 
     # 2) Frame-accurate synchronized weapon, explosion, and UHF Viper-1 cockpit radio cues
-    for m in SYNC_RE.finditer(text):
+    for m in AUDIO_SYNC_RE.finditer(text):
         t_sec = (int(m.group(1)) / fps) if args.use_frame_time else float(m.group(2))
         cue = m.group(3)
         vol = float(m.group(4))
@@ -135,68 +116,49 @@ def main() -> None:
         if wav_path is None:
             continue
         if cue not in cache:
-            cache[cue] = load_mono_48k(wav_path)
+            cache[cue] = load_mono(wav_path, SR)
 
         seg = pitch_resample(cache[cue], pitch)
         is_radio = cue.startswith("SW_AR_")
-        is_heavy = ("AT4" in cue) or ("Apache30mm" in cue) or ("Cookoff" in cue)
-        is_flare = "FlarePop" in cue
-        is_mk19 = ("MK19" in cue) or ("GrenadeImpact" in cue)
         if is_radio:
-            gain = vol * 1.15  # Crisp UHF headset clarity above battlefield explosions
+            gain = vol * 1.15
             radio_events += 1
-        elif is_heavy:
+        elif ("AT4" in cue) or ("Apache30mm" in cue) or ("Cookoff" in cue):
             gain = vol * 0.72
-        elif is_flare:
-            gain = vol * 0.68  # Distinct crisp M130 countermeasure flare squib pop & hiss!
-        elif is_mk19:
-            gain = vol * 0.38  # Keep distant Mk 19 battery supportive, never drowning out Apache!
+        elif "FlarePop" in cue:
+            gain = vol * 0.68
+        elif ("MK19" in cue) or ("GrenadeImpact" in cue):
+            gain = vol * 0.38
         else:
             gain = vol * 0.34
 
-        start_sample = int(round(t_sec * SR))
-        if start_sample < 0 or start_sample >= len(mix):
-            continue
-        end_sample = min(len(mix), start_sample + len(seg))
-        mix[start_sample:end_sample] += seg[: end_sample - start_sample] * gain
-        events += 1
+        if put_audio(mix, seg, int(round(t_sec * SR)), gain):
+            events += 1
 
     print(
         f"Mixed {events} synchronized audio events ({radio_events} Viper-1 UHF radio calls) from {len(cache)} unique cues",
         flush=True,
     )
 
-    mix = mix[:n_total].copy()
-    fade = min(int(0.35 * SR), len(mix) // 4)
-    if fade > 1:
-        mix[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
-
-    peak = float(np.max(np.abs(mix))) if len(mix) else 0.0
-    if peak > 0.01:
-        mix = np.tanh(mix * (1.35 / max(peak, 0.90))) * 0.92
+    final_mix = finalize_audio_mix(
+        mix,
+        n_total,
+        SR,
+        fade_sec=0.35,
+        drive=1.35,
+        peak_floor=0.90,
+        ceiling=0.92,
+        require_non_silent=(events > 0 or rotor_mixed),
+    )
 
     mix_wav = cap_dir / f"{args.prefix}_mix.wav"
-    sf.write(mix_wav, mix.astype(np.float32), SR, subtype="PCM_16")
-
-    out_video.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        str(FFMPEG),
-        "-y",
-        "-framerate", str(fps),
-        "-i", str(cap_dir / f"{args.prefix}-%04d.png"),
-        "-i", str(mix_wav),
-        "-c:v", "libx264",
-        "-pix_fmt", "yuv420p",
-        "-crf", "18",
-        "-preset", "fast",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-shortest",
-        "-movflags", "+faststart",
-        str(out_video),
-    ]
-    subprocess.run(cmd, check=True)
+    sf.write(mix_wav, final_mix, SR, subtype="PCM_16")
+    encode_image_sequence_mp4(cap_dir / f"{args.prefix}-%04d.png", mix_wav, out_video, fps)
     print(f"Encoded video WITH audio: {out_video} ({out_video.stat().st_size / 1e6:.2f} MB)", flush=True)
+
+    if args.qa_sheet is not None:
+        stats = make_contact_sheet(sample_evenly(frames, 8), args.qa_sheet)
+        print(f"QA sheet: {args.qa_sheet} {stats}", flush=True)
 
 
 if __name__ == "__main__":

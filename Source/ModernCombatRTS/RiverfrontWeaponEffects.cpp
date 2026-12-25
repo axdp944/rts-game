@@ -1024,7 +1024,7 @@ void ARiverfrontController::EmitShot(ARiverfrontUnit& Attacker, const ARiverfron
             : (bAutomatic ? 0.55f
             : (bOpforRifle ? 0.58f : 0.56f))))));
         UGameplayStatics::PlaySoundAtLocation(this, Sound, Muzzle, Volume, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof || IsCQCShowcaseCapture())
+        if (bCaptureOrdnance || bCaptureCASQRFProof || IsCQCShowcaseCapture())
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *Sound->GetName(), Volume, Pitch);
@@ -1144,7 +1144,7 @@ void ARiverfrontController::EmitSuppressiveShot(ARiverfrontUnit& Attacker, FVect
         const float Pitch = FMath::FRandRange(0.97f, 1.03f);
         const float Volume = bPKM ? 0.58f : (bAutomatic ? 0.55f : (bOpforRifle ? 0.56f : 0.54f));
         UGameplayStatics::PlaySoundAtLocation(this, Sound, Muzzle, Volume, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof || IsCQCShowcaseCapture())
+        if (bCaptureOrdnance || bCaptureCASQRFProof || IsCQCShowcaseCapture())
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *Sound->GetName(), Volume, Pitch);
@@ -1342,7 +1342,7 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
         const float Pitch = bMounted ? FMath::FRandRange(0.97f, 1.03f) : 1.0f;
         const float LaunchVol = bMounted ? 0.62f : 0.66f;
         UGameplayStatics::PlaySoundAtLocation(this, LaunchSound, Muzzle, LaunchVol, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof || bCaptureGrenadeRPGProof)
+        if (bCaptureOrdnance || bCaptureCASQRFProof)
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *LaunchSound->GetName(), LaunchVol, Pitch);
@@ -1593,7 +1593,7 @@ void ARiverfrontController::LaunchApacheHellfire(ARiverfrontUnit& Apache, ARiver
         if (USoundBase* Snd = AT4LaunchSounds[LastAT4LaunchSound])
         {
             UGameplayStatics::PlaySoundAtLocation(this, Snd, LaunchPos, 1.24f, 0.88f, 0.0f, WeaponAttenuation);
-            if (bCaptureCASQRFProof || bCaptureProgressDemo)
+            if (bCaptureCASQRFProof)
             {
                 UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=1.24 pitch=0.88"),
                     FrameIndex, CaptureTime, *Snd->GetName());
@@ -1692,7 +1692,7 @@ void ARiverfrontController::FireSingleApacheHydraRocket(ARiverfrontUnit& Apache,
         {
             const float HydraPitch = FMath::FRandRange(1.18f, 1.28f);
             UGameplayStatics::PlaySoundAtLocation(this, Snd, LaunchPos, 0.80f, HydraPitch, 0.0f, WeaponAttenuation);
-            if (bCaptureCASQRFProof || bCaptureProgressDemo)
+            if (bCaptureCASQRFProof)
             {
                 UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=0.80 pitch=%.2f"),
                     FrameIndex, CaptureTime, *Snd->GetName(), HydraPitch);
@@ -1753,7 +1753,7 @@ void ARiverfrontController::SpawnSingleApacheFlare(ARiverfrontUnit& Apache, bool
         {
             const float Pitch = FMath::FRandRange(0.94f, 1.08f);
             UGameplayStatics::PlaySoundAtLocation(this, Snd, LaunchPos, 0.72f, Pitch, 0.0f, WeaponAttenuation);
-            if (bCaptureCASQRFProof || bCaptureProgressDemo)
+            if (bCaptureCASQRFProof)
             {
                 UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=0.72 pitch=%.2f"),
                     FrameIndex, CaptureTime, *Snd->GetName(), Pitch);
@@ -1771,7 +1771,7 @@ void ARiverfrontController::ProcessHitVocalEvents(ARiverfrontUnit& Target, doubl
         return;
     }
 
-    const double VoiceClock = (IsCQCShowcaseCapture() || bCaptureEdgeCaseProof) ? CaptureTime : FPlatformTime::Seconds();
+    const double VoiceClock = IsCQCShowcaseCapture() ? CaptureTime : FPlatformTime::Seconds();
     const bool bAllied = (Target.GetSide() == ERiverfrontSide::Allied);
     double& LastSideAt = bAllied ? LastUSHitVocalAt : LastOpforHitVocalAt;
     if ((VoiceClock - LastSideAt) < 1.65 || (VoiceClock - LastAnyHitVocalAt) < 0.55)
@@ -1873,7 +1873,7 @@ USoundBase* ARiverfrontController::PlaySpatialTake(const TArray<TObjectPtr<USoun
                                                 : FMath::RandHelper(Bank.Num());
     USoundBase* Sound = Bank[Last];
     UGameplayStatics::PlaySoundAtLocation(this, Sound, Position, Volume, 1.0f, 0.0f, Attenuation);
-    if ((bCaptureOrdnance || bCaptureProgressDemo || bCaptureCASQRFProof || bCaptureGrenadeRPGProof || bCaptureTerrainProof || IsCQCShowcaseCapture()) && Sound)
+    if ((bCaptureOrdnance || bCaptureCASQRFProof || bCaptureTerrainProof || IsCQCShowcaseCapture()) && Sound)
     {
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=1.00"),
             FrameIndex, CaptureTime, *Sound->GetName(), Volume);
@@ -2104,7 +2104,7 @@ void ARiverfrontController::ResolveGrenadeImpacts(double Now)
                     const float ImpVol = bHellfire ? 1.32f : 0.94f;
                     const float ImpPitch = bHellfire ? 0.90f : FMath::FRandRange(1.12f, 1.22f);
                     UGameplayStatics::PlaySoundAtLocation(this, Snd, Grenade.Impact, ImpVol, ImpPitch, 0.0f, WeaponAttenuation);
-                    if (bCaptureCASQRFProof || bCaptureProgressDemo)
+                    if (bCaptureCASQRFProof)
                     {
                         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                             FrameIndex, CaptureTime, *Snd->GetName(), ImpVol, ImpPitch);
@@ -2421,7 +2421,7 @@ void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
 
     // Draw subtle pulsing ground fuse/ignition ring + tag for live bouncing/rolling hand & smoke grenades
     // (Suppressed during HUD-free cinematic showcase capture so zero UI rings or labels appear!)
-    if (!Controller.IsProgressDemoCapture() && !Controller.IsCQCShowcaseCapture() && !Controller.IsCASQRFProofCapture())
+    if (!Controller.IsCQCShowcaseCapture() && !Controller.IsCASQRFProofCapture())
     for (const FRiverfrontPendingGrenade& Grenade : Controller.GetPendingGrenades())
     {
         const bool bIsFrag = Grenade.Kind == ERiverfrontShotKind::HandGrenade;

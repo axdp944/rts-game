@@ -435,7 +435,7 @@ ARiverfrontUnit* ARiverfrontController::FindGuardTarget(const ARiverfrontUnit& U
 
 void ARiverfrontController::TickOpforTacticalAI(double Now)
 {
-    if (!Environment || (!CaptureDirectory.IsEmpty() && !bCaptureAccountabilityProof))
+    if (!Environment || !CaptureDirectory.IsEmpty())
     {
         return;
     }
@@ -3955,39 +3955,6 @@ void ARiverfrontController::RunRPGCapture()
     {
         UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
         CaptureStage = 9;
-    }
-}
-
-void ARiverfrontController::RunBlackHawkCapture()
-{
-    auto Found = Units.FindByPredicate([](const ARiverfrontUnit* Unit) { return Unit->IsBlackHawk(); });
-    ARiverfrontUnit* Chalk = Found ? Found->Get() : nullptr;
-    if (!Chalk || !Chalk->IsBlackHawk())
-    {
-        return;
-    }
-    if (CaptureStage == 0)
-    {
-        Selected = Chalk;
-        bLowAngle = true;
-        Focus = Chalk->GetGroundPosition();
-        Zoom = 0.16;
-        CameraYawOffset = 35.0;
-        UpdateCamera(0.0f, true);
-        CaptureStage = 1;
-    }
-    else if (CaptureStage == 1 && CaptureTime >= 2.2)
-    {
-        Capture(TEXT("blackhawk-ingame-hover"));
-        // Order Alpha to board Chalk 1 so we also capture landing + sliding doors open!
-        Chalk->OrderEmbark(*Units[0]);
-        CaptureStage = 2;
-    }
-    else if (CaptureStage == 2 && CaptureTime >= 5.2)
-    {
-        Capture(TEXT("blackhawk-ingame-doors-open"));
-        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
-        CaptureStage = 3;
     }
 }
 

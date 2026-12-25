@@ -245,7 +245,7 @@ void ARiverfrontController::TickApacheRadio(double Now)
     }
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_APACHE_RADIO cue=%s time=%.3f loaded=%d played=%d spatial=0 priority=%.0f line=\"%s\""),
         Spec.Asset, Now, Sound != nullptr ? 1 : 0, bPlayed ? 1 : 0, Sound ? Sound->Priority : 0.0f, Spec.Line);
-    if (bCaptureCASQRFProof || bCaptureProgressDemo)
+    if (bCaptureCASQRFProof)
     {
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=1.00 pitch=1.00"),
             FrameIndex, CaptureTime, Spec.Asset);

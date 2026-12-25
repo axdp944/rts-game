@@ -16,9 +16,16 @@
 - Reuse an existing unit's exact locked settings unchanged. Never call `voices.create()` for an existing unit or silently fall back to another voice—fail loudly instead.
 - Record any newly created voiced character or unit in `Tools/RiverfrontAudio/voice_profiles.json` in the same change.
 
+## Shared project entry points
+
+- [Source/ModernCombatRTS/RiverfrontUnitSpec.h](Source/ModernCombatRTS/RiverfrontUnitSpec.h): single baseline stats table (HP, damage, range, interval, yaw, supplies, vehicle/air flags) for all unit types.
+- [Source/ModernCombatRTS/RiverfrontSystemsTest.cpp](Source/ModernCombatRTS/RiverfrontSystemsTest.cpp): fast headless `ModernCombatRTS.Riverfront.*` automation tests for unit specs, combat geometry, balance invariants, and shipments.
+- [Tools/riverfront_ue_import.py](Tools/riverfront_ue_import.py): shared Unreal Python commandlet helper for GLB static-mesh and WAV `SoundWave` imports.
+- [Tools/riverfront_media.py](Tools/riverfront_media.py): shared FFmpeg resolver, exact-parity A/V mixing/encoding (no `-shortest`), and `contact-sheet` / `ab-sheet` CLI.
+
 ## Workspace skills
 
-User-invoked skills under `.agents/skills/` (loaded on request, not always-on):
+Load workspace skills automatically by task type (skip for pure questions or docs-only chats):
 
-- `nano-coding` ([SKILL.md](.agents/skills/nano-coding/SKILL.md)): lean code structure, tight blast-radius edits, reuse before abstraction, and exact trust boundaries.
-- `rts-gaming-skill` ([SKILL.md](.agents/skills/rts-gaming-skill/SKILL.md)): deterministic proof captures, contact-sheet look-dev, Blender `--python-exit-code 1` hygiene, exact A/V parity, and one-call QA.
+- `nano-coding` ([SKILL.md](.agents/skills/nano-coding/SKILL.md)): load before editing or refactoring `Source/` C++ or `Tools/` Python (lean code structure, tight blast-radius edits, reuse before abstraction, exact trust boundaries).
+- `rts-gaming-skill` ([SKILL.md](.agents/skills/rts-gaming-skill/SKILL.md)): load before 3D model, Blender, VFX, audio/video, or visual proof-capture work (load `references/blender-3d-pipeline.md` only for Blender modeling/rigging/export).

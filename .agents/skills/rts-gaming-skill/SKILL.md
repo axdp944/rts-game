@@ -1,8 +1,9 @@
 ---
 name: rts-gaming-skill
 description: >-
-  User-invoked visual look-dev, asset, audio, and video workflow for ModernCombatRTS on Windows
-  (UE5 C++, Blender `bpy`, and Python/FFmpeg). Covers deterministic proof captures, low-turn
+  Visual look-dev, asset, audio, and video workflow for ModernCombatRTS on Windows (UE5 C++,
+  Blender bpy, and Python/FFmpeg) — load automatically before 3D modeling, rigging, Blender renders,
+  VFX, audio/video assembly, or visual proof captures. Covers deterministic proof captures, low-turn
   contact-sheet review, Blender headless hygiene, vectorized audio/video parity, and one-call QA.
 ---
 

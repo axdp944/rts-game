@@ -8,6 +8,7 @@
 #include "RiverfrontAtmosphericFog.h"
 #include "RiverfrontEnvironment.h"
 #include "RiverfrontNavigation.h"
+#include "RiverfrontUnitSpec.h"
 
 namespace
 {
@@ -36,65 +37,24 @@ void ARiverfrontUnit::Initialize(ARiverfrontEnvironment* InEnvironment, FString 
     TeamAnchors[1] = Position;
     Side = InSide;
     Type = InType;
-    if (IsApache() || IsDShK())
+    const FRiverfrontUnitSpec& UnitSpec = GetRiverfrontUnitSpec(Type, Side);
+    Combat.MaxHealth = UnitSpec.MaxHealth;
+    Combat.Health = UnitSpec.MaxHealth;
+    Combat.Damage = UnitSpec.Damage;
+    Combat.Range = UnitSpec.Range;
+    Combat.Interval = UnitSpec.Interval;
+    if (IsHumvee())
     {
-        Combat.MaxHealth = IsApache() ? 210 : 60;
-        Combat.Health = Combat.MaxHealth;
-        Combat.Damage = IsApache() ? 12 : 8;
-        Combat.Range = IsApache() ? 300.0f : 300.0f;
-        Combat.Interval = IsApache() ? 2.0 : 1.6;
-    }
-    else if (IsBlackHawk())
-    {
-        Combat.MaxHealth = 105;
-        Combat.Health = Combat.MaxHealth;
-        Combat.Damage = 8;
-        Combat.Range = 225.0f;
-        Combat.Interval = 1.45;
-    }
-    else if (IsHumvee())
-    {
-        Combat.MaxHealth = 88;
-        Combat.Health = Combat.MaxHealth;
-        Combat.Damage = 6;
-        Combat.Range = 1000.0f; // Mk 19 40 mm AGL: 2,000 m tactical area-suppression max range
-        Combat.Interval = 4.2;
         const double SpawnNow = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
         Combat.NextVolley = SpawnNow + FMath::FRandRange(0.7f, 2.9f);
     }
-    else if (IsTechnical())
-    {
-        Combat.MaxHealth = RiverfrontTechnicalMaxHealth;
-        Combat.Health = Combat.MaxHealth;
-        Combat.Damage = RiverfrontTechnicalDamage;
-        Combat.Range = RiverfrontTechnicalRange;
-        Combat.Interval = RiverfrontTechnicalInterval;
-    }
-    else if (IsVehicle())
-    {
-        Combat.MaxHealth = 160;
-        Combat.Health = Combat.MaxHealth;
-        Combat.Damage = 20;
-        Combat.Range = 340.0f;
-        Combat.Interval = 2.15;
-    }
-    else if (IsMortar())
-    {
-        Combat.MaxHealth = 76;
-        Combat.Health = Combat.MaxHealth;
-        Combat.Damage = 0;
-    }
     SetActorLocation(FVector(Position.X, Position.Y, Environment->SurfaceZ(Position)) * Centimeters);
-    SetActorRotation(FRotator(0, IsVehicle() ? 12.0 : -12.0, 0));
+    SetActorRotation(FRotator(0.0, UnitSpec.InitialYawDeg, 0.0));
     TurretAimYaw = GetActorRotation().Yaw;
     AimYaw = GetActorRotation().Yaw;
 
     if (IsApache() || IsDShK())
     {
-        if (IsDShK())
-        {
-            SetActorRotation(FRotator(0, 180, 0));
-        }
         BuildSupportUnit();
         return;
     }
@@ -110,7 +70,6 @@ void ARiverfrontUnit::Initialize(ARiverfrontEnvironment* InEnvironment, FString 
     }
     if (IsTechnical())
     {
-        SetActorRotation(FRotator(0.0, Side == ERiverfrontSide::Opfor ? 180.0 : 0.0, 0.0));
         BuildTechnical();
         return;
     }
@@ -125,33 +84,12 @@ void ARiverfrontUnit::Initialize(ARiverfrontEnvironment* InEnvironment, FString 
         return;
     }
 
-    // Asymmetric modern infantry doctrine:
-    // - US Rifle Squad (11 men, ACOGs, 2x M249 SAW, 2x M203, body armor): decisively superior firepower & survivability
-    // - Taliban / OPFOR Cell (6 men, AK-47/PKM/SVD/RPG): lighter & weaker individually, but ruthless & willing to die for 1 kill
-    if (IsInfantry())
-    {
-        if (Side == ERiverfrontSide::Allied)
-        {
-            Combat.MaxHealth = 125;
-            Combat.Health = Combat.MaxHealth;
-            Combat.Damage = 10;
-            Combat.Interval = 1.75;
-        }
-        else
-        {
-            Combat.MaxHealth = 68;
-            Combat.Health = Combat.MaxHealth;
-            Combat.Damage = 7;
-            Combat.Interval = 1.85;
-        }
-    }
-
     const uint32 SquadHash = GetTypeHash(Callsign);
     Combat.Interval += 0.10 * double(SquadHash % 5) - 0.20;
     NextAutomaticTeam = SquadHash % 2 == 0 ? ERiverfrontTeam::Alpha : ERiverfrontTeam::Bravo;
-    HandGrenadeCount = (Side == ERiverfrontSide::Allied) ? RiverfrontUSFragSupply : RiverfrontOpforFragSupply;
-    SmokeGrenadeCount = (Side == ERiverfrontSide::Allied) ? RiverfrontUSSmokeSupply : RiverfrontOpforSmokeSupply;
-    AT4Count = (Side == ERiverfrontSide::Allied && IsInfantry()) ? RiverfrontUSAT4Supply : 0;
+    HandGrenadeCount = UnitSpec.FragSupply;
+    SmokeGrenadeCount = UnitSpec.SmokeSupply;
+    AT4Count = UnitSpec.AT4Supply;
     const TConstArrayView<FRiverfrontSoldierSpec> Roster = GetSoldierRoster();
     Soldiers.Reserve(Roster.Num());
     for (int32 Index = 0; Index < Roster.Num(); ++Index)

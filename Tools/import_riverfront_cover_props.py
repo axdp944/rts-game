@@ -242,24 +242,12 @@ def _import_texture(tools, editor, src_png: Path, dest_dir: str, asset_name: str
 
 
 def _enable_material_usages(graph, mat) -> None:
-    usages = (
-        unreal.MaterialUsage.MATUSAGE_NANITE,
-        unreal.MaterialUsage.MATUSAGE_INSTANCED_STATIC_MESHES,
-    )
-    if isinstance(mat, unreal.MaterialInstanceConstant):
-        for usage in usages:
-            try:
-                graph.set_material_usage_override(mat, usage, True, True)
-            except Exception:
-                pass
-        graph.update_material_instance(mat)
-    elif isinstance(mat, unreal.Material):
-        for usage in usages:
-            try:
-                graph.set_base_material_usage(mat, usage)
-            except Exception:
-                pass
-        graph.recompile_material(mat)
+    _tools_dir = str(Path(__file__).resolve().parent)
+    if _tools_dir not in sys.path:
+        sys.path.insert(0, _tools_dir)
+    from riverfront_ue_import import enable_material_usages
+
+    enable_material_usages(mat)
 
 
 def build_camo_net_material(tools, editor, graph, tex_dir: Path):

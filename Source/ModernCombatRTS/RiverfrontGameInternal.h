@@ -46,32 +46,41 @@ inline constexpr FRiverfrontBoardOption BoardMenuOptions[] = {
     },
 };
 
-inline FBox2D ExitButtonBounds(double ViewWidth)
+inline double ComputeHudScale(double ViewWidth, double ViewHeight)
 {
-    return FBox2D(FVector2D(ViewWidth - 105.0, 77.0), FVector2D(ViewWidth - 17.0, 107.0));
+    return FMath::Clamp(FMath::Min(ViewWidth / 1600.0, ViewHeight / 900.0), 0.75, 2.0);
 }
 
-inline FBox2D MapSwitchButtonBounds(double ViewWidth)
+inline FBox2D ExitButtonBounds(double ViewWidth, double ViewHeight)
 {
-    return FBox2D(FVector2D(ViewWidth - 227.0, 77.0), FVector2D(ViewWidth - 113.0, 107.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    return FBox2D(FVector2D(ViewWidth - 105.0 * S, 77.0 * S), FVector2D(ViewWidth - 17.0 * S, 107.0 * S));
 }
 
-inline FBox2D HudToggleButtonBounds(double ViewWidth, bool bCollapsed)
+inline FBox2D MapSwitchButtonBounds(double ViewWidth, double ViewHeight)
 {
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    return FBox2D(FVector2D(ViewWidth - 227.0 * S, 77.0 * S), FVector2D(ViewWidth - 113.0 * S, 107.0 * S));
+}
+
+inline FBox2D HudToggleButtonBounds(double ViewWidth, double ViewHeight, bool bCollapsed)
+{
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
     if (bCollapsed)
     {
-        return FBox2D(FVector2D(ViewWidth - 114.0, 16.0), FVector2D(ViewWidth - 17.0, 44.0));
+        return FBox2D(FVector2D(ViewWidth - 114.0 * S, 16.0 * S), FVector2D(ViewWidth - 17.0 * S, 44.0 * S));
     }
-    return FBox2D(FVector2D(ViewWidth - 349.0, 77.0), FVector2D(ViewWidth - 235.0, 107.0));
+    return FBox2D(FVector2D(ViewWidth - 349.0 * S, 77.0 * S), FVector2D(ViewWidth - 235.0 * S, 107.0 * S));
 }
 
 inline FBox2D BoardMenuCardBounds(double ViewWidth, double ViewHeight, int32 Index)
 {
-    const double CardW = FMath::Clamp(ViewWidth * 0.52, 420.0, 620.0);
-    constexpr double CardH = 84.0;
-    constexpr double Gap = 16.0;
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    const double CardW = FMath::Clamp(ViewWidth * 0.52, 420.0 * S, 620.0 * S);
+    const double CardH = 84.0 * S;
+    const double Gap = 16.0 * S;
     const double TotalH = UE_ARRAY_COUNT(BoardMenuOptions) * CardH + (UE_ARRAY_COUNT(BoardMenuOptions) - 1) * Gap;
-    const double StartY = FMath::Max(160.0, (ViewHeight - TotalH) * 0.5 - 10.0);
+    const double StartY = FMath::Max(160.0 * S, (ViewHeight - TotalH) * 0.5 - 10.0 * S);
     const double X = (ViewWidth - CardW) * 0.5;
     const double Y = StartY + Index * (CardH + Gap);
     return FBox2D(FVector2D(X, Y), FVector2D(X + CardW, Y + CardH));
@@ -79,94 +88,137 @@ inline FBox2D BoardMenuCardBounds(double ViewWidth, double ViewHeight, int32 Ind
 
 inline FBox2D BoardMenuExitBounds(double ViewWidth, double ViewHeight)
 {
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
     const FBox2D LastCard = BoardMenuCardBounds(ViewWidth, ViewHeight, UE_ARRAY_COUNT(BoardMenuOptions) - 1);
-    constexpr double ExitW = 160.0;
-    constexpr double ExitH = 38.0;
+    const double ExitW = 160.0 * S;
+    const double ExitH = 38.0 * S;
     const double X = (ViewWidth - ExitW) * 0.5;
-    const double Y = LastCard.Max.Y + 26.0;
+    const double Y = LastCard.Max.Y + 26.0 * S;
     return FBox2D(FVector2D(X, Y), FVector2D(X + ExitW, Y + ExitH));
 }
 
-inline FBox2D MortarModeBounds(double ViewHeight, int32 Index)
+inline FBox2D MortarModeBounds(double ViewWidth, double ViewHeight, int32 Index)
 {
-    const double X = 29.0 + 88.0 * Index;
-    return FBox2D(FVector2D(X, ViewHeight - 104.0), FVector2D(X + 82.0, ViewHeight - 82.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    const double X = (29.0 + 88.0 * Index) * S;
+    return FBox2D(FVector2D(X, ViewHeight - 104.0 * S), FVector2D(X + 82.0 * S, ViewHeight - 82.0 * S));
 }
 
-inline FBox2D BoundButtonBounds(double ViewHeight)
+inline FBox2D BoundButtonBounds(double ViewWidth, double ViewHeight)
 {
-    return FBox2D(FVector2D(214.0, ViewHeight - 45.0), FVector2D(314.0, ViewHeight - 24.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    return FBox2D(FVector2D(214.0 * S, ViewHeight - 45.0 * S), FVector2D(314.0 * S, ViewHeight - 24.0 * S));
 }
 
-inline FBox2D FragButtonBounds(double ViewHeight)
+inline FBox2D FragButtonBounds(double ViewWidth, double ViewHeight)
 {
-    return FBox2D(FVector2D(214.0, ViewHeight - 69.0), FVector2D(314.0, ViewHeight - 48.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    return FBox2D(FVector2D(214.0 * S, ViewHeight - 69.0 * S), FVector2D(314.0 * S, ViewHeight - 48.0 * S));
 }
 
-inline FBox2D SmokeButtonBounds(double ViewHeight)
+inline FBox2D SmokeButtonBounds(double ViewWidth, double ViewHeight)
 {
-    return FBox2D(FVector2D(214.0, ViewHeight - 93.0), FVector2D(314.0, ViewHeight - 72.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    return FBox2D(FVector2D(214.0 * S, ViewHeight - 93.0 * S), FVector2D(314.0 * S, ViewHeight - 72.0 * S));
 }
 
-inline FBox2D SuppressButtonBounds(double ViewHeight)
+inline FBox2D SuppressButtonBounds(double ViewWidth, double ViewHeight)
 {
-    return FBox2D(FVector2D(214.0, ViewHeight - 117.0), FVector2D(314.0, ViewHeight - 96.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    return FBox2D(FVector2D(214.0 * S, ViewHeight - 117.0 * S), FVector2D(314.0 * S, ViewHeight - 96.0 * S));
 }
 
-inline FBox2D AidButtonBounds(double ViewHeight)
+inline FBox2D AidButtonBounds(double ViewWidth, double ViewHeight)
 {
-    return FBox2D(FVector2D(214.0, ViewHeight - 141.0), FVector2D(314.0, ViewHeight - 120.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    return FBox2D(FVector2D(214.0 * S, ViewHeight - 141.0 * S), FVector2D(314.0 * S, ViewHeight - 120.0 * S));
 }
 
-inline FBox2D AT4ButtonBounds(double ViewHeight)
+inline FBox2D AT4ButtonBounds(double ViewWidth, double ViewHeight)
 {
-    return FBox2D(FVector2D(320.0, ViewHeight - 45.0), FVector2D(416.0, ViewHeight - 24.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    return FBox2D(FVector2D(320.0 * S, ViewHeight - 45.0 * S), FVector2D(416.0 * S, ViewHeight - 24.0 * S));
 }
 
-inline FBox2D FoxholeButtonBounds(double ViewHeight)
+inline FBox2D FoxholeButtonBounds(double ViewWidth, double ViewHeight)
 {
-    return FBox2D(FVector2D(320.0, ViewHeight - 70.0), FVector2D(416.0, ViewHeight - 49.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    return FBox2D(FVector2D(320.0 * S, ViewHeight - 70.0 * S), FVector2D(416.0 * S, ViewHeight - 49.0 * S));
 }
 
-inline FBox2D PostureSectionBounds(double ViewHeight, double PanelOffset)
+// LogicalPanelOffset is in 900p logical units and scaled internally by ComputeHudScale.
+inline FBox2D PostureSectionBounds(double ViewWidth, double ViewHeight, double LogicalPanelOffset)
 {
-    const double Y = ViewHeight - 135.0 - PanelOffset;
-    return FBox2D(FVector2D(17.0, Y), FVector2D(212.0, Y + 40.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    const double Y = ViewHeight - (135.0 + LogicalPanelOffset) * S;
+    return FBox2D(FVector2D(17.0 * S, Y), FVector2D(212.0 * S, Y + 40.0 * S));
 }
 
-inline FBox2D PostureButtonBounds(double ViewHeight, double PanelOffset, int32 Index)
+inline FBox2D PostureButtonBounds(double ViewWidth, double ViewHeight, double LogicalPanelOffset, int32 Index)
 {
-    const double X = 22.0 + Index * 94.0;
-    const double Y = ViewHeight - 135.0 - PanelOffset + 15.0;
-    return FBox2D(FVector2D(X, Y), FVector2D(X + 90.0, Y + 21.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    const double X = (22.0 + Index * 94.0) * S;
+    const double Y = ViewHeight - (135.0 + LogicalPanelOffset) * S + 15.0 * S;
+    return FBox2D(FVector2D(X, Y), FVector2D(X + 90.0 * S, Y + 21.0 * S));
 }
 
-inline FBox2D ActionSectionBounds(double ViewHeight, double PanelOffset)
+inline FBox2D ActionSectionBounds(double ViewWidth, double ViewHeight, double LogicalPanelOffset)
 {
-    const double Y = ViewHeight - 135.0 - PanelOffset;
-    return FBox2D(FVector2D(218.0, Y), FVector2D(416.0, Y + 40.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    const double Y = ViewHeight - (135.0 + LogicalPanelOffset) * S;
+    return FBox2D(FVector2D(218.0 * S, Y), FVector2D(416.0 * S, Y + 40.0 * S));
 }
 
-inline FBox2D FireAndManeuverButtonBounds(double ViewHeight, double PanelOffset)
+inline FBox2D FireAndManeuverButtonBounds(double ViewWidth, double ViewHeight, double LogicalPanelOffset)
 {
-    const double Y = ViewHeight - 135.0 - PanelOffset + 15.0;
-    return FBox2D(FVector2D(223.0, Y), FVector2D(411.0, Y + 21.0));
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    const double Y = ViewHeight - (135.0 + LogicalPanelOffset) * S + 15.0 * S;
+    return FBox2D(FVector2D(223.0 * S, Y), FVector2D(411.0 * S, Y + 21.0 * S));
 }
 
-inline FBox2D CommanderSupportButtonBounds(double ViewWidth, int32 Index, double TopY = 36.0)
+inline FBox2D CommanderSupportButtonBounds(double ViewWidth, double ViewHeight, int32 Index, double LogicalTopY = 36.0)
 {
-    constexpr double StripW = 640.0;
-    constexpr double Pad = 10.0;
-    constexpr double Gap = 6.0;
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    const double StripW = 640.0 * S;
+    const double Pad = 10.0 * S;
+    const double Gap = 6.0 * S;
     const double StripX = (ViewWidth - StripW) * 0.5;
     const double BtnW = (StripW - Pad * 2.0 - Gap * 3.0) / 4.0;
     const double X0 = StripX + Pad + Index * (BtnW + Gap);
-    return FBox2D(FVector2D(X0, TopY), FVector2D(X0 + BtnW, TopY + 23.0));
+    const double TopY = LogicalTopY * S;
+    return FBox2D(FVector2D(X0, TopY), FVector2D(X0 + BtnW, TopY + 23.0 * S));
 }
 
 inline FString FormatTime(double Seconds)
 {
     const int32 Rounded = FMath::CeilToInt(FMath::Max(0.0, Seconds));
     return FString::Printf(TEXT("%02d:%02d"), Rounded / 60, Rounded % 60);
+}
+
+inline FBox2D MinimapBounds(double ViewWidth, double ViewHeight)
+{
+    const double S = ComputeHudScale(ViewWidth, ViewHeight);
+    const double MapSize = 196.0 * S;
+    const double BottomY = ViewHeight - 54.0 * S;
+    const double RightX = ViewWidth - 17.0 * S;
+    return FBox2D(FVector2D(RightX - MapSize, BottomY - MapSize), FVector2D(RightX, BottomY));
+}
+
+inline FVector2D WorldToMinimapScreen(FVector2D WorldPos, const FBox2D& PlayableBounds, const FBox2D& MapRect)
+{
+    const FVector2D Span = PlayableBounds.GetSize();
+    const double U = Span.X > 1e-3 ? FMath::Clamp((WorldPos.X - PlayableBounds.Min.X) / Span.X, 0.0, 1.0) : 0.5;
+    const double V = Span.Y > 1e-3 ? FMath::Clamp((WorldPos.Y - PlayableBounds.Min.Y) / Span.Y, 0.0, 1.0) : 0.5;
+    const FVector2D RectSize = MapRect.GetSize();
+    return FVector2D(MapRect.Min.X + U * RectSize.X, MapRect.Max.Y - V * RectSize.Y);
+}
+
+inline FVector2D MinimapScreenToWorld(FVector2D ScreenPos, const FBox2D& PlayableBounds, const FBox2D& MapRect)
+{
+    const FVector2D RectSize = MapRect.GetSize();
+    const double U = RectSize.X > 1e-3 ? FMath::Clamp((ScreenPos.X - MapRect.Min.X) / RectSize.X, 0.0, 1.0) : 0.5;
+    const double V = RectSize.Y > 1e-3 ? FMath::Clamp((MapRect.Max.Y - ScreenPos.Y) / RectSize.Y, 0.0, 1.0) : 0.5;
+    const FVector2D Span = PlayableBounds.GetSize();
+    return FVector2D(PlayableBounds.Min.X + U * Span.X, PlayableBounds.Min.Y + V * Span.Y);
 }
 }

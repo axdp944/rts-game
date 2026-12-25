@@ -1498,13 +1498,17 @@ void ARiverfrontUnit::AnimateSquad(double Now, float DeltaSeconds, bool bMoving)
     if (!Unassigned.IsEmpty())
     {
         TArray<FVector2D> Occupied;
-        for (TActorIterator<ARiverfrontUnit> It(GetWorld()); It; ++It)
+        if (Environment)
         {
-            if (!It->IsInfantry() || !It->IsAlive() || It->IsEmbarked()) continue;
-            for (const auto& Other : It->Soldiers)
+            for (const TWeakObjectPtr<ARiverfrontUnit>& WeakOther : Environment->GetRegisteredUnits())
             {
-                if (Other.CoverSlot) Occupied.Add(*Other.CoverSlot);
-                else if (Other.IsDown() && !Other.bEvacuated) Occupied.Add(Other.DownWorldPos);
+                const ARiverfrontUnit* OtherUnit = WeakOther.Get();
+                if (!OtherUnit || !OtherUnit->IsInfantry() || !OtherUnit->IsAlive() || OtherUnit->IsEmbarked()) continue;
+                for (const auto& Other : OtherUnit->Soldiers)
+                {
+                    if (Other.CoverSlot) Occupied.Add(*Other.CoverSlot);
+                    else if (Other.IsDown() && !Other.bEvacuated) Occupied.Add(Other.DownWorldPos);
+                }
             }
         }
         for (int32 Row = 0; Row < 10 && !Unassigned.IsEmpty(); ++Row)
@@ -5390,11 +5394,11 @@ if (!IsMortar() && Soldiers.Num() > 1)
         }
 
         // 2. Cross-squad personal-space separation against nearby infantry units within 18 m
-        if (Pass == 0 && GetWorld())
+        if (Pass == 0 && Environment)
         {
-            for (TActorIterator<ARiverfrontUnit> It(GetWorld()); It; ++It)
+            for (const TWeakObjectPtr<ARiverfrontUnit>& WeakOther : Environment->GetRegisteredUnits())
             {
-                ARiverfrontUnit* OtherUnit = *It;
+                ARiverfrontUnit* OtherUnit = WeakOther.Get();
                 if (!OtherUnit || OtherUnit == this || !OtherUnit->IsAlive() || !OtherUnit->IsInfantry() || OtherUnit->IsEmbarked())
                 {
                     continue;

@@ -2175,6 +2175,10 @@ void ARiverfrontController::TickDynamicCASAndQRF(double Now)
 
 void ARiverfrontController::TickCombat()
 {
+    if (bTacticalPaused)
+    {
+        return;
+    }
     const double Now = GetWorld()->GetTimeSeconds();
     ShotEffects.RemoveAll([Now](const FRiverfrontShotEffect& Shot) { return Shot.EndTime() <= Now; });
     ResolveGrenadeImpacts(Now);
@@ -2211,6 +2215,25 @@ void ARiverfrontController::TickCombat()
         if (!Unit->IsAlive() || Unit->IsEmbarked() || Unit->IsMortar())
         {
             continue;
+        }
+        if (Unit->IsAttackMoveActive())
+        {
+            ARiverfrontUnit* Threat = FindGuardTarget(*Unit);
+            if (Threat && (!Unit->GetAttackTarget() || !Unit->GetAttackTarget()->IsAlive()))
+            {
+                Unit->OrderAttack(*Threat);
+            }
+            else if (!Threat && !Unit->IsMoving())
+            {
+                if (FVector2D::Distance(Unit->GetGroundPosition(), Unit->GetAttackMoveDestination()) > 2.5)
+                {
+                    Unit->OrderAttackMove(Unit->GetAttackMoveDestination());
+                }
+                else
+                {
+                    Unit->ClearAttackMove();
+                }
+            }
         }
         if (Unit->IsInfantry())
         {
@@ -3850,6 +3873,45 @@ void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARi
             }
         }
         FinalDamage = FMath::Max(1, FMath::RoundToInt(Damage * Mult));
+    }
+    if (Source && (Target.GetUnitType() == ERiverfrontUnitType::Armor || Target.IsHumvee()) && FinalDamage > 0)
+    {
+        const bool bHeavyArmor = (Target.GetUnitType() == ERiverfrontUnitType::Armor);
+        const bool bLightArmor = Target.IsHumvee();
+        const ERiverfrontArmorArc Arc = RiverfrontComputeArmorArc(
+            Target.GetActorRotation().Yaw, Target.GetGroundPosition(), Source->GetGroundPosition());
+        const float ArmorMult = RiverfrontArmorDamageMultiplier(bHeavyArmor, bLightArmor, DamageClass, Arc);
+        if (bHeavyArmor && DamageClass == ERiverfrontDamageClass::SmallArms && Arc == ERiverfrontArmorArc::Front)
+        {
+            FinalDamage = FMath::RoundToInt(FinalDamage * ArmorMult);
+        }
+        else
+        {
+            FinalDamage = FMath::Max(1, FMath::RoundToInt(FinalDamage * ArmorMult));
+        }
+
+        static double LastArmorCueAt = -10.0;
+        if (Now - LastArmorCueAt > 1.8)
+        {
+            if (bHeavyArmor && DamageClass == ERiverfrontDamageClass::SmallArms && Arc == ERiverfrontArmorArc::Front)
+            {
+                EmitMeleeBark(Target.CombatAimPoint() + FVector(0.0, 0.0, 120.0),
+                    TEXT("FRONT DEFLECT"), FLinearColor(0.76f, 0.86f, 0.96f, 1.0f), Now, 1.3);
+                LastArmorCueAt = Now;
+            }
+            else if (DamageClass == ERiverfrontDamageClass::HeavyAntiArmor && Arc == ERiverfrontArmorArc::Flank)
+            {
+                EmitMeleeBark(Target.CombatAimPoint() + FVector(0.0, 0.0, 120.0),
+                    FString::Printf(TEXT("FLANK HIT %.1fx"), ArmorMult), FLinearColor(1.0f, 0.72f, 0.25f, 1.0f), Now, 1.6);
+                LastArmorCueAt = Now;
+            }
+            else if (DamageClass == ERiverfrontDamageClass::HeavyAntiArmor && Arc == ERiverfrontArmorArc::Rear)
+            {
+                EmitMeleeBark(Target.CombatAimPoint() + FVector(0.0, 0.0, 120.0),
+                    FString::Printf(TEXT("REAR PEN %.1fx"), ArmorMult), FLinearColor(1.0f, 0.34f, 0.24f, 1.0f), Now, 1.8);
+                LastArmorCueAt = Now;
+            }
+        }
     }
     const bool bDefeatedTarget = Target.TakeVolleyDamage(FinalDamage, Source, bExplosive, DamageClass);
     ProcessHitVocalEvents(Target, Now);

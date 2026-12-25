@@ -12,6 +12,7 @@ class UProceduralMeshComponent;
 class USceneComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
+struct FRiverfrontShotEffect;
 enum class ERiverfrontImpactSurface : uint8;
 
 enum class ERiverfrontImpactStyle : uint8
@@ -263,6 +264,8 @@ public:
     void Initialize(ARiverfrontEnvironment* InEnvironment);
     void SpawnBulletImpact(const FVector& WorldPosCm, const FVector& SurfaceNormal, ERiverfrontImpactSurface Surface);
     void SpawnMuzzleWisp(const FVector& MuzzlePosCm, const FVector& ShotDir);
+    void UpdateWorldShotEffects(const TArray<FRiverfrontShotEffect>& Shots, double Now,
+        const FVector& CameraPos, const FVector& CameraRight, const FVector& CameraUp);
     void ClearAll();
     virtual void Tick(float DeltaSeconds) override;
 
@@ -323,6 +326,18 @@ private:
 
     UPROPERTY()
     TObjectPtr<UMaterialInterface> SparkChipMat;
+
+    UPROPERTY()
+    TObjectPtr<UProceduralMeshComponent> WorldShotMesh;
+
+    TArray<FVector> ShotVerts;
+    TArray<int32> ShotTris;
+    TArray<FVector2D> ShotUV0;
+    TArray<FVector2D> ShotUV1;
+    TArray<FLinearColor> ShotCols;
+    int32 PrevActiveShotQuads = 0;
+    bool bWorldShotSectionCreated = false;
+    static constexpr int32 MaxWorldShotQuads = 512;
 
     TArray<FBullPuff> Puffs;
     TArray<FBullChip> Chips;

@@ -4,6 +4,7 @@
 
 enum class ERiverfrontSide : uint8 { Allied, Opfor };
 enum class ERiverfrontDamageClass : uint8 { SmallArms, Explosive40mm, HeavyAntiArmor };
+enum class ERiverfrontArmorArc : uint8 { Front, Flank, Rear };
 
 inline constexpr double RiverfrontTacticalMetresPerUnit = 2.0;        // 1 sandbox grid square (10 world units) = 20 tactical metres
 inline constexpr float RiverfrontGrenadeMinDelay = 20.0f;
@@ -85,4 +86,17 @@ struct FRiverfrontCombatState
     bool ApplyDamage(int32 Amount);
 };
 
+struct FRiverfrontFrameTimeStats
+{
+    int32 SampleCount = 0;
+    double MedianMs = 0.0;
+    double P95Ms = 0.0;
+    double MaxMs = 0.0;
+    double MeanMs = 0.0;
+};
+
 bool RiverfrontSegmentHitsBox(FVector2D Start, FVector2D End, const FBox2D& Box);
+bool RiverfrontIsTerrainLineClear(double OriginZ, double TargetZ, TConstArrayView<double> SampledGroundZ, double ClearanceMargin = 0.25);
+ERiverfrontArmorArc RiverfrontComputeArmorArc(double TargetForwardYawDeg, FVector2D TargetPos, FVector2D SourcePos);
+float RiverfrontArmorDamageMultiplier(bool bIsHeavyArmor, bool bIsLightArmor, ERiverfrontDamageClass DamageClass, ERiverfrontArmorArc Arc);
+FRiverfrontFrameTimeStats RiverfrontComputeFrameTimeStats(const TArray<double>& SamplesMs);

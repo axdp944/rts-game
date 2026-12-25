@@ -70,11 +70,21 @@ TArray<FVector2D> FindRiverfrontPath(const ARiverfrontEnvironment& Environment,
             {
                 if (!X && !Y) continue;
                 const FIntPoint Next = Cell + FIntPoint(X, Y);
-                const double Candidate = Cost + Step * (X && Y ? UE_SQRT_2 : 1.0);
-                const FRouteNode* Known = Nodes.Find(Next);
-                if (Known && (Known->bClosed || Known->Cost <= Candidate)) continue;
                 const FVector2D Point = World(Next);
                 if (!Environment.CanTraverse(Here, Point, Clearance)) continue;
+                const double StepDist = Step * (X && Y ? UE_SQRT_2 : 1.0);
+                double SlopePenalty = 1.0;
+                if (!Environment.IsSandbox())
+                {
+                    const double DeltaZ = FMath::Abs(static_cast<double>(Environment.SurfaceZ(Point)) - static_cast<double>(Environment.SurfaceZ(Here)));
+                    const double Slope = DeltaZ / FMath::Max(StepDist, 0.01);
+                    const double MaxSlope = Clearance >= 1.0f ? 0.65 : 1.05;
+                    if (Slope > MaxSlope) continue;
+                    SlopePenalty = 1.0 + Slope * 2.5;
+                }
+                const double Candidate = Cost + StepDist * SlopePenalty;
+                const FRouteNode* Known = Nodes.Find(Next);
+                if (Known && (Known->bClosed || Known->Cost <= Candidate)) continue;
                 FRouteNode& Neighbor = Nodes.FindOrAdd(Next);
                 Neighbor.Cost = Candidate;
                 Neighbor.Parent = Cell;

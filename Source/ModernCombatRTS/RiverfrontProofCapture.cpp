@@ -18,6 +18,7 @@
 #include "Kismet/KismetSystemLibrary.h"
 #include "Landscape.h"
 #include "Misc/CommandLine.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "RiverfrontEnvironment.h"
@@ -60,6 +61,8 @@ void ARiverfrontController::ParseProofFlags()
         { TEXT("RiverfrontRescueProof"),          &ARiverfrontController::bCaptureRescueProof },
         { TEXT("RiverfrontCASQRFProof"),          &ARiverfrontController::bCaptureCASQRFProof },
         { TEXT("RiverfrontTerrainProof"),         &ARiverfrontController::bCaptureTerrainProof },
+        { TEXT("RiverfrontTacticalShowcase"),     &ARiverfrontController::bCaptureTacticalShowcase },
+        { TEXT("RiverfrontPerfBench"),            &ARiverfrontController::bCapturePerfBench },
     };
 
     FString Scenario;
@@ -1061,6 +1064,16 @@ void ARiverfrontController::RunCapture(float DeltaSeconds)
     }
 
     CaptureTime += DeltaSeconds;
+    if (bCaptureTacticalShowcase)
+    {
+        RunTacticalShowcaseCapture(DeltaSeconds);
+        return;
+    }
+    if (bCapturePerfBench)
+    {
+        RunPerfBenchCapture(DeltaSeconds);
+        return;
+    }
     if (bCaptureTerrainProof)
     {
         RunTerrainProofCapture();
@@ -1215,5 +1228,300 @@ void ARiverfrontController::RunCapture(float DeltaSeconds)
     {
         Capture(FString::Printf(TEXT("frame-%03d"), FrameIndex++));
         NextFrameCapture = CaptureTime + 0.12;
+    }
+}
+
+void ARiverfrontController::RunPerfBenchCapture(float DeltaSeconds)
+{
+    constexpr double WarmupSec = 1.5;
+    constexpr double SampleSec = 6.0;
+    if (CaptureStage == 0)
+    {
+        bLowAngle = false;
+        Zoom = 0.72;
+        CameraYawOffset = 0.0;
+        bFogOfWarEnabled = false;
+        UpdateCamera(0.0f, true);
+        PerfBenchSamplesMs.Reset();
+        PerfBenchSamplesMs.Reserve(1024);
+        CaptureStage = 1;
+        return;
+    }
+    if (CaptureStage == 1 && CaptureTime >= WarmupSec)
+    {
+        CaptureStage = 2;
+    }
+    if (CaptureStage == 2)
+    {
+        const double SampleT = CaptureTime - WarmupSec;
+        CameraYawOffset = FMath::Sin(SampleT * 0.65) * 35.0;
+        Zoom = 0.55 + 0.20 * FMath::Cos(SampleT * 0.5);
+        UpdateCamera(DeltaSeconds, false);
+        if (DeltaSeconds > 0.0f)
+        {
+            PerfBenchSamplesMs.Add(static_cast<double>(DeltaSeconds) * 1000.0);
+        }
+        if (SampleT >= SampleSec)
+        {
+            const FRiverfrontFrameTimeStats Stats = RiverfrontComputeFrameTimeStats(PerfBenchSamplesMs);
+            const FString SummaryCsv = FString::Printf(
+                TEXT("frames,median_ms,p95_ms,max_ms,mean_ms\n%d,%.3f,%.3f,%.3f,%.3f\n"),
+                Stats.SampleCount, Stats.MedianMs, Stats.P95Ms, Stats.MaxMs, Stats.MeanMs);
+            FString FramesCsv = TEXT("frame,dt_ms\n");
+            for (int32 i = 0; i < PerfBenchSamplesMs.Num(); ++i)
+            {
+                FramesCsv += FString::Printf(TEXT("%d,%.3f\n"), i, PerfBenchSamplesMs[i]);
+            }
+            FFileHelper::SaveStringToFile(SummaryCsv, *FPaths::Combine(CaptureDirectory, TEXT("perf_summary.csv")));
+            FFileHelper::SaveStringToFile(FramesCsv, *FPaths::Combine(CaptureDirectory, TEXT("perf_frames.csv")));
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_PERF_LOCK frames=%d median_ms=%.2f p95_ms=%.2f max_ms=%.2f mean_ms=%.2f"),
+                Stats.SampleCount, Stats.MedianMs, Stats.P95Ms, Stats.MaxMs, Stats.MeanMs);
+            CaptureStage = 3;
+            UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
+        }
+    }
+}
+
+void ARiverfrontController::RunTacticalShowcaseCapture(float DeltaSeconds)
+{
+    const double Now = GetWorld()->GetTimeSeconds();
+    auto FindByName = [&](const TCHAR* Name) -> ARiverfrontUnit*
+    {
+        for (ARiverfrontUnit* U : Units)
+        {
+            if (U && U->GetCallsign().Equals(Name, ESearchCase::IgnoreCase))
+            {
+                return U;
+            }
+        }
+        return nullptr;
+    };
+
+    ARiverfrontUnit* Alpha = FindByName(TEXT("ALPHA"));
+    ARiverfrontUnit* Bravo = FindByName(TEXT("BRAVO"));
+    ARiverfrontUnit* Charlie = FindByName(TEXT("CHARLIE"));
+    ARiverfrontUnit* Rover1 = FindByName(TEXT("ROVER 1"));
+    ARiverfrontUnit* Cinder = FindByName(TEXT("CINDER"));
+    ARiverfrontUnit* Flint = FindByName(TEXT("FLINT"));
+    ARiverfrontUnit* Lancer = FindByName(TEXT("LANCER"));
+    ARiverfrontUnit* DShK = FindByName(TEXT("DSHK 1"));
+
+    // Act 1 (0.0 .. 4.2s): DPI-Scaled HUD, Minimap, Control Groups & Queued Waypoints
+    if (CaptureStage == 0)
+    {
+        bHudCollapsed = false;
+        bFogOfWarEnabled = false;
+        bTacticalPaused = false;
+        bOppositionAlerted = false;
+        if (Alpha)
+        {
+            SetSingleSelection(Alpha);
+            ControlGroups[0].Reset();
+            ControlGroups[0].Add(Alpha);
+            if (Bravo) ControlGroups[0].Add(Bravo);
+            Alpha->OrderMove(FVector2D(-34.0, -14.0));
+            Alpha->QueueMove(FVector2D(-18.0, -10.0));
+            Alpha->QueueMove(FVector2D(-4.0, -14.0));
+        }
+        bLowAngle = false;
+        Focus = FVector2D(-16.0, -14.0);
+        Zoom = 0.60;
+        CameraYawOffset = -12.0;
+        UpdateCamera(0.0f, true);
+        NextFrameCapture = 0.0;
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SHOWCASE_EVENT t=%.3f event=ACT1_START"), CaptureTime);
+        CaptureStage = 1;
+    }
+
+    if (CaptureTime < 4.2)
+    {
+        const double T = FMath::Clamp(CaptureTime / 4.2, 0.0, 1.0);
+        Focus = FMath::Lerp(FVector2D(-16.0, -14.0), FVector2D(-4.0, -12.0), T);
+        Zoom = FMath::Lerp(0.60, 0.44, T);
+        CameraYawOffset = FMath::Lerp(-12.0, 6.0, T);
+        UpdateCamera(DeltaSeconds, false);
+    }
+    // Act 2 (4.2 .. 8.2s): Fog of War, ? LAST SEEN Ghosts & Tactical Pause
+    else if (CaptureTime < 8.2)
+    {
+        if (CaptureStage == 1)
+        {
+            bFogOfWarEnabled = true;
+            bOppositionAlerted = true;
+            EnemyIntel.Reset();
+            if (Lancer && Lancer->IsAlive())
+            {
+                EnemyIntel.Add(Lancer, {Lancer->GetGroundPosition(), Now - 2.0, false});
+            }
+            if (DShK && DShK->IsAlive())
+            {
+                EnemyIntel.Add(DShK, {DShK->GetGroundPosition(), Now - 2.0, false});
+            }
+            if (Bravo) Bravo->OrderAttackMove(FVector2D(10.0, -8.0));
+            if (Charlie) Charlie->OrderAttackMove(FVector2D(18.0, -24.0));
+            if (Rover1 && Flint && Flint->IsAlive()) Rover1->OrderAttack(*Flint);
+            UpdateFogOfWar(Now);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SHOWCASE_EVENT t=%.3f event=ACT2_FOW_ON"), CaptureTime);
+            CaptureStage = 2;
+        }
+        if (CaptureStage == 2 && CaptureTime >= 6.4)
+        {
+            bTacticalPaused = true;
+            Notice = TEXT("Tactical Pause ON (Space to resume)");
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SHOWCASE_EVENT t=%.3f event=PAUSE_ON"), CaptureTime);
+            CaptureStage = 3;
+        }
+        if (CaptureStage == 3 && CaptureTime >= 8.0)
+        {
+            bTacticalPaused = false;
+            Notice.Reset();
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SHOWCASE_EVENT t=%.3f event=PAUSE_OFF"), CaptureTime);
+            CaptureStage = 4;
+        }
+        const double T = FMath::Clamp((CaptureTime - 4.2) / 4.0, 0.0, 1.0);
+        Focus = FMath::Lerp(FVector2D(-4.0, -12.0), FVector2D(22.0, -14.0), T);
+        Zoom = FMath::Lerp(0.44, 0.50, T);
+        CameraYawOffset += (bTacticalPaused ? 10.0 : 2.5) * DeltaSeconds;
+        UpdateCamera(DeltaSeconds, false);
+    }
+    // Act 3 (8.2 .. 13.8s): 3D Depth-Tested Tracers, Muzzle Flashes, Mortar & Grenade Arcs
+    else if (CaptureTime < 13.8)
+    {
+        if (CaptureStage < 5)
+        {
+            bTacticalPaused = false;
+            bFogOfWarEnabled = false;
+            Notice.Reset();
+            bLowAngle = true;
+            Focus = FVector2D(4.0, -14.0);
+            Zoom = 0.34;
+            CameraYawOffset = -18.0;
+            UpdateCamera(0.0f, true);
+            if (MortarSection && MortarSection->IsAlive())
+            {
+                LaunchMortarRound(FVector2D(22.0, -30.0), 0, Now);
+                LaunchMortarRound(FVector2D(26.0, -34.0), 1, Now + 0.45);
+            }
+            if (Charlie && Charlie->IsAlive() && Flint && Flint->IsAlive())
+            {
+                const FVector Rel = Charlie->GetActorLocation() + FVector(0.0, 0.0, 145.0);
+                LaunchHandGrenade(*Charlie, Rel, Flint->GetGroundPosition(), 0, Now, false);
+            }
+            if (Rover1 && Cinder && Cinder->IsAlive())
+            {
+                Rover1->OrderAttack(*Cinder);
+            }
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SHOWCASE_EVENT t=%.3f event=ACT3_3D_VFX"), CaptureTime);
+            CaptureStage = 5;
+        }
+        // Keep visible crisp tracer volleys flowing during Act 3 camera sweep
+        if (FMath::FloorToInt((CaptureTime - DeltaSeconds) * 2.0) != FMath::FloorToInt(CaptureTime * 2.0))
+        {
+            if (Charlie && Cinder && Charlie->IsAlive() && Cinder->IsAlive())
+            {
+                const FVector Mz = Charlie->GetActorLocation() + FVector(40.0, 0.0, 145.0);
+                const FVector Im = Cinder->GetActorLocation() + FVector(0.0, 0.0, 110.0);
+                ShotEffects.Add({Mz, Im, Now, ERiverfrontSide::Allied, ERiverfrontShotKind::Automatic, 0.22, true, false});
+            }
+            if (DShK && Bravo && DShK->IsAlive() && Bravo->IsAlive())
+            {
+                const FVector Mz = DShK->GetActorLocation() + FVector(-40.0, 0.0, 140.0);
+                const FVector Im = Bravo->GetActorLocation() + FVector(0.0, 0.0, 110.0);
+                ShotEffects.Add({Mz, Im, Now, ERiverfrontSide::Opfor, ERiverfrontShotKind::Automatic, 0.24, true, false});
+            }
+        }
+        const double T = FMath::Clamp((CaptureTime - 8.2) / 5.6, 0.0, 1.0);
+        Focus = FMath::Lerp(FVector2D(4.0, -14.0), FVector2D(18.0, -22.0), T);
+        CameraYawOffset = FMath::Lerp(-18.0, 12.0, T);
+        Zoom = 0.34;
+        UpdateCamera(DeltaSeconds, false);
+    }
+    // Act 4 (13.8 .. 18.8s): Directional Vehicle Armor (FRONT DEFLECT -> REAR PEN 2.0x)
+    else if (CaptureTime < 18.8)
+    {
+        if (CaptureStage < 6)
+        {
+            if (!Lancer || !Lancer->IsAlive())
+            {
+                Lancer = GetWorld()->SpawnActor<ARiverfrontUnit>();
+                if (Lancer)
+                {
+                    Lancer->Initialize(Environment, TEXT("LANCER 2"), FVector2D(60.0, -12.0), ERiverfrontUnitType::Armor, ERiverfrontSide::Opfor);
+                    Units.Add(Lancer);
+                }
+            }
+            const FVector2D TargetPos2D = (Lancer && Lancer->IsAlive()) ? Lancer->GetGroundPosition() : FVector2D(60.0, -12.0);
+            bLowAngle = true;
+            bFogOfWarEnabled = false;
+            Focus = TargetPos2D;
+            Zoom = 0.20;
+            CameraYawOffset = -32.0;
+            UpdateCamera(0.0f, true);
+            if (Lancer) SetSingleSelection(Lancer);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SHOWCASE_EVENT t=%.3f event=ACT4_ARMOR"), CaptureTime);
+            CaptureStage = 6;
+        }
+        ARiverfrontUnit* ArmorTarget = (Lancer && Lancer->IsAlive()) ? Lancer : FindByName(TEXT("LANCER 2"));
+        const FVector2D LancerPos = (ArmorTarget && ArmorTarget->IsAlive()) ? ArmorTarget->GetGroundPosition() : FVector2D(60.0, -12.0);
+        if (CaptureStage == 6 && CaptureTime >= 14.3 && ArmorTarget && ArmorTarget->IsAlive())
+        {
+            // Fire frontal small-arms burst from West directly into Lancer's front hull (180 deg facing West)
+            const FVector SrcWorld((LancerPos.X - 18.0) * Metre, LancerPos.Y * Metre, GetSurfaceZ(LancerPos - FVector2D(18.0, 0.0)) * Metre + 135.0);
+            const FVector DstWorld(LancerPos.X * Metre - 220.0, LancerPos.Y * Metre, GetSurfaceZ(LancerPos) * Metre + 135.0);
+            ShotEffects.Add({SrcWorld, DstWorld, Now, ERiverfrontSide::Allied, ERiverfrontShotKind::Automatic, 0.24, true, false});
+            ApplyCombatDamage(*ArmorTarget, Charlie ? Charlie : Alpha, 10, false, ERiverfrontDamageClass::SmallArms);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SHOWCASE_EVENT t=%.3f event=FRONT_DEFLECT"), CaptureTime);
+            CaptureStage = 7;
+        }
+        if (CaptureStage == 7 && CaptureTime >= 16.0 && ArmorTarget && ArmorTarget->IsAlive())
+        {
+            // Flanking AT4 shot from East-Northeast directly into Lancer's rear arc
+            const FVector2D RearSrc2D = LancerPos + FVector2D(14.0, 3.0);
+            const FVector MuzzlePos(RearSrc2D.X * Metre, RearSrc2D.Y * Metre, GetSurfaceZ(RearSrc2D) * Metre + 150.0);
+            const FVector VenturiPos = MuzzlePos + FVector(95.0, 18.0, 0.0);
+            const FVector TargetPos(LancerPos.X * Metre + 180.0, LancerPos.Y * Metre, GetSurfaceZ(LancerPos) * Metre + 135.0);
+            if (Alpha)
+            {
+                LaunchAT4(*Alpha, MuzzlePos, VenturiPos, TargetPos, 0, ArmorTarget, Now);
+            }
+            ApplyCombatDamage(*ArmorTarget, Alpha ? Alpha : Rover1, RiverfrontAT4ArmorDamage, true, ERiverfrontDamageClass::HeavyAntiArmor);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SHOWCASE_EVENT t=%.3f event=REAR_PEN_AT4"), CaptureTime);
+            CaptureStage = 8;
+        }
+        const double T = FMath::Clamp((CaptureTime - 13.8) / 5.0, 0.0, 1.0);
+        Focus = LancerPos;
+        Zoom = FMath::Lerp(0.20, 0.24, T);
+        CameraYawOffset = FMath::Lerp(-32.0, 55.0, T);
+        UpdateCamera(DeltaSeconds, false);
+    }
+    // Act 5 (18.8 .. 21.5s): Wide Combined-Arms Vista & Clean Exit
+    else
+    {
+        if (CaptureStage < 9)
+        {
+            bLowAngle = false;
+            bFogOfWarEnabled = false;
+            if (Alpha) SetSingleSelection(Alpha);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SHOWCASE_EVENT t=%.3f event=ACT5_OUTRO"), CaptureTime);
+            CaptureStage = 9;
+        }
+        const double T = FMath::Clamp((CaptureTime - 18.8) / 2.7, 0.0, 1.0);
+        Focus = FMath::Lerp(FVector2D(40.0, -12.0), FVector2D(14.0, -14.0), T);
+        Zoom = FMath::Lerp(0.42, 0.78, T);
+        CameraYawOffset += 5.0 * DeltaSeconds;
+        UpdateCamera(DeltaSeconds, false);
+    }
+
+    if (CaptureTime >= NextFrameCapture && !FScreenshotRequest::IsScreenshotRequested())
+    {
+        Capture(FString::Printf(TEXT("tactical-%04d"), FrameIndex++));
+        NextFrameCapture += 0.05;
+    }
+
+    if (CaptureTime >= 21.5)
+    {
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_TACTICAL_SHOWCASE_DONE frames=%d t=%.2f"), FrameIndex, CaptureTime);
+        CaptureStage = 99;
+        UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
     }
 }

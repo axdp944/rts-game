@@ -224,6 +224,7 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         CaptureDirectory = FPaths::ConvertRelativePathToFull(CaptureDirectory);
         IFileManager::Get().MakeDirectory(*CaptureDirectory, true);
         ParseProofFlags();
+        bFogOfWarEnabled = false;
         if (bCaptureTerrainProof)
         {
             bEncounterEnded = true;
@@ -233,6 +234,10 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         Shipment.TotalTravelTime = 6.5;
         Shipment.TimeRemaining = Shipment.TotalTravelTime;
     }
+    else if (IsSandboxMode())
+    {
+        bFogOfWarEnabled = false;
+    }
     UpdateCamera(0.0f, true);
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_INTERACTIVE units=%d soldiers=%d ammo=%d"), Units.Num(), SoldierCount, Shipment.AvailableAmmo);
 }
@@ -240,11 +245,20 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
 void ARiverfrontController::SetupInputComponent()
 {
     Super::SetupInputComponent();
-    InputComponent->BindKey(EKeys::One, IE_Pressed, this, &ARiverfrontController::HighAngle);
-    InputComponent->BindKey(EKeys::Two, IE_Pressed, this, &ARiverfrontController::LowAngle);
-    InputComponent->BindKey(EKeys::Three, IE_Pressed, this, &ARiverfrontController::MortarGeneral);
-    InputComponent->BindKey(EKeys::Four, IE_Pressed, this, &ARiverfrontController::MortarDirect);
-    InputComponent->BindKey(EKeys::Five, IE_Pressed, this, &ARiverfrontController::MortarAttached);
+    InputComponent->BindKey(EKeys::F1, IE_Pressed, this, &ARiverfrontController::HighAngle);
+    InputComponent->BindKey(EKeys::F2, IE_Pressed, this, &ARiverfrontController::LowAngle);
+    const FKey NumKeys[9] = {
+        EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five,
+        EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine
+    };
+    for (int32 Slot = 1; Slot <= 9; ++Slot)
+    {
+        FInputKeyBinding KeyBind(FInputChord(NumKeys[Slot - 1]), IE_Pressed);
+        KeyBind.KeyDelegate.GetDelegateForManualSet().BindUObject(this, &ARiverfrontController::HandleNumberKey, Slot);
+        InputComponent->KeyBindings.Add(MoveTemp(KeyBind));
+    }
+    InputComponent->BindKey(EKeys::O, IE_Pressed, this, &ARiverfrontController::ToggleAttackMoveOrderMode);
+    InputComponent->BindKey(EKeys::L, IE_Pressed, this, &ARiverfrontController::ToggleFogOfWar);
     InputComponent->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &ARiverfrontController::ZoomIn);
     InputComponent->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &ARiverfrontController::ZoomOut);
     InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ARiverfrontController::BeginSelectionDrag);
@@ -271,7 +285,7 @@ void ARiverfrontController::SetupInputComponent()
     InputComponent->BindKey(EKeys::Delete, IE_Pressed, this, &ARiverfrontController::DeleteSelectedSandboxUnit);
     InputComponent->BindKey(EKeys::BackSpace, IE_Pressed, this, &ARiverfrontController::DeleteSelectedSandboxUnit);
     InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &ARiverfrontController::CancelSandboxPlacement);
-    InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ARiverfrontController::RotateSandboxPropOrientation);
+    InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ARiverfrontController::HandleSpaceBar);
 }
 
 void ARiverfrontController::HighAngle()
@@ -778,7 +792,7 @@ ARiverfrontUnit* ARiverfrontController::FindUnitAtCursor() const
     for (ARiverfrontUnit* Unit : Units)
     {
         FVector2D Point;
-        if (!Unit->IsAlive() || Unit->IsEmbarked() || !ProjectWorldLocationToScreen(Unit->MarkerPosition(), Point))
+        if (!Unit->IsAlive() || Unit->IsEmbarked() || !IsUnitSpottedForPlayer(*Unit) || !ProjectWorldLocationToScreen(Unit->MarkerPosition(), Point))
         {
             continue;
         }
@@ -827,8 +841,9 @@ bool ARiverfrontController::IsExitButtonHovered() const
     int32 Width = 0;
     int32 Height = 0;
     GetViewportSize(Width, Height);
-    return Width > 105 && Height > 107
-        && GetMousePosition(Mouse.X, Mouse.Y) && ExitButtonBounds(Width).IsInsideOrOn(Mouse);
+    const double S = ComputeHudScale(Width, Height);
+    return Width > 105.0 * S && Height > 107.0 * S
+        && GetMousePosition(Mouse.X, Mouse.Y) && ExitButtonBounds(Width, Height).IsInsideOrOn(Mouse);
 }
 
 bool ARiverfrontController::IsMapSwitchButtonHovered() const
@@ -837,8 +852,9 @@ bool ARiverfrontController::IsMapSwitchButtonHovered() const
     int32 Width = 0;
     int32 Height = 0;
     GetViewportSize(Width, Height);
-    return Width > 227 && Height > 107
-        && GetMousePosition(Mouse.X, Mouse.Y) && MapSwitchButtonBounds(Width).IsInsideOrOn(Mouse);
+    const double S = ComputeHudScale(Width, Height);
+    return Width > 227.0 * S && Height > 107.0 * S
+        && GetMousePosition(Mouse.X, Mouse.Y) && MapSwitchButtonBounds(Width, Height).IsInsideOrOn(Mouse);
 }
 
 bool ARiverfrontController::IsHudToggleButtonHovered() const
@@ -847,10 +863,11 @@ bool ARiverfrontController::IsHudToggleButtonHovered() const
     int32 Width = 0;
     int32 Height = 0;
     GetViewportSize(Width, Height);
-    const int32 MinW = bHudCollapsed ? 114 : 349;
-    const int32 MinH = bHudCollapsed ? 44 : 107;
+    const double S = ComputeHudScale(Width, Height);
+    const double MinW = (bHudCollapsed ? 114.0 : 349.0) * S;
+    const double MinH = (bHudCollapsed ? 44.0 : 107.0) * S;
     return Width > MinW && Height > MinH
-        && GetMousePosition(Mouse.X, Mouse.Y) && HudToggleButtonBounds(Width, bHudCollapsed).IsInsideOrOn(Mouse);
+        && GetMousePosition(Mouse.X, Mouse.Y) && HudToggleButtonBounds(Width, Height, bHudCollapsed).IsInsideOrOn(Mouse);
 }
 
 void ARiverfrontController::ToggleHudCollapsed()
@@ -1107,6 +1124,25 @@ void ARiverfrontController::BeginSelectionDrag()
         SwitchMap();
         return;
     }
+    if (!bOperational && !bHudCollapsed && TryGetMinimapWorldPoint(Focus))
+    {
+        return;
+    }
+    if (!bOperational && bAttackMoveOrderMode && Selected)
+    {
+        FVector2D Ground;
+        if (GetGroundPointAtCursor(Ground))
+        {
+            PruneInvalidSelections();
+            for (ARiverfrontUnit* U : SelectedUnits)
+            {
+                if (U && U->IsAlive()) U->OrderAttackMove(Ground);
+            }
+            Notice = FString::Printf(TEXT("Attack-move ordered (%.0f, %.0f)"), Ground.X, Ground.Y);
+        }
+        bAttackMoveOrderMode = false;
+        return;
+    }
     if (!bOperational && !bHudCollapsed)
     {
         int32 AcctWIA = 0, AcctEvac = 0, AcctKIA = 0, AcctCap = 0;
@@ -1121,7 +1157,7 @@ void ARiverfrontController::BeginSelectionDrag()
         {
             for (int32 b = 0; b < 4; ++b)
             {
-                if (CommanderSupportButtonBounds(Width, b, SupportTopY).IsInsideOrOn(Mouse))
+                if (CommanderSupportButtonBounds(Width, Height, b, SupportTopY).IsInsideOrOn(Mouse))
                 {
                     if (b == 0) CallCasevacSupport();
                     else if (b == 1) CallQRFSupport();
@@ -1158,23 +1194,26 @@ void ARiverfrontController::BeginSelectionDrag()
         int32 Width = 0, Height = 0;
         GetViewportSize(Width, Height);
         const double PanelOffset = IsInspectingSquad() ? 114.0 : 96.0;
-        const bool bPostureBtn = Selected->GetSide() == ERiverfrontSide::Allied
-            && (PostureButtonBounds(Height, PanelOffset, 0).IsInsideOrOn(Mouse)
-                || PostureButtonBounds(Height, PanelOffset, 1).IsInsideOrOn(Mouse)
-                || FireAndManeuverButtonBounds(Height, PanelOffset).IsInsideOrOn(Mouse)
-                || PostureSectionBounds(Height, PanelOffset).IsInsideOrOn(Mouse)
-                || ActionSectionBounds(Height, PanelOffset).IsInsideOrOn(Mouse));
-        if (GetMousePosition(Mouse.X, Mouse.Y) && (FragButtonBounds(Height).IsInsideOrOn(Mouse)
-            || SmokeButtonBounds(Height).IsInsideOrOn(Mouse)
-            || SuppressButtonBounds(Height).IsInsideOrOn(Mouse)
-            || (Selected->GetSide() == ERiverfrontSide::Allied && AT4ButtonBounds(Height).IsInsideOrOn(Mouse))
-            || BoundButtonBounds(Height).IsInsideOrOn(Mouse)
-            || (Selected->HasWoundedSoldiers() && AidButtonBounds(Height).IsInsideOrOn(Mouse))
-            || FoxholeButtonBounds(Height).IsInsideOrOn(Mouse)
-            || bPostureBtn))
+        if (GetMousePosition(Mouse.X, Mouse.Y))
         {
-            SelectUnit();
-            return;
+            const bool bPostureBtn = Selected->GetSide() == ERiverfrontSide::Allied
+                && (PostureButtonBounds(Width, Height, PanelOffset, 0).IsInsideOrOn(Mouse)
+                    || PostureButtonBounds(Width, Height, PanelOffset, 1).IsInsideOrOn(Mouse)
+                    || FireAndManeuverButtonBounds(Width, Height, PanelOffset).IsInsideOrOn(Mouse)
+                    || PostureSectionBounds(Width, Height, PanelOffset).IsInsideOrOn(Mouse)
+                    || ActionSectionBounds(Width, Height, PanelOffset).IsInsideOrOn(Mouse));
+            if (FragButtonBounds(Width, Height).IsInsideOrOn(Mouse)
+                || SmokeButtonBounds(Width, Height).IsInsideOrOn(Mouse)
+                || SuppressButtonBounds(Width, Height).IsInsideOrOn(Mouse)
+                || (Selected->GetSide() == ERiverfrontSide::Allied && AT4ButtonBounds(Width, Height).IsInsideOrOn(Mouse))
+                || BoundButtonBounds(Width, Height).IsInsideOrOn(Mouse)
+                || (Selected->HasWoundedSoldiers() && AidButtonBounds(Width, Height).IsInsideOrOn(Mouse))
+                || FoxholeButtonBounds(Width, Height).IsInsideOrOn(Mouse)
+                || bPostureBtn)
+            {
+                SelectUnit();
+                return;
+            }
         }
         if (bAT4OrderMode || bSuppressOrderMode || bSmokeOrderMode || bFragOrderMode || bBoundOrderMode)
         {
@@ -1191,7 +1230,7 @@ void ARiverfrontController::BeginSelectionDrag()
         {
             for (int32 Mode = 0; Mode < 3; ++Mode)
             {
-                if (MortarModeBounds(Height, Mode).IsInsideOrOn(Mouse))
+                if (MortarModeBounds(Width, Height, Mode).IsInsideOrOn(Mouse))
                 {
                     SelectMortarMode(static_cast<ERiverfrontMortarMode>(Mode));
                     return;
@@ -1396,7 +1435,7 @@ void ARiverfrontController::SelectUnit()
         {
             for (int32 b = 0; b < 4; ++b)
             {
-                if (CommanderSupportButtonBounds(Width, b, SupportTopY).IsInsideOrOn(Mouse))
+                if (CommanderSupportButtonBounds(Width, Height, b, SupportTopY).IsInsideOrOn(Mouse))
                 {
                     if (b == 0) CallCasevacSupport();
                     else if (b == 1) CallQRFSupport();
@@ -1487,37 +1526,37 @@ void ARiverfrontController::SelectUnit()
         FVector2D Mouse;
         int32 Width = 0, Height = 0;
         GetViewportSize(Width, Height);
-        if (GetMousePosition(Mouse.X, Mouse.Y) && FragButtonBounds(Height).IsInsideOrOn(Mouse))
+        if (GetMousePosition(Mouse.X, Mouse.Y) && FragButtonBounds(Width, Height).IsInsideOrOn(Mouse))
         {
             ToggleFragOrderMode();
             return;
         }
-        if (GetMousePosition(Mouse.X, Mouse.Y) && SmokeButtonBounds(Height).IsInsideOrOn(Mouse))
+        if (GetMousePosition(Mouse.X, Mouse.Y) && SmokeButtonBounds(Width, Height).IsInsideOrOn(Mouse))
         {
             ToggleSmokeOrderMode();
             return;
         }
-        if (GetMousePosition(Mouse.X, Mouse.Y) && SuppressButtonBounds(Height).IsInsideOrOn(Mouse))
+        if (GetMousePosition(Mouse.X, Mouse.Y) && SuppressButtonBounds(Width, Height).IsInsideOrOn(Mouse))
         {
             ToggleSuppressOrderMode();
             return;
         }
-        if (Selected->GetSide() == ERiverfrontSide::Allied && GetMousePosition(Mouse.X, Mouse.Y) && AT4ButtonBounds(Height).IsInsideOrOn(Mouse))
+        if (Selected->GetSide() == ERiverfrontSide::Allied && GetMousePosition(Mouse.X, Mouse.Y) && AT4ButtonBounds(Width, Height).IsInsideOrOn(Mouse))
         {
             ToggleAT4OrderMode();
             return;
         }
-        if (GetMousePosition(Mouse.X, Mouse.Y) && BoundButtonBounds(Height).IsInsideOrOn(Mouse))
+        if (GetMousePosition(Mouse.X, Mouse.Y) && BoundButtonBounds(Width, Height).IsInsideOrOn(Mouse))
         {
             ToggleBoundOrderMode();
             return;
         }
-        if (Selected->HasWoundedSoldiers() && GetMousePosition(Mouse.X, Mouse.Y) && AidButtonBounds(Height).IsInsideOrOn(Mouse))
+        if (Selected->HasWoundedSoldiers() && GetMousePosition(Mouse.X, Mouse.Y) && AidButtonBounds(Width, Height).IsInsideOrOn(Mouse))
         {
             OrderSelectedBuddyAid();
             return;
         }
-        if (GetMousePosition(Mouse.X, Mouse.Y) && FoxholeButtonBounds(Height).IsInsideOrOn(Mouse))
+        if (GetMousePosition(Mouse.X, Mouse.Y) && FoxholeButtonBounds(Width, Height).IsInsideOrOn(Mouse))
         {
             OrderSelectedDigFoxhole();
             return;
@@ -1531,13 +1570,13 @@ void ARiverfrontController::SelectUnit()
             };
             for (int32 p = 0; p < 2; ++p)
             {
-                if (PostureButtonBounds(Height, PanelOffset, p).IsInsideOrOn(Mouse))
+                if (PostureButtonBounds(Width, Height, PanelOffset, p).IsInsideOrOn(Mouse))
                 {
                     SetSelectedAttackPosture(PostureOpts[p]);
                     return;
                 }
             }
-            if (FireAndManeuverButtonBounds(Height, PanelOffset).IsInsideOrOn(Mouse))
+            if (FireAndManeuverButtonBounds(Width, Height, PanelOffset).IsInsideOrOn(Mouse))
             {
                 InvokeSelectedFireAndManeuver();
                 return;
@@ -1628,7 +1667,7 @@ void ARiverfrontController::SelectUnit()
         {
             for (int32 Mode = 0; Mode < 3; ++Mode)
             {
-                if (MortarModeBounds(Height, Mode).IsInsideOrOn(Mouse))
+                if (MortarModeBounds(Width, Height, Mode).IsInsideOrOn(Mouse))
                 {
                     SelectMortarMode(static_cast<ERiverfrontMortarMode>(Mode));
                     return;
@@ -1693,6 +1732,33 @@ void ARiverfrontController::OrderAtCursor()
     if (bOperational || bEncounterEnded || !Selected || IsHudToggleButtonHovered()
         || (!bHudCollapsed && (IsExitButtonHovered() || IsMapSwitchButtonHovered() || IsSandboxUIHovered())))
     {
+        return;
+    }
+    FVector2D MinimapWorld;
+    if (!bHudCollapsed && TryGetMinimapWorldPoint(MinimapWorld))
+    {
+        if (bAttackMoveOrderMode)
+        {
+            PruneInvalidSelections();
+            for (ARiverfrontUnit* U : SelectedUnits)
+            {
+                if (U && U->IsAlive()) U->OrderAttackMove(MinimapWorld);
+            }
+            bAttackMoveOrderMode = false;
+            Notice = TEXT("Attack-move ordered via minimap");
+        }
+        else if (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift))
+        {
+            for (ARiverfrontUnit* U : SelectedUnits)
+            {
+                if (U && U->IsAlive()) U->QueueMove(MinimapWorld);
+            }
+            Notice = TEXT("Waypoint queued via minimap");
+        }
+        else
+        {
+            IssueMove(MinimapWorld);
+        }
         return;
     }
     if (bFragOrderMode && Selected->IsInfantry())
@@ -1773,8 +1839,28 @@ void ARiverfrontController::OrderAtCursor()
     {
         return;
     }
+    if (bAttackMoveOrderMode)
+    {
+        PruneInvalidSelections();
+        for (ARiverfrontUnit* U : SelectedUnits)
+        {
+            if (U && U->IsAlive()) U->OrderAttackMove(Ground);
+        }
+        bAttackMoveOrderMode = false;
+        Notice = TEXT("Attack-move ordered");
+        return;
+    }
     if (bFireRequest)
     {
+        if (Selected->IsInfantry() && (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift)))
+        {
+            for (ARiverfrontUnit* U : SelectedUnits)
+            {
+                if (U && U->IsAlive()) U->QueueMove(Ground);
+            }
+            Notice = TEXT("Waypoint queued");
+            return;
+        }
         RequestMortarFire(Ground, Selected->IsInfantry() ? Selected.Get() : nullptr);
     }
     else
@@ -2374,7 +2460,7 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
     {
         return;
     }
-    if (Shipment.Advance(DeltaSeconds))
+    if (Shipment.Advance(bTacticalPaused ? 0.0 : DeltaSeconds))
     {
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SHIPMENT_DELIVERED recipient=ALPHA ammo=%d"), Shipment.AvailableAmmo);
     }
@@ -2399,11 +2485,12 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
     TickCombat();
     RunCapture(DeltaSeconds);
     if (!(bCaptureCASQRFProof && bCASChaseCamInit && CASMission.Apache.IsValid() && CASMission.Apache->IsAlive())
-        && !bCaptureTerrainProof)
+        && !bCaptureTerrainProof && !bCaptureTacticalShowcase)
     {
         UpdateCamera(DeltaSeconds);
     }
     UpdateAtmosphericDistanceCulling(GetWorld()->GetTimeSeconds());
+    UpdateFogOfWar(GetWorld()->GetTimeSeconds());
 
     if (bDraggingSelection)
     {
@@ -2483,5 +2570,241 @@ void ARiverfrontController::UpdateAtmosphericDistanceCulling(double Now)
             }
         }
     }
+}
+
+void ARiverfrontController::UpdateFogOfWar(double Now)
+{
+    if (!bFogOfWarEnabled || !Environment)
+    {
+        for (ARiverfrontUnit* Unit : Units)
+        {
+            if (Unit && Unit->GetSide() == ERiverfrontSide::Opfor)
+            {
+                Unit->SetActorHiddenInGame(false);
+            }
+        }
+        return;
+    }
+
+    for (ARiverfrontUnit* Opfor : Units)
+    {
+        if (!Opfor || !Opfor->IsAlive() || Opfor->GetSide() != ERiverfrontSide::Opfor || Opfor->IsEmbarked())
+        {
+            continue;
+        }
+        bool bSpotted = false;
+        const FVector2D OpPos = Opfor->GetGroundPosition();
+        const double OpEye = Opfor->IsAircraft()
+            ? FMath::Max(12.0, Opfor->GetActorLocation().Z / Metre - Environment->SurfaceZ(OpPos))
+            : (Opfor->IsVehicle() ? 2.2 : 1.65);
+
+        for (const ARiverfrontUnit* Allied : Units)
+        {
+            if (!Allied || !Allied->IsAlive() || Allied->GetSide() != ERiverfrontSide::Allied || Allied->IsEmbarked())
+            {
+                continue;
+            }
+            const FVector2D AlPos = Allied->GetGroundPosition();
+            const double Dist = FVector2D::Distance(AlPos, OpPos);
+            const bool bRecentlyFired = Opfor->IsRecentlyFiring(Now) && Dist <= 360.0;
+            const double SightRange = Allied->IsAircraft()
+                ? 380.0
+                : FMath::Max(Allied->GetCombatRange() * 1.15, 220.0);
+            if (!bRecentlyFired && Dist > SightRange)
+            {
+                continue;
+            }
+            if (!bRecentlyFired && Environment->IsLineBlockedBySmoke(AlPos, OpPos) && Dist > 32.0 && !Opfor->IsMoving())
+            {
+                continue;
+            }
+            if (!bRecentlyFired && Opfor->IsInfantry())
+            {
+                ERiverfrontConcealmentType ConcType = ERiverfrontConcealmentType::TallGrass;
+                float DetectMult = 1.0f;
+                float UnusedAim = 1.0f;
+                if (Environment->EvaluateConcealment(OpPos, ConcType, DetectMult, UnusedAim))
+                {
+                    if (Allied->IsAircraft() && ConcType == ERiverfrontConcealmentType::WoodlandCopse)
+                    {
+                        DetectMult = FMath::Min(DetectMult, 0.40f);
+                    }
+                    if (Dist > SightRange * static_cast<double>(DetectMult))
+                    {
+                        continue;
+                    }
+                }
+            }
+            const double AlEye = Allied->IsAircraft()
+                ? FMath::Max(12.0, Allied->GetActorLocation().Z / Metre - Environment->SurfaceZ(AlPos))
+                : (Allied->IsVehicle() ? 2.2 : 1.65);
+            if (bRecentlyFired || Environment->HasClearShot(AlPos, OpPos, AlEye, OpEye))
+            {
+                bSpotted = true;
+                break;
+            }
+        }
+
+        FRiverfrontIntelContact& Contact = EnemyIntel.FindOrAdd(Opfor);
+        if (bSpotted)
+        {
+            Contact.bCurrentlySpotted = true;
+            Contact.LastKnownPos = OpPos;
+            Contact.LastSeenAt = Now;
+            Opfor->SetActorHiddenInGame(false);
+        }
+        else if (Now - Contact.LastSeenAt > 1.5)
+        {
+            Contact.bCurrentlySpotted = false;
+            Opfor->SetActorHiddenInGame(true);
+        }
+    }
+}
+
+void ARiverfrontController::ToggleFogOfWar()
+{
+    bFogOfWarEnabled = !bFogOfWarEnabled;
+    if (!bFogOfWarEnabled)
+    {
+        for (ARiverfrontUnit* Unit : Units)
+        {
+            if (Unit && Unit->GetSide() == ERiverfrontSide::Opfor)
+            {
+                Unit->SetActorHiddenInGame(false);
+            }
+        }
+    }
+    Notice = bFogOfWarEnabled ? TEXT("Fog of War ENABLED") : TEXT("Fog of War DISABLED");
+}
+
+bool ARiverfrontController::IsUnitSpottedForPlayer(const ARiverfrontUnit& Unit) const
+{
+    if (!bFogOfWarEnabled || Unit.GetSide() == ERiverfrontSide::Allied || !Unit.IsAlive())
+    {
+        return true;
+    }
+    if (const FRiverfrontIntelContact* Contact = EnemyIntel.Find(&Unit))
+    {
+        return Contact->bCurrentlySpotted;
+    }
+    return false;
+}
+
+void ARiverfrontController::HandleSpaceBar()
+{
+    if (IsSandboxMode() && (bSandboxPlacingWall || bSandboxPlacingConcealment))
+    {
+        RotateSandboxPropOrientation();
+        return;
+    }
+    if (bBoardMenu || bOperational || !CaptureDirectory.IsEmpty())
+    {
+        return;
+    }
+    bTacticalPaused = !bTacticalPaused;
+    Notice = bTacticalPaused ? TEXT("Tactical Pause ON (Space to resume)") : TEXT("Resumed");
+}
+
+void ARiverfrontController::HandleNumberKey(int32 Slot)
+{
+    if (Slot < 1 || Slot > 9)
+    {
+        return;
+    }
+    const int32 Idx = Slot - 1;
+    const bool bCtrl = IsInputKeyDown(EKeys::LeftControl) || IsInputKeyDown(EKeys::RightControl);
+    if (bCtrl)
+    {
+        PruneInvalidSelections();
+        ControlGroups[Idx].Reset();
+        for (ARiverfrontUnit* U : SelectedUnits)
+        {
+            if (U && U->IsAlive())
+            {
+                ControlGroups[Idx].Add(U);
+            }
+        }
+        Notice = FString::Printf(TEXT("Control Group %d assigned (%d units)"), Slot, ControlGroups[Idx].Num());
+        return;
+    }
+
+    // Recall non-empty control group (double-tap centers camera)
+    TArray<ARiverfrontUnit*> AliveGroup;
+    for (const TWeakObjectPtr<ARiverfrontUnit>& Weak : ControlGroups[Idx])
+    {
+        if (ARiverfrontUnit* U = Weak.Get(); U && U->IsAlive() && !U->IsEmbarked())
+        {
+            AliveGroup.Add(U);
+        }
+    }
+    if (!AliveGroup.IsEmpty())
+    {
+        const double RealNow = FPlatformTime::Seconds();
+        const bool bDoubleTap = (LastRecalledControlGroup == Slot && (RealNow - LastControlGroupRecallAt) <= 0.40);
+        LastRecalledControlGroup = Slot;
+        LastControlGroupRecallAt = RealNow;
+        SetMultiSelection(AliveGroup);
+        if (bDoubleTap)
+        {
+            FVector2D Avg = FVector2D::ZeroVector;
+            for (const ARiverfrontUnit* U : AliveGroup) Avg += U->GetGroundPosition();
+            Focus = Avg / double(AliveGroup.Num());
+        }
+        Notice = FString::Printf(TEXT("Control Group %d selected"), Slot);
+        return;
+    }
+
+    // Backward-compatible fallbacks when control group slot is empty
+    if (Slot == 1) HighAngle();
+    else if (Slot == 2) LowAngle();
+    else if (Slot == 3) MortarGeneral();
+    else if (Slot == 4) MortarDirect();
+    else if (Slot == 5) MortarAttached();
+}
+
+void ARiverfrontController::ToggleAttackMoveOrderMode()
+{
+    if (bBoardMenu || bOperational || bEncounterEnded || !Selected)
+    {
+        bAttackMoveOrderMode = false;
+        return;
+    }
+    bAttackMoveOrderMode = !bAttackMoveOrderMode;
+    Notice = bAttackMoveOrderMode ? TEXT("Attack-Move: click target ground or minimap (Esc cancels)") : TEXT("");
+}
+
+bool ARiverfrontController::IsMinimapHovered() const
+{
+    if (bBoardMenu || bOperational || bHudCollapsed)
+    {
+        return false;
+    }
+    int32 Width = 0, Height = 0;
+    GetViewportSize(Width, Height);
+    FVector2D Mouse;
+    return Width > 880 && Height > 360 && GetMousePosition(Mouse.X, Mouse.Y)
+        && MinimapBounds(Width, Height).IsInsideOrOn(Mouse);
+}
+
+bool ARiverfrontController::TryGetMinimapWorldPoint(FVector2D& OutWorld) const
+{
+    if (!Environment || bBoardMenu || bOperational || bHudCollapsed)
+    {
+        return false;
+    }
+    int32 Width = 0, Height = 0;
+    GetViewportSize(Width, Height);
+    FVector2D Mouse;
+    if (Width <= 880 || Height <= 360 || !GetMousePosition(Mouse.X, Mouse.Y))
+    {
+        return false;
+    }
+    const FBox2D MapRect = MinimapBounds(Width, Height);
+    if (!MapRect.IsInsideOrOn(Mouse))
+    {
+        return false;
+    }
+    OutWorld = MinimapScreenToWorld(Mouse, Environment->GetPlayableBounds(), MapRect);
+    return true;
 }
 

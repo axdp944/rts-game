@@ -336,7 +336,7 @@ void ARiverfrontController::RotateSandboxPropOrientation()
 
 void ARiverfrontController::CancelSandboxPlacement()
 {
-    if (bSandboxPlacing || bSandboxPlacingWall || bSandboxPlacingConcealment || bBoundOrderMode || bFragOrderMode || bSmokeOrderMode || bSuppressOrderMode || bAT4OrderMode || bCASZoneOrderMode)
+    if (bSandboxPlacing || bSandboxPlacingWall || bSandboxPlacingConcealment || bBoundOrderMode || bFragOrderMode || bSmokeOrderMode || bSuppressOrderMode || bAT4OrderMode || bCASZoneOrderMode || bAttackMoveOrderMode)
     {
         bSandboxPlacing = false;
         bSandboxPlacingWall = false;
@@ -347,6 +347,7 @@ void ARiverfrontController::CancelSandboxPlacement()
         bSuppressOrderMode = false;
         bAT4OrderMode = false;
         bCASZoneOrderMode = false;
+        bAttackMoveOrderMode = false;
         Notice.Reset();
     }
 }

@@ -7,6 +7,7 @@
 #include "EngineUtils.h"
 #include "RiverfrontAtmosphericFog.h"
 #include "RiverfrontEnvironment.h"
+#include "RiverfrontGame.h"
 #include "RiverfrontNavigation.h"
 #include "RiverfrontUnitSpec.h"
 
@@ -30,6 +31,10 @@ void ARiverfrontUnit::Initialize(ARiverfrontEnvironment* InEnvironment, FString 
     ERiverfrontUnitType InType, ERiverfrontSide InSide)
 {
     Environment = InEnvironment;
+    if (Environment)
+    {
+        Environment->RegisterUnit(this);
+    }
     Callsign = MoveTemp(Name);
     GroundPosition = Position;
     PatrolHome = Position;
@@ -97,6 +102,15 @@ void ARiverfrontUnit::Initialize(ARiverfrontEnvironment* InEnvironment, FString 
         BuildSoldier(Roster[Index], Index);
     }
     AnimateSquad(GetWorld()->GetTimeSeconds(), 0.25f, false);
+}
+
+void ARiverfrontUnit::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    if (Environment)
+    {
+        Environment->UnregisterUnit(this);
+    }
+    Super::EndPlay(EndPlayReason);
 }
 
 void ARiverfrontUnit::BuildMortar()
@@ -289,6 +303,31 @@ bool ARiverfrontUnit::OrderMove(FVector2D Destination)
     return true;
 }
 
+bool ARiverfrontUnit::QueueMove(FVector2D Destination)
+{
+    if (!IsAlive())
+    {
+        return false;
+    }
+    if (!IsMoving())
+    {
+        return OrderMove(Destination);
+    }
+    QueuedWaypoints.Add(Destination);
+    return true;
+}
+
+bool ARiverfrontUnit::OrderAttackMove(FVector2D Destination)
+{
+    if (!OrderMove(Destination))
+    {
+        return false;
+    }
+    bAttackMoveActive = true;
+    AttackMoveDestination = Destination;
+    return true;
+}
+
 bool ARiverfrontUnit::OrderMoveToCover(FVector2D Destination, FVector2D FacingDir, bool bNaturalCover)
 {
     if (!IsAlive())
@@ -302,10 +341,14 @@ bool ARiverfrontUnit::OrderMoveToCover(FVector2D Destination, FVector2D FacingDi
     {
         auto IsCommitted = [&](FVector2D Center)
         {
-            for (TActorIterator<ARiverfrontUnit> It(GetWorld()); It; ++It)
+            if (!Environment)
             {
-                const ARiverfrontUnit* Other = *It;
-                if (Other == this || Other->Side != Side || !Other->IsInfantry()
+                return false;
+            }
+            for (const TWeakObjectPtr<ARiverfrontUnit>& WeakOther : Environment->GetRegisteredUnits())
+            {
+                const ARiverfrontUnit* Other = WeakOther.Get();
+                if (!Other || Other == this || Other->Side != Side || !Other->IsInfantry()
                     || !Other->IsAlive() || Other->IsEmbarked()) continue;
                 if (Other->Path.IsValidIndex(Other->NextPoint))
                 {
@@ -1370,6 +1413,13 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
         return;
     }
     const double Now = GetWorld()->GetTimeSeconds();
+    if (const ARiverfrontController* PC = GetWorld() ? Cast<ARiverfrontController>(GetWorld()->GetFirstPlayerController()) : nullptr)
+    {
+        if (PC->IsTacticalPaused())
+        {
+            return;
+        }
+    }
     if (!IsAlive())
     {
         // Keep burning Technical wrecks & flying/settling ragdoll crew animated for 18 s post-defeat!
@@ -1387,6 +1437,21 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
             SetActorTickEnabled(false);
         }
         return;
+    }
+    if (!IsMoving() && !QueuedWaypoints.IsEmpty() && !bRenderingAid && !bDiggingFoxhole)
+    {
+        TArray<FVector2D> Remaining = MoveTemp(QueuedWaypoints);
+        QueuedWaypoints.Reset();
+        const FVector2D NextWp = Remaining[0];
+        Remaining.RemoveAt(0);
+        const bool bWasAttackMove = bAttackMoveActive;
+        const FVector2D SavedAttackDest = AttackMoveDestination;
+        if (OrderMove(NextWp))
+        {
+            QueuedWaypoints = MoveTemp(Remaining);
+            bAttackMoveActive = bWasAttackMove;
+            AttackMoveDestination = SavedAttackDest;
+        }
     }
     if (bDiggingFoxhole)
     {
@@ -2335,6 +2400,8 @@ void ARiverfrontUnit::StopMoving()
 {
     Path.Reset();
     NextPoint = 0;
+    QueuedWaypoints.Reset();
+    bAttackMoveActive = false;
     bBoundingOverwatch = false;
     bBoundTeamMoving = false;
     if (!bFlankTeamSplit)
@@ -3199,19 +3266,32 @@ bool ARiverfrontUnit::CanFireFrom(FVector2D From, const ARiverfrontUnit& Target)
             return false;
         }
     }
+    auto EyeOffsetM = [this](const ARiverfrontUnit& U, FVector2D Pos) -> double
+    {
+        if (U.IsAircraft())
+        {
+            return FMath::Max(12.0, U.GetActorLocation().Z / Centimeters - Environment->SurfaceZ(Pos));
+        }
+        return U.IsVehicle() ? 2.2 : 1.65;
+    };
+    const double SrcEye = EyeOffsetM(*this, From);
+    const double TgtEye = EyeOffsetM(Target, Target.GroundPosition);
+
     if ((IsDShK() || IsTechnical()) && Target.IsAircraft())
     {
         // Unstabilized iron-sighted 12.7 mm DShK AA effective range against fast-moving aircraft is <= 95 units (190 m tactical)
         const double EffectiveAARange = FMath::Min(static_cast<double>(Combat.Range), 95.0);
-        return FVector2D::DistSquared(From, Target.GroundPosition) <= FMath::Square(EffectiveAARange);
+        return FVector2D::DistSquared(From, Target.GroundPosition) <= FMath::Square(EffectiveAARange)
+            && Environment->HasClearShot(From, Target.GroundPosition, SrcEye, TgtEye);
     }
     if (IsAircraft())
     {
-        return FVector2D::DistSquared(From, Target.GroundPosition) <= FMath::Square(Combat.Range);
+        return FVector2D::DistSquared(From, Target.GroundPosition) <= FMath::Square(Combat.Range)
+            && Environment->HasClearShot(From, Target.GroundPosition, SrcEye, TgtEye);
     }
     // Smoke degrades accuracy in ApplyCombatDamage rather than acting as a bulletproof wall — infantry CAN shoot through smoke!
     return FVector2D::DistSquared(From, Target.GroundPosition) <= FMath::Square(Combat.Range)
-        && Environment->HasClearShot(From, Target.GroundPosition);
+        && Environment->HasClearShot(From, Target.GroundPosition, SrcEye, TgtEye);
 }
 
 void ARiverfrontUnit::AdvanceAttack(double Now)

@@ -236,6 +236,13 @@ enum class ERiverfrontSquadVoiceMood : uint8
     UnderPressure  // Prioritized when taking casualties, suppressed, or recently damaged
 };
 
+struct FRiverfrontIntelContact
+{
+    FVector2D LastKnownPos = FVector2D::ZeroVector;
+    double LastSeenAt = -100.0;
+    bool bCurrentlySpotted = false;
+};
+
 UCLASS()
 class ARiverfrontController : public APlayerController
 {
@@ -297,6 +304,19 @@ public:
     bool IsCQCShowcaseCapture() const { return bCaptureCQCShowcase || bCaptureRescueProof; }
     bool IsCASQRFProofCapture() const { return bCaptureCASQRFProof; }
     bool IsTerrainProofCapture() const { return bCaptureTerrainProof; }
+    bool IsAudioSyncCapture() const { return bCaptureOrdnance || bCaptureCASQRFProof || bCaptureTerrainProof || bCaptureTacticalShowcase || IsCQCShowcaseCapture(); }
+    void UpdateFogOfWar(double Now);
+    void ToggleFogOfWar();
+    bool IsFogOfWarEnabled() const { return bFogOfWarEnabled; }
+    bool IsUnitSpottedForPlayer(const ARiverfrontUnit& Unit) const;
+    const TMap<TWeakObjectPtr<const ARiverfrontUnit>, FRiverfrontIntelContact>& GetEnemyIntel() const { return EnemyIntel; }
+    bool IsTacticalPaused() const { return bTacticalPaused; }
+    void HandleSpaceBar();
+    void HandleNumberKey(int32 Slot);
+    void ToggleAttackMoveOrderMode();
+    bool IsAttackMoveOrderMode() const { return bAttackMoveOrderMode; }
+    bool TryGetMinimapWorldPoint(FVector2D& OutWorld) const;
+    bool IsMinimapHovered() const;
     const FRiverfrontDistanceCullStats& GetDistanceCullStats() const { return LastDistanceCullStats; }
     double GetSandboxSize() const;
     bool IsSandboxAIEnabled() const { return bSandboxAIEnabled; }
@@ -427,6 +447,8 @@ private:
     void TickMeleeCombat(double Now);
     void RunCASQRFProofCapture();
     void RunTerrainProofCapture();
+    void RunTacticalShowcaseCapture(float DeltaSeconds);
+    void RunPerfBenchCapture(float DeltaSeconds);
     void ParseProofFlags();
     void UpdateAtmosphericDistanceCulling(double Now);
     void EmitMeleeBark(const FVector& WorldPosCm, const FString& Text, FLinearColor Color, double Now, double Duration = 2.0);
@@ -721,6 +743,9 @@ private:
     bool bCaptureRescueProof = false;
     bool bCaptureCASQRFProof = false;
     bool bCaptureTerrainProof = false;
+    bool bCaptureTacticalShowcase = false;
+    bool bCapturePerfBench = false;
+    TArray<double> PerfBenchSamplesMs;
     bool bOppositionAlerted = false;
     bool bEncounterEnded = false;
     bool bBoundOrderMode = false;
@@ -729,6 +754,13 @@ private:
     bool bSuppressOrderMode = false;
     bool bAT4OrderMode = false;
     bool bCASZoneOrderMode = false;
+    bool bAttackMoveOrderMode = false;
+    bool bTacticalPaused = false;
+    bool bFogOfWarEnabled = true;
+    TMap<TWeakObjectPtr<const ARiverfrontUnit>, FRiverfrontIntelContact> EnemyIntel;
+    TArray<TWeakObjectPtr<ARiverfrontUnit>> ControlGroups[9];
+    int32 LastRecalledControlGroup = INDEX_NONE;
+    double LastControlGroupRecallAt = -10.0;
     bool bHudCollapsed = false;
     bool bSandboxAIEnabled = false;
     void ToggleHudCollapsed();
@@ -760,6 +792,7 @@ private:
         bool bSquadSelected, float PanelOffset, float Height);
     void DrawTacticalStatusAndCaptions(const ARiverfrontController& Controller, const ARiverfrontUnit* SelectedUnit,
         bool bSquadSelected, float PanelOffset, float Height, const FLinearColor& Allied, const FLinearColor& Opfor);
+    void DrawTacticalMinimap(const ARiverfrontController& Controller);
     void DrawOperational(const ARiverfrontController& Controller);
     void DrawBoardMenu(const ARiverfrontController& Controller);
     void DrawSandboxControls(const ARiverfrontController& Controller);

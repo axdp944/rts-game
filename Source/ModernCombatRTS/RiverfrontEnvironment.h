@@ -7,6 +7,7 @@
 
 class APostProcessVolume;
 class ALandscape;
+class ARiverfrontUnit;
 class UDecalComponent;
 class UExponentialHeightFogComponent;
 class UHierarchicalInstancedStaticMeshComponent;
@@ -181,7 +182,7 @@ public:
     float SurfaceZ(FVector2D Position) const;
     bool CanTraverse(FVector2D From, FVector2D To, float Clearance) const;
     bool CanMoveTo(FVector2D Position, float Clearance) const;
-    bool HasClearShot(FVector2D Origin, FVector2D Target) const;
+    bool HasClearShot(FVector2D Origin, FVector2D Target, double OriginEyeOffsetM = 1.65, double TargetEyeOffsetM = 1.65) const;
     bool IsInDirectionalCover(FVector2D DefenderPos, FVector2D AttackerPos) const;
     bool EvaluateCover(FVector2D DefenderPos, FVector2D AttackerPos, ERiverfrontCoverType& OutType,
         float& OutSmallArmsMult, float& OutBlastMult) const;
@@ -242,6 +243,9 @@ public:
     const FRiverfrontAtmosphericFogConfig& GetAtmosphericFogConfig() const { return AtmosphericFogConfig; }
     int32 SyncEnvironmentDistanceCulling();
     int32 GetLastSyncedHismBatchCount() const { return LastSyncedHismBatchCount; }
+    void RegisterUnit(ARiverfrontUnit* Unit);
+    void UnregisterUnit(ARiverfrontUnit* Unit);
+    const TArray<TWeakObjectPtr<ARiverfrontUnit>>& GetRegisteredUnits() const { return RegisteredUnits; }
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
@@ -441,6 +445,7 @@ private:
 
     TArray<TPair<FVector2D, float>> PendingHeavyCraters;
     TArray<TWeakObjectPtr<UHierarchicalInstancedStaticMeshComponent>> CachedWorldFoliageHISMs;
+    TArray<TWeakObjectPtr<ARiverfrontUnit>> RegisteredUnits;
     int32 NextCraterBurnSlot = 0;
     int32 NextTier1DecalSlot = 0;
     int32 Tier1POMCraterCount = 0;

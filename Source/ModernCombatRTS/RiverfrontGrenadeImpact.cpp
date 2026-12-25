@@ -11,6 +11,7 @@
 #include "ProceduralMeshComponent.h"
 #include "RiverfrontCombat.h"
 #include "RiverfrontEnvironment.h"
+#include "RiverfrontWeaponEffects.h"
 #include "UObject/ConstructorHelpers.h"
 
 namespace
@@ -1526,6 +1527,28 @@ ARiverfrontBulletPuffSystem::ARiverfrontBulletPuffSystem()
     static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeAsset(TEXT("/Engine/BasicShapes/Cube.Cube"));
     PlaneMeshAsset = PlaneAsset.Object;
     CubeMeshAsset = CubeAsset.Object;
+
+    WorldShotMesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("WorldShotEffects"));
+    WorldShotMesh->SetupAttachment(Root);
+    WorldShotMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    WorldShotMesh->SetCastShadow(false);
+    WorldShotMesh->SetCanEverAffectNavigation(false);
+    WorldShotMesh->SetTranslucentSortPriority(4);
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> ShotHDMat(
+        TEXT("/Game/Riverfront/Effects/M_RPGImpact.M_RPGImpact"));
+    if (ShotHDMat.Succeeded())
+    {
+        WorldShotMesh->SetMaterial(0, ShotHDMat.Object);
+    }
+    else
+    {
+        static ConstructorHelpers::FObjectFinder<UMaterialInterface> ShotFallbackMat(
+            TEXT("/Game/Riverfront/Effects/M_GrenadeImpact.M_GrenadeImpact"));
+        if (ShotFallbackMat.Succeeded())
+        {
+            WorldShotMesh->SetMaterial(0, ShotFallbackMat.Object);
+        }
+    }
 }
 
 void ARiverfrontBulletPuffSystem::Initialize(ARiverfrontEnvironment* InEnvironment)
@@ -1608,6 +1631,29 @@ void ARiverfrontBulletPuffSystem::Initialize(ARiverfrontEnvironment* InEnvironme
         AddInstanceComponent(Chip);
         Chip->RegisterComponent();
         ChipMeshes.Add(Chip);
+    }
+
+    if (WorldShotMesh && !bWorldShotSectionCreated)
+    {
+        const int32 TotalVerts = MaxWorldShotQuads * QuadVerts;
+        ShotVerts.Init(FVector::ZeroVector, TotalVerts);
+        ShotUV0.Init(FVector2D::ZeroVector, TotalVerts);
+        ShotUV1.Init(FVector2D::ZeroVector, TotalVerts);
+        ShotCols.Init(FLinearColor::Transparent, TotalVerts);
+        ShotTris.Reserve(MaxWorldShotQuads * 6);
+        for (int32 q = 0; q < MaxWorldShotQuads; ++q)
+        {
+            const int32 B = q * QuadVerts;
+            ShotTris.Add(B + 0);
+            ShotTris.Add(B + 1);
+            ShotTris.Add(B + 2);
+            ShotTris.Add(B + 0);
+            ShotTris.Add(B + 2);
+            ShotTris.Add(B + 3);
+        }
+        WorldShotMesh->CreateMeshSection_LinearColor(0, ShotVerts, ShotTris, {}, ShotUV0, ShotUV1, {}, {}, ShotCols, {}, false);
+        PrevActiveShotQuads = 0;
+        bWorldShotSectionCreated = true;
     }
 }
 
@@ -1766,6 +1812,250 @@ void ARiverfrontBulletPuffSystem::SpawnMuzzleWisp(const FVector& MuzzlePosCm, co
     }
 }
 
+void ARiverfrontBulletPuffSystem::UpdateWorldShotEffects(const TArray<FRiverfrontShotEffect>& Shots, double Now,
+    const FVector& CameraPos, const FVector& CameraRight, const FVector& CameraUp)
+{
+    if (!WorldShotMesh || !bWorldShotSectionCreated)
+    {
+        return;
+    }
+
+    int32 QuadCount = 0;
+    auto EmitBillboardQuad = [&](const FVector& Center, const FVector& AxisX, const FVector& AxisY,
+        double U0, double V0, double U1, double V1, const FLinearColor& Color, double HdrChannel)
+    {
+        if (QuadCount >= MaxWorldShotQuads)
+        {
+            return;
+        }
+        const int32 B = QuadCount * QuadVerts;
+        ShotVerts[B + 0] = Center - AxisX - AxisY;
+        ShotVerts[B + 1] = Center + AxisX - AxisY;
+        ShotVerts[B + 2] = Center + AxisX + AxisY;
+        ShotVerts[B + 3] = Center - AxisX + AxisY;
+        ShotUV0[B + 0] = FVector2D(U0, V0);
+        ShotUV0[B + 1] = FVector2D(U1, V0);
+        ShotUV0[B + 2] = FVector2D(U1, V1);
+        ShotUV0[B + 3] = FVector2D(U0, V1);
+        const FVector2D Meta(0.25, HdrChannel);
+        for (int32 v = 0; v < QuadVerts; ++v)
+        {
+            ShotUV1[B + v] = Meta;
+            ShotCols[B + v] = Color;
+        }
+        ++QuadCount;
+    };
+
+    auto EmitRibbonQuad = [&](const FVector& StartW, const FVector& EndW, double HalfWidthCm,
+        double U0, double V0, double U1, double V1,
+        const FLinearColor& StartColor, const FLinearColor& EndColor, double HdrChannel)
+    {
+        if (QuadCount >= MaxWorldShotQuads)
+        {
+            return;
+        }
+        const FVector Delta = EndW - StartW;
+        const double Len = Delta.Size();
+        if (Len < 1.0)
+        {
+            return;
+        }
+        const FVector Dir = Delta / Len;
+        const FVector Mid = 0.5 * (StartW + EndW);
+        const FVector ToCam = (CameraPos - Mid).GetSafeNormal();
+        FVector Side = FVector::CrossProduct(Dir, ToCam).GetSafeNormal();
+        if (Side.IsNearlyZero())
+        {
+            Side = CameraUp;
+        }
+        const FVector W = Side * HalfWidthCm;
+        const int32 B = QuadCount * QuadVerts;
+        ShotVerts[B + 0] = StartW - W;
+        ShotVerts[B + 1] = EndW - W;
+        ShotVerts[B + 2] = EndW + W;
+        ShotVerts[B + 3] = StartW + W;
+        ShotUV0[B + 0] = FVector2D(U0, V0);
+        ShotUV0[B + 1] = FVector2D(U1, V0);
+        ShotUV0[B + 2] = FVector2D(U1, V1);
+        ShotUV0[B + 3] = FVector2D(U0, V1);
+        const FVector2D Meta(0.25, HdrChannel);
+        ShotUV1[B + 0] = Meta;
+        ShotUV1[B + 1] = Meta;
+        ShotUV1[B + 2] = Meta;
+        ShotUV1[B + 3] = Meta;
+        ShotCols[B + 0] = StartColor;
+        ShotCols[B + 1] = EndColor;
+        ShotCols[B + 2] = EndColor;
+        ShotCols[B + 3] = StartColor;
+        ++QuadCount;
+    };
+
+    auto DistScale = [&CameraPos](const FVector& Pt)
+    {
+        return FMath::Clamp(FVector::Dist(CameraPos, Pt) / 2600.0, 0.45, 2.6);
+    };
+
+    // Atlas tile UVs (matching T_RPGExplosionAtlas 2x2 layout used by ARiverfrontGrenadeImpact)
+    constexpr double SmokeU0 = 0.005, SmokeU1 = 0.495, SmokeV0 = 0.005, SmokeV1 = 0.495;
+    constexpr double FireU0 = 0.005, FireU1 = 0.495, FireV0 = 0.505, FireV1 = 0.995;
+    constexpr double StreakU0 = 0.505, StreakU1 = 0.995, StreakV0 = 0.505, StreakV1 = 0.995;
+
+    for (const FRiverfrontShotEffect& Shot : Shots)
+    {
+        const double Age = Now - Shot.StartsAt;
+        if (Age < 0.0)
+        {
+            continue;
+        }
+        const double Travel = Shot.TravelTime();
+        const double Flight = Age / Travel;
+        const double HitAge = Age - Travel;
+        const bool bArmor = Shot.Kind == ERiverfrontShotKind::Armor;
+        const bool bAutomatic = Shot.Kind == ERiverfrontShotKind::Automatic;
+        const bool bArc = Shot.HasArc();
+        const bool bMortar = Shot.Kind == ERiverfrontShotKind::Mortar;
+        const bool bRPG = Shot.Kind == ERiverfrontShotKind::RPG;
+        const bool bAT4 = Shot.Kind == ERiverfrontShotKind::AT4;
+        const bool bHellfire = Shot.Kind == ERiverfrontShotKind::Hellfire;
+        const bool bHydra = Shot.Kind == ERiverfrontShotKind::HydraRocket;
+        const bool bMissile = bHellfire || bHydra;
+        const bool bHandGrenade = Shot.Kind == ERiverfrontShotKind::HandGrenade;
+        const bool bSmokeGrenade = Shot.Kind == ERiverfrontShotKind::SmokeGrenade;
+        const bool bHandThrown = bHandGrenade || bSmokeGrenade;
+        const bool bGrenade40mm = Shot.Kind == ERiverfrontShotKind::Grenade;
+        const double Scale = (bRPG || bAT4 || bMissile) ? (bHellfire ? 2.15 : 1.85) : (bArc ? 1.57 : (bArmor ? 1.0 : (bAutomatic ? 0.76 : 0.56)));
+
+        if (bRPG && Age < 0.16)
+        {
+            const FVector Dir = (Shot.Impact - Shot.Muzzle).GetSafeNormal2D();
+            const FVector Venturi = Shot.Muzzle - Dir * 120.0;
+            const double Flash = 1.0 - Age / 0.16;
+            const double DS = DistScale(Venturi);
+            const double SmokeR = (38.0 + 54.0 * (1.0 - Flash)) * DS;
+            const double CoreR = (20.0 + 34.0 * Flash) * DS;
+            EmitBillboardQuad(Venturi, CameraRight * SmokeR, CameraUp * SmokeR, SmokeU0, SmokeV0, SmokeU1, SmokeV1,
+                FLinearColor(0.68f, 0.66f, 0.62f, static_cast<float>(0.42 * Flash)), 0.04);
+            EmitBillboardQuad(Venturi, CameraRight * CoreR, CameraUp * CoreR, FireU0, FireV0, FireU1, FireV1,
+                FLinearColor(1.0f, 0.62f, 0.18f, static_cast<float>(0.85 * Flash)), 0.55);
+        }
+
+        const double MuzzleLife = (bArmor || bArc) ? 0.080 : 0.048;
+        if (!bHandThrown && !bAT4 && Age < MuzzleLife)
+        {
+            const double Flash = 1.0 - Age / MuzzleLife;
+            const double MuzzleScale = (bArmor || bArc) ? Scale : (Scale * 0.72);
+            const double DS = DistScale(Shot.Muzzle);
+            const double OuterR = (22.0 + 24.0 * Flash) * MuzzleScale * DS;
+            const double CoreR = (9.0 + 13.0 * Flash) * MuzzleScale * DS;
+            EmitBillboardQuad(Shot.Muzzle, CameraRight * OuterR, CameraUp * OuterR, FireU0, FireV0, FireU1, FireV1,
+                FLinearColor(1.0f, 0.64f, 0.24f, static_cast<float>(0.40 * Flash)), 0.45);
+            EmitBillboardQuad(Shot.Muzzle, CameraRight * CoreR, CameraUp * CoreR, FireU0, FireV0, FireU1, FireV1,
+                FLinearColor(1.0f, 0.96f, 0.80f, static_cast<float>(0.92 * Flash)), 0.85);
+        }
+
+        if (bArc && !bRPG && !bAT4 && !bMissile && !bGrenade40mm && Flight < 1.0)
+        {
+            const double HorizCm = FVector::Dist2D(Shot.Muzzle, Shot.Impact);
+            const double ArcHeight = bMortar ? 6800.0
+                : (bSmokeGrenade ? (4.0 * FMath::Clamp(HorizCm * 0.21, 300.0, 820.0))
+                : (bHandGrenade ? (4.0 * FMath::Clamp(HorizCm * 0.24, 340.0, 880.0)) : 2160.0));
+            FVector PrevPt = FVector::ZeroVector;
+            bool bHasPrev = false;
+            const FLinearColor TrailCol = bSmokeGrenade
+                ? FLinearColor(0.80f, 0.92f, 0.98f, 0.62f)
+                : (bHandGrenade ? FLinearColor(0.76f, 0.82f, 0.64f, 0.58f) : FLinearColor(0.79f, 0.77f, 0.62f, 0.72f));
+            for (int32 Sample = 0; Sample <= 5; ++Sample)
+            {
+                const double Progress = FMath::Max(0.0, Flight - (5 - Sample) * (bHandThrown ? 0.032 : 0.039));
+                const FVector OnArc = FMath::Lerp(Shot.Muzzle, Shot.Impact, Progress) + FVector(0.0, 0.0, ArcHeight * Progress * (1.0 - Progress));
+                if (bHasPrev)
+                {
+                    const double Alpha0 = static_cast<double>(Sample - 1) / 5.0;
+                    const double Alpha1 = static_cast<double>(Sample) / 5.0;
+                    const FLinearColor C0(TrailCol.R, TrailCol.G, TrailCol.B, static_cast<float>(TrailCol.A * Alpha0));
+                    const FLinearColor C1(TrailCol.R, TrailCol.G, TrailCol.B, static_cast<float>(TrailCol.A * Alpha1));
+                    const double HalfW = (bHandThrown ? 5.5 : 8.5) * DistScale(OnArc);
+                    EmitRibbonQuad(PrevPt, OnArc, HalfW, SmokeU0, SmokeV0, SmokeU1, SmokeV1, C0, C1, 0.04);
+                }
+                if (Sample == 5 && !bHandThrown)
+                {
+                    const double TipR = 14.0 * DistScale(OnArc);
+                    EmitBillboardQuad(OnArc, CameraRight * TipR, CameraUp * TipR, FireU0, FireV0, FireU1, FireV1,
+                        FLinearColor(1.0f, 0.87f, 0.58f, 0.95f), 0.75);
+                }
+                PrevPt = OnArc;
+                bHasPrev = true;
+            }
+        }
+        else if (!bArc && Shot.bIsTracer && Flight >= 0.0 && Flight < 1.14)
+        {
+            const bool bPointBlankCQC = (Shot.CustomTravel > 0.05);
+            const double BoltSpan = bPointBlankCQC ? 0.55 : (bArmor ? 0.25 : (bAutomatic ? 0.19 : 0.15));
+            const double TipT = FMath::Clamp(bPointBlankCQC ? FMath::Max(Flight, 0.45) : Flight, 0.0, 1.0);
+            const double TailT = FMath::Clamp(TipT - BoltSpan, 0.0, 1.0);
+            const double MidT = FMath::Lerp(TailT, TipT, 0.58);
+            const float FadeEnd = static_cast<float>(FMath::Clamp((1.14 - Flight) / 0.18, 0.0, 1.0));
+            if (bPointBlankCQC && Flight < 0.48)
+            {
+                const float FlashFade = static_cast<float>(FMath::Clamp(1.0 - Flight / 0.48, 0.0, 1.0));
+                const double DS = DistScale(Shot.Muzzle);
+                const double OuterR = 36.0 * FlashFade * Scale * DS;
+                const double CoreR = 18.0 * FlashFade * Scale * DS;
+                EmitBillboardQuad(Shot.Muzzle, CameraRight * OuterR, CameraUp * OuterR, FireU0, FireV0, FireU1, FireV1,
+                    FLinearColor(1.0f, 0.74f, 0.28f, 0.55f * FlashFade), 0.60);
+                EmitBillboardQuad(Shot.Muzzle, CameraRight * CoreR, CameraUp * CoreR, FireU0, FireV0, FireU1, FireV1,
+                    FLinearColor(1.0f, 0.97f, 0.84f, 0.96f * FlashFade), 0.95);
+            }
+            if (TipT > TailT + 0.005)
+            {
+                const FVector TailPt = FMath::Lerp(Shot.Muzzle, Shot.Impact, TailT);
+                const FVector MidPt = FMath::Lerp(Shot.Muzzle, Shot.Impact, MidT);
+                const FVector TipPt = FMath::Lerp(Shot.Muzzle, Shot.Impact, TipT);
+                const bool bAllied = Shot.Side == ERiverfrontSide::Allied;
+                const FLinearColor TailCol = bAllied
+                    ? FLinearColor(1.0f, 0.60f, 0.24f, (bPointBlankCQC ? 0.62f : 0.34f) * FadeEnd)
+                    : FLinearColor(0.64f, 0.94f, 0.36f, 0.32f * FadeEnd);
+                const FLinearColor HeadCol = bAllied
+                    ? FLinearColor(1.0f, 0.92f, 0.66f, (bPointBlankCQC ? 0.98f : 0.92f) * FadeEnd)
+                    : FLinearColor(0.86f, 1.0f, 0.64f, 0.88f * FadeEnd);
+                const double BaseHalfW = (bPointBlankCQC ? 8.5 : (bArmor ? 9.5 : (bAutomatic ? 6.2 : 5.0))) * DistScale(MidPt);
+                const double Hdr = bAllied ? 0.90 : 0.85;
+                EmitRibbonQuad(TailPt, MidPt, BaseHalfW * 0.85, StreakU0, StreakV0, StreakU1, StreakV1, TailCol, HeadCol, Hdr * 0.65);
+                EmitRibbonQuad(MidPt, TipPt, BaseHalfW, StreakU0, StreakV0, StreakU1, StreakV1, HeadCol, HeadCol, Hdr);
+            }
+        }
+
+        if (bArmor && !bArc && HitAge >= 0.0)
+        {
+            const double Fade = FMath::Clamp(1.0 - HitAge / Shot.ImpactDuration(), 0.0, 1.0);
+            const double DS = DistScale(Shot.Impact);
+            const FVector DustPos = Shot.Impact + FVector(0.0, 0.0, 48.0 * (1.0 - Fade) * Scale);
+            const double DustR = (20.0 + (1.0 - Fade) * 58.0) * Scale * DS;
+            const double CoreR = (12.0 + Fade * 28.0) * Scale * DS;
+            EmitBillboardQuad(DustPos, CameraRight * DustR, CameraUp * DustR, SmokeU0, SmokeV0, SmokeU1, SmokeV1,
+                FLinearColor(0.54f, 0.48f, 0.39f, static_cast<float>(Fade * 0.34)), 0.02);
+            EmitBillboardQuad(Shot.Impact, CameraRight * CoreR, CameraUp * CoreR, FireU0, FireV0, FireU1, FireV1,
+                FLinearColor(1.0f, 0.72f, 0.32f, static_cast<float>(Fade * Fade * 0.82)), 0.70);
+        }
+    }
+
+    const int32 ClearEnd = FMath::Max(QuadCount, PrevActiveShotQuads);
+    for (int32 q = QuadCount; q < ClearEnd; ++q)
+    {
+        const int32 B = q * QuadVerts;
+        for (int32 v = 0; v < QuadVerts; ++v)
+        {
+            ShotVerts[B + v] = FVector::ZeroVector;
+            ShotCols[B + v] = FLinearColor::Transparent;
+        }
+    }
+    if (QuadCount > 0 || PrevActiveShotQuads > 0)
+    {
+        WorldShotMesh->UpdateMeshSection_LinearColor(0, ShotVerts, {}, ShotUV0, ShotUV1, {}, {}, ShotCols, {});
+    }
+    PrevActiveShotQuads = QuadCount;
+}
+
 void ARiverfrontBulletPuffSystem::ClearAll()
 {
     for (int32 i = 0; i < Puffs.Num(); ++i)
@@ -1783,6 +2073,20 @@ void ARiverfrontBulletPuffSystem::ClearAll()
         {
             ChipMeshes[i]->SetVisibility(false);
         }
+    }
+    if (WorldShotMesh && bWorldShotSectionCreated && PrevActiveShotQuads > 0)
+    {
+        for (int32 q = 0; q < PrevActiveShotQuads; ++q)
+        {
+            const int32 B = q * QuadVerts;
+            for (int32 v = 0; v < QuadVerts; ++v)
+            {
+                ShotVerts[B + v] = FVector::ZeroVector;
+                ShotCols[B + v] = FLinearColor::Transparent;
+            }
+        }
+        WorldShotMesh->UpdateMeshSection_LinearColor(0, ShotVerts, {}, ShotUV0, ShotUV1, {}, {}, ShotCols, {});
+        PrevActiveShotQuads = 0;
     }
 }
 

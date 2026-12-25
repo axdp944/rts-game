@@ -62,6 +62,13 @@ public:
     ARiverfrontUnit();
     void Initialize(ARiverfrontEnvironment* InEnvironment, FString Name, FVector2D Position, ERiverfrontUnitType InType, ERiverfrontSide InSide);
     bool OrderMove(FVector2D Destination);
+    bool QueueMove(FVector2D Destination);
+    void ClearQueuedWaypoints() { QueuedWaypoints.Reset(); }
+    const TArray<FVector2D>& GetQueuedWaypoints() const { return QueuedWaypoints; }
+    bool OrderAttackMove(FVector2D Destination);
+    bool IsAttackMoveActive() const { return bAttackMoveActive; }
+    FVector2D GetAttackMoveDestination() const { return AttackMoveDestination; }
+    void ClearAttackMove() { bAttackMoveActive = false; }
     bool OrderMoveToCover(FVector2D Destination, FVector2D FacingDir, bool bNaturalCover);
     void SetCoverThreatHint(FVector2D Dir);
     bool OrderBoundMove(FVector2D Destination);
@@ -383,6 +390,7 @@ public:
     bool AreFogShadowsDisabled() const { return bFogShadowsDisabled; }
     uint8 GetFogAnimLod() const { return FogAnimLod; }
     bool ShouldRunCosmeticAnimation(double Now);
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
     bool PlanMove(FVector2D Destination);
@@ -614,6 +622,9 @@ private:
     FString Callsign;
     FVector2D GroundPosition = FVector2D::ZeroVector;
     TArray<FVector2D> Path;
+    TArray<FVector2D> QueuedWaypoints;
+    bool bAttackMoveActive = false;
+    FVector2D AttackMoveDestination = FVector2D::ZeroVector;
     int32 NextPoint = 0;
     uint32 OrderRevision = 0;
     ERiverfrontUnitType Type = ERiverfrontUnitType::Infantry;

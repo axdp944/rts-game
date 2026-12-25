@@ -985,9 +985,9 @@ def build_glass_broken(m: dict):
 # =============================================================================
 
 def build_wheel(m: dict):
-    # Smooth revolved torus-like off-road tire profile (32 radial segs x 16 cross-section rings!)
+    # Revolved off-road tire profile (24 radial segs x 12 cross-section rings) balanced for RTS LOD budgets.
     bm = bmesh.new()
-    segs = 32
+    segs = 24
     r_rim = 0.232
     r_outer = WHEEL_RADIUS
     half_w = WHEEL_WIDTH * 0.5
@@ -1021,9 +1021,9 @@ def build_wheel(m: dict):
             bm.faces.new((rings[s][p], rings[sn][p], rings[sn][p + 1], rings[s][p + 1]))
     _finish_bmesh_obj("TireCarcass", bm, m["tire"], smooth=True, livery_uv=False, tile=1.4)
 
-    # 28 staggered 3D chunky mud-terrain tread lugs around crown & shoulders!
-    for i in range(28):
-        a = 2.0 * math.pi * i / 28.0
+    # 20 staggered 3D mud-terrain tread lugs around crown & shoulders.
+    for i in range(20):
+        a = 2.0 * math.pi * i / 20.0
         for row_y, phase in ((-0.088, 0.0), (0.0, 0.11), (0.088, 0.05)):
             aa = a + phase
             tx = math.cos(aa) * (r_outer - 0.002)

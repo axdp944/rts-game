@@ -1,6 +1,7 @@
 #include "RiverfrontEnvironment.h"
 
 #include "RiverfrontCombat.h"
+#include "RiverfrontUnit.h"
 
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -592,12 +593,39 @@ bool ARiverfrontEnvironment::IsWalkableTerrain(FVector2D Position) const
     return IsSandbox() || SurfaceZ(Position) > 1.15f;
 }
 
-bool ARiverfrontEnvironment::HasClearShot(FVector2D Origin, FVector2D Target) const
+bool ARiverfrontEnvironment::HasClearShot(FVector2D Origin, FVector2D Target, double OriginEyeOffsetM, double TargetEyeOffsetM) const
 {
-    return !Obstacles.ContainsByPredicate([Origin, Target](const FBox2D& Bounds)
+    const bool bHighAir = OriginEyeOffsetM > 8.0 || TargetEyeOffsetM > 8.0;
+    if (!bHighAir && Obstacles.ContainsByPredicate([Origin, Target](const FBox2D& Bounds)
     {
         return RiverfrontSegmentHitsBox(Origin, Target, Bounds);
-    });
+    }))
+    {
+        return false;
+    }
+    if (!IsSandbox())
+    {
+        const double Dist = FVector2D::Distance(Origin, Target);
+        if (Dist > 6.0)
+        {
+            const int32 SampleCount = FMath::Clamp(FMath::FloorToInt(Dist / 3.0) - 1, 2, 48);
+            TArray<double, TInlineAllocator<48>> Samples;
+            Samples.Reserve(SampleCount);
+            const double Denom = static_cast<double>(SampleCount + 1);
+            for (int32 i = 1; i <= SampleCount; ++i)
+            {
+                const FVector2D Pt = FMath::Lerp(Origin, Target, static_cast<double>(i) / Denom);
+                Samples.Add(static_cast<double>(SurfaceZ(Pt)));
+            }
+            const double OriginZ = static_cast<double>(SurfaceZ(Origin)) + OriginEyeOffsetM;
+            const double TargetZ = static_cast<double>(SurfaceZ(Target)) + TargetEyeOffsetM;
+            if (!RiverfrontIsTerrainLineClear(OriginZ, TargetZ, Samples))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 const TCHAR* ARiverfrontEnvironment::CoverTypeLabel(ERiverfrontCoverType Type)
@@ -5805,4 +5833,26 @@ ERiverfrontImpactSurface ARiverfrontEnvironment::MapPhysMatToSurface(const UPhys
     const FString Name = PhysMat->GetName();
     if (Name.Contains(TEXT("Rock"))) return ERiverfrontImpactSurface::Concrete;
     return ERiverfrontImpactSurface::Dirt;
+}
+
+void ARiverfrontEnvironment::RegisterUnit(ARiverfrontUnit* Unit)
+{
+    if (!Unit)
+    {
+        return;
+    }
+    RegisteredUnits.RemoveAll([](const TWeakObjectPtr<ARiverfrontUnit>& Entry) { return !Entry.IsValid(); });
+    RegisteredUnits.AddUnique(Unit);
+}
+
+void ARiverfrontEnvironment::UnregisterUnit(ARiverfrontUnit* Unit)
+{
+    if (!Unit)
+    {
+        return;
+    }
+    RegisteredUnits.RemoveAll([Unit](const TWeakObjectPtr<ARiverfrontUnit>& Entry)
+    {
+        return !Entry.IsValid() || Entry.Get() == Unit;
+    });
 }

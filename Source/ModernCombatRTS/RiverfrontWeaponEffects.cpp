@@ -751,6 +751,16 @@ void ARiverfrontController::UpdateCombatPresentation(double Now)
         return true;
     });
 
+    if (BulletPuffSystem)
+    {
+        FVector ViewLoc = FVector::ZeroVector;
+        FRotator ViewRot = FRotator::ZeroRotator;
+        GetPlayerViewPoint(ViewLoc, ViewRot);
+        const FRotationMatrix ViewM(ViewRot);
+        BulletPuffSystem->UpdateWorldShotEffects(ShotEffects, Now, ViewLoc,
+            ViewM.GetUnitAxis(EAxis::Y), ViewM.GetUnitAxis(EAxis::Z));
+    }
+
     const ARiverfrontUnit* Speaker = SpeakingSquad.Get();
     const double VoiceClock = IsCQCShowcaseCapture() ? CaptureTime : FPlatformTime::Seconds();
     if (!ActiveMeleeDuels.IsEmpty() || VoiceClock < MeleeVoiceBusyUntil)
@@ -1024,7 +1034,7 @@ void ARiverfrontController::EmitShot(ARiverfrontUnit& Attacker, const ARiverfron
             : (bAutomatic ? 0.55f
             : (bOpforRifle ? 0.58f : 0.56f))))));
         UGameplayStatics::PlaySoundAtLocation(this, Sound, Muzzle, Volume, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance || bCaptureCASQRFProof || IsCQCShowcaseCapture())
+        if (IsAudioSyncCapture())
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *Sound->GetName(), Volume, Pitch);
@@ -1144,7 +1154,7 @@ void ARiverfrontController::EmitSuppressiveShot(ARiverfrontUnit& Attacker, FVect
         const float Pitch = FMath::FRandRange(0.97f, 1.03f);
         const float Volume = bPKM ? 0.58f : (bAutomatic ? 0.55f : (bOpforRifle ? 0.56f : 0.54f));
         UGameplayStatics::PlaySoundAtLocation(this, Sound, Muzzle, Volume, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance || bCaptureCASQRFProof || IsCQCShowcaseCapture())
+        if (IsAudioSyncCapture())
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *Sound->GetName(), Volume, Pitch);
@@ -1342,7 +1352,7 @@ void ARiverfrontController::LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfront
         const float Pitch = bMounted ? FMath::FRandRange(0.97f, 1.03f) : 1.0f;
         const float LaunchVol = bMounted ? 0.62f : 0.66f;
         UGameplayStatics::PlaySoundAtLocation(this, LaunchSound, Muzzle, LaunchVol, Pitch, 0.0f, WeaponAttenuation);
-        if (bCaptureOrdnance || bCaptureCASQRFProof)
+        if (IsAudioSyncCapture())
         {
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=%.2f"),
                 FrameIndex, CaptureTime, *LaunchSound->GetName(), LaunchVol, Pitch);
@@ -1873,7 +1883,7 @@ USoundBase* ARiverfrontController::PlaySpatialTake(const TArray<TObjectPtr<USoun
                                                 : FMath::RandHelper(Bank.Num());
     USoundBase* Sound = Bank[Last];
     UGameplayStatics::PlaySoundAtLocation(this, Sound, Position, Volume, 1.0f, 0.0f, Attenuation);
-    if ((bCaptureOrdnance || bCaptureCASQRFProof || bCaptureTerrainProof || IsCQCShowcaseCapture()) && Sound)
+    if (IsAudioSyncCapture() && Sound)
     {
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUDIO_SYNC frame=%d t=%.3f cue=%s vol=%.2f pitch=1.00"),
             FrameIndex, CaptureTime, *Sound->GetName(), Volume);
@@ -2291,136 +2301,10 @@ void ARiverfrontController::ResolveGrenadeImpacts(double Now)
 void ARiverfrontHUD::DrawShotEffects(const ARiverfrontController& Controller)
 {
     const double Now = GetWorld()->GetTimeSeconds();
-    for (const FRiverfrontShotEffect& Shot : Controller.GetShotEffects())
-    {
-        const double Age = Now - Shot.StartsAt;
-        if (Age < 0.0)
-        {
-            continue;
-        }
-
-        const double Travel = Shot.TravelTime();
-        const double Flight = Age / Travel;
-        const double HitAge = Age - Travel;
-        const bool bArmor = Shot.Kind == ERiverfrontShotKind::Armor;
-        const bool bAutomatic = Shot.Kind == ERiverfrontShotKind::Automatic;
-        const bool bArc = Shot.HasArc();
-        const bool bMortar = Shot.Kind == ERiverfrontShotKind::Mortar;
-        const bool bRPG = Shot.Kind == ERiverfrontShotKind::RPG;
-        const bool bAT4 = Shot.Kind == ERiverfrontShotKind::AT4;
-        const bool bHellfire = Shot.Kind == ERiverfrontShotKind::Hellfire;
-        const bool bHydra = Shot.Kind == ERiverfrontShotKind::HydraRocket;
-        const bool bMissile = bHellfire || bHydra;
-        const bool bHandGrenade = Shot.Kind == ERiverfrontShotKind::HandGrenade;
-        const bool bSmokeGrenade = Shot.Kind == ERiverfrontShotKind::SmokeGrenade;
-        const bool bHandThrown = bHandGrenade || bSmokeGrenade;
-        const double Scale = (bRPG || bAT4 || bMissile) ? (bHellfire ? 2.15 : 1.85) : (bArc ? 1.57 : (bArmor ? 1.0 : (bAutomatic ? 0.76 : 0.56)));
-        FVector2D Muzzle, Impact;
-        const bool bMuzzleVisible = Controller.ProjectWorldLocationToScreen(Shot.Muzzle, Muzzle);
-        const bool bImpactVisible = Controller.ProjectWorldLocationToScreen(Shot.Impact, Impact);
-
-        if (bRPG && Age < 0.16)
-        {
-            const FVector Dir = (Shot.Impact - Shot.Muzzle).GetSafeNormal2D();
-            FVector2D Venturi;
-            if (Controller.ProjectWorldLocationToScreen(Shot.Muzzle - Dir * 120.0, Venturi))
-            {
-                const double Flash = 1.0 - Age / 0.16;
-                Glow(*Canvas, Venturi, 10.0 + 14.0 * (1.0 - Flash), FLinearColor(0.68f, 0.66f, 0.62f, 0.42f * Flash));
-                Glow(*Canvas, Venturi, 5.0 + 9.0 * Flash, FLinearColor(1.0f, 0.62f, 0.18f, 0.80f * Flash));
-            }
-        }
-        const double MuzzleLife = (bArmor || bArc) ? 0.080 : 0.048;
-        if (!bHandThrown && !bAT4 && bMuzzleVisible && Age < MuzzleLife)
-        {
-            const double Flash = 1.0 - Age / MuzzleLife;
-            const double MuzzleScale = (bArmor || bArc) ? Scale : (Scale * 0.72);
-            Glow(*Canvas, Muzzle, (4.8 + 5.2 * Flash) * MuzzleScale, FLinearColor(1.0f, 0.64f, 0.24f, 0.26f * Flash));
-            Glow(*Canvas, Muzzle, (1.6 + 2.4 * Flash) * MuzzleScale, FLinearColor(1.0f, 0.96f, 0.80f, 0.88f * Flash));
-        }
-
-        // Hellfire, Hydra-70, and 40 mm M203/Mk 19 grenades now render 100% in 3D via dedicated authored meshes
-        // (SM_AGM114_Hellfire, SM_Hydra70_Rocket, SM_M406_40mm_Grenade, SM_M430_40mm_Grenade) with realistic
-        // 3D volumetric trails — no flat 2D HUD tracer line overlay!
-        const bool bGrenade40mm = Shot.Kind == ERiverfrontShotKind::Grenade;
-        if (bArc && !bRPG && !bAT4 && !bMissile && !bGrenade40mm && Flight < 1.0)
-        {
-            FVector2D Previous = FVector2D::ZeroVector;
-            bool bPreviousVisible = false;
-            const double HorizCm = FVector::Dist2D(Shot.Muzzle, Shot.Impact);
-            const double ArcHeight = bMortar ? 6800.0
-                : (bSmokeGrenade ? (4.0 * FMath::Clamp(HorizCm * 0.21, 300.0, 820.0))
-                : (bHandGrenade ? (4.0 * FMath::Clamp(HorizCm * 0.24, 340.0, 880.0)) : 2160.0));
-            for (int32 Sample = 0; Sample <= 5; ++Sample)
-            {
-                const double Progress = FMath::Max(0.0, Flight - (5 - Sample) * (bHandThrown ? 0.032 : 0.039));
-                const FVector OnArc = FMath::Lerp(Shot.Muzzle, Shot.Impact, Progress) + FVector(0, 0, ArcHeight * Progress * (1.0 - Progress));
-                FVector2D Point;
-                const bool bVisible = Controller.ProjectWorldLocationToScreen(OnArc, Point);
-                if (bVisible)
-                {
-                    if (bPreviousVisible)
-                    {
-                        const FLinearColor TrailCol = bSmokeGrenade
-                            ? FLinearColor(0.80f, 0.92f, 0.98f, 0.58f)
-                            : (bHandGrenade ? FLinearColor(0.76f, 0.82f, 0.64f, 0.55f) : FLinearColor(0.79f, 0.77f, 0.62f));
-                        DrawLine(Previous.X, Previous.Y, Point.X, Point.Y, TrailCol, bHandThrown ? 1.45f : 1.85f);
-                    }
-                    if (Sample == 5 && !bHandThrown)
-                    {
-                        Glow(*Canvas, Point, 3.2, FLinearColor(1.0f, 0.87f, 0.58f, 0.94f));
-                    }
-                    Previous = Point;
-                }
-                bPreviousVisible = bVisible;
-            }
-        }
-        else if (!bArc && Shot.bIsTracer && bMuzzleVisible && bImpactVisible && Flight >= 0.0 && Flight < 1.14)
-        {
-            // Restrained, realistic short military tracer bolt (~12-16% of flight span, tapered faint tail -> crisp hot tip)
-            // Point-blank CQC pistol shots (CustomTravel > 0.05) also flash brightly right at the muzzle on impact frame!
-            const bool bPointBlankCQC = (Shot.CustomTravel > 0.05);
-            const double BoltSpan = bPointBlankCQC ? 0.55 : (bArmor ? 0.25 : (bAutomatic ? 0.19 : 0.15));
-            const double TipT = FMath::Clamp(bPointBlankCQC ? FMath::Max(Flight, 0.45) : Flight, 0.0, 1.0);
-            const double TailT = FMath::Clamp(TipT - BoltSpan, 0.0, 1.0);
-            const double MidT = FMath::Lerp(TailT, TipT, 0.58);
-            const float FadeEnd = static_cast<float>(FMath::Clamp((1.14 - Flight) / 0.18, 0.0, 1.0));
-            if (bPointBlankCQC && Flight < 0.48)
-            {
-                const float FlashFade = static_cast<float>(FMath::Clamp(1.0 - Flight / 0.48, 0.0, 1.0));
-                Glow(*Canvas, Muzzle, 11.5 * FlashFade * Scale, FLinearColor(1.0f, 0.74f, 0.28f, 0.55f * FlashFade));
-                Glow(*Canvas, Muzzle, 5.2 * FlashFade * Scale, FLinearColor(1.0f, 0.97f, 0.84f, 0.96f * FlashFade));
-            }
-            if (TipT > TailT + 0.005)
-            {
-                const FVector2D TailPt = FMath::Lerp(Muzzle, Impact, TailT);
-                const FVector2D MidPt = FMath::Lerp(Muzzle, Impact, MidT);
-                const FVector2D TipPt = FMath::Lerp(Muzzle, Impact, TipT);
-                const FLinearColor TailCol = Shot.Side == ERiverfrontSide::Allied
-                    ? FLinearColor(1.0f, 0.60f, 0.24f, (bPointBlankCQC ? 0.62f : 0.32f) * FadeEnd)
-                    : FLinearColor(0.64f, 0.94f, 0.36f, 0.30f * FadeEnd);
-                const FLinearColor HeadCol = Shot.Side == ERiverfrontSide::Allied
-                    ? FLinearColor(1.0f, 0.92f, 0.66f, (bPointBlankCQC ? 0.98f : 0.90f) * FadeEnd)
-                    : FLinearColor(0.86f, 1.0f, 0.64f, 0.86f * FadeEnd);
-                const float BaseThick = bPointBlankCQC ? 2.25f : (bArmor ? 2.2f : (bAutomatic ? 1.55f : 1.30f));
-                DrawLine(TailPt.X, TailPt.Y, MidPt.X, MidPt.Y, TailCol, BaseThick * 0.85f);
-                DrawLine(MidPt.X, MidPt.Y, TipPt.X, TipPt.Y, HeadCol, BaseThick);
-            }
-        }
-
-        // Heavy armored vehicle main-cannon impacts still show a brief shell hit flash;
-        // rifle & MG impacts use 3D surface-matched dust puffs + pockmarks (NO hovering yellow 2D HUD orb!).
-        if (bArmor && !bArc && bImpactVisible && HitAge >= 0.0)
-        {
-            const double Fade = FMath::Clamp(1.0 - HitAge / Shot.ImpactDuration(), 0.0, 1.0);
-            const FVector2D Dust = Impact + FVector2D(3.5, -11.0) * (1.0 - Fade) * Scale;
-            Glow(*Canvas, Dust, (4.0 + (1.0 - Fade) * 12.0) * Scale, FLinearColor(0.54f, 0.48f, 0.39f, Fade * 0.26f));
-            Glow(*Canvas, Impact, (2.0 + Fade * 6.0) * Scale, FLinearColor(1.0f, 0.72f, 0.32f, Fade * Fade * 0.72f));
-        }
-    }
-
-    // Draw subtle pulsing ground fuse/ignition ring + tag for live bouncing/rolling hand & smoke grenades
-    // (Suppressed during HUD-free cinematic showcase capture so zero UI rings or labels appear!)
+    // World-space tracers, muzzle flashes, RPG venturi blasts, ballistic arcs, and armor impacts
+    // render in depth-tested 3D via ARiverfrontBulletPuffSystem::UpdateWorldShotEffects.
+    // Keep only intentional tactical UI fuse rings + tags for live bouncing/rolling grenades below
+    // (suppressed during HUD-free cinematic showcase capture so zero UI rings or labels appear!).
     if (!Controller.IsCQCShowcaseCapture() && !Controller.IsCASQRFProofCapture())
     for (const FRiverfrontPendingGrenade& Grenade : Controller.GetPendingGrenades())
     {

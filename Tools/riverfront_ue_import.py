@@ -35,16 +35,45 @@ def enable_material_usages(mat, usages=_DEFAULT_MATERIAL_USAGES) -> None:
         GRAPH.recompile_material(mat)
 
 
+def generate_static_mesh_lods(
+    mesh: unreal.StaticMesh,
+    lod_reductions: tuple[tuple[float, float], ...] = ((1.0, 1.0), (0.45, 0.35), (0.18, 0.12)),
+) -> bool:
+    """Generate screen-size StaticMesh LODs via StaticMeshEditorSubsystem; warns loudly on API mismatch."""
+    try:
+        subsystem = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+        if subsystem is None:
+            unreal.log_warning(f"LOD generation skipped for {mesh.get_path_name()}: StaticMeshEditorSubsystem unavailable")
+            return False
+        options = unreal.StaticMeshReductionOptions()
+        options.auto_compute_lod_screen_size = False
+        settings = []
+        for screen_size, pct_tris in lod_reductions:
+            entry = unreal.StaticMeshReductionSettings()
+            entry.percent_triangles = float(pct_tris)
+            entry.screen_size = float(screen_size)
+            settings.append(entry)
+        options.reduction_settings = settings
+        subsystem.set_lods(mesh, options)
+        unreal.log(f"LODS_GENERATED {mesh.get_path_name()} count={len(settings)}")
+        return True
+    except Exception as exc:
+        unreal.log_warning(f"LOD generation skipped for {mesh.get_path_name()}: {exc}")
+        return False
+
+
 def import_static_mesh(
     glb_path: Path,
     dest_dir: str,
     *,
     disable_nanite: bool = False,
+    generate_lods: bool | None = None,
+    lod_reductions: tuple[tuple[float, float], ...] = ((1.0, 1.0), (0.45, 0.35), (0.18, 0.12)),
     log_tag: str = "MESH_IMPORTED",
     log_precision: int = 1,
     log_bounds: bool = False,
 ) -> unreal.StaticMesh:
-    """Import one combined GLB StaticMesh, update material usages, save, and log bounds."""
+    """Import one combined GLB StaticMesh, optionally build LODs, update material usages, save, and log bounds."""
     if not glb_path.is_file():
         raise FileNotFoundError(f"Missing GLB: {glb_path}")
 
@@ -80,6 +109,10 @@ def import_static_mesh(
         if ns is not None:
             ns.enabled = False
             mesh.set_editor_property("nanite_settings", ns)
+
+    should_gen_lods = disable_nanite if generate_lods is None else generate_lods
+    if should_gen_lods:
+        generate_static_mesh_lods(mesh, lod_reductions)
 
     for slot in mesh.get_editor_property("static_materials"):
         surface = slot.get_editor_property("material_interface")

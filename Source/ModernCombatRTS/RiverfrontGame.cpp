@@ -300,6 +300,7 @@ void ARiverfrontController::SetupInputComponent()
     InputComponent->BindKey(EKeys::F6, IE_Released, this, &ARiverfrontController::EndVoicePTT);
     InputComponent->BindKey(EKeys::F7, IE_Pressed, this, &ARiverfrontController::ToggleTacticalGridOverlay);
     InputComponent->BindKey(EKeys::F8, IE_Pressed, this, &ARiverfrontController::ToggleVoiceCommanderMode);
+    InputComponent->BindKey(EKeys::F9, IE_Pressed, this, &ARiverfrontController::ToggleMissionCommandAutonomy);
 }
 
 void ARiverfrontController::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -2770,7 +2771,7 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
         const bool bShowBox = !bHideGrid && GetActiveHoverGridBox(ActiveBox, bBoxDragging);
         Environment->UpdateHoloGridAreaBox(bShowBox, ActiveBox, false);
 
-        FVector2D CursorGround;
+        FVector2D CursorGround = FVector2D::ZeroVector;
         const bool bHoverActive = !bHideGrid
             && GridOverlayMode == ERiverfrontGridOverlayMode::HoverOnly
             && !bBoxDragging

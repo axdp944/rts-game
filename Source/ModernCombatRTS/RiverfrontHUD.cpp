@@ -2400,6 +2400,23 @@ void ARiverfrontHUD::DrawTacticalStatusAndCaptions(const ARiverfrontController& 
         DrawRect(Warm, RadioX, RadioY, 2.0f * Sf, 28.0f * Sf);
         Text(Caption, {RadioX + 12.0 * S, RadioY + 6.0 * S}, FLinearColor(1.0f, 0.90f, 0.62f, 1.0f), RadioScale);
     }
+    if (!Controller.GetLiveRadioCaption().IsEmpty())
+    {
+        float Width = 0.0f;
+        float LineHeight = 0.0f;
+        const FString& Caption = Controller.GetLiveRadioCaption();
+        GetTextSize(Caption, Width, LineHeight, GEngine->GetSmallFont(), 1.0f);
+        const float RadioX = (Controller.IsSandboxMode() ? 240.0f : 17.0f) * Sf;
+        const int32 ActiveBars = (!Controller.GetMortarRadioCaption().IsEmpty() ? 1 : 0)
+            + (!Controller.GetApacheRadioCaption().IsEmpty() ? 1 : 0);
+        const float RadioY = ((Controller.IsSandboxMode() ? 74.0f : 71.0f) + ActiveBars * 34.0f) * Sf;
+        const float RadioScale = FMath::Min(1.02f * Sf, FMath::Max(0.0f, Canvas->ClipX - RadioX - 245.0f * Sf) / FMath::Max(Width, 1.0f));
+        const FLinearColor BarCol = Controller.IsLiveRadioUrgent() ? Warm : FLinearColor(0.28f, 0.98f, 0.86f, 1.0f);
+        const FLinearColor TxtCol = Controller.IsLiveRadioUrgent() ? FLinearColor(1.0f, 0.88f, 0.64f, 1.0f) : FLinearColor(0.84f, 1.00f, 0.96f, 1.0f);
+        DrawRect(Slate, RadioX, RadioY, Width * RadioScale + 24.0f * Sf, 28.0f * Sf);
+        DrawRect(BarCol, RadioX, RadioY, 3.0f * Sf, 28.0f * Sf);
+        Text(Caption, {RadioX + 12.0 * S, RadioY + 6.0 * S}, TxtCol, RadioScale);
+    }
     const int32 AlliedCount = Controller.GetActiveCount(ERiverfrontSide::Allied);
     int32 OpforCount = 0;
     for (const ARiverfrontUnit* Enemy : Controller.GetUnits())
@@ -2818,7 +2835,8 @@ void ARiverfrontHUD::DrawVoiceCommandHUD(const ARiverfrontController& Controller
     case ERiverfrontGridOverlayMode::HoverOnly:     GridTag = TEXT("GRID: HOVER [F7]"); break;
     default:                                        GridTag = TEXT("GRID: OFF [F7]"); break;
     }
-    const FString Pill = FString::Printf(TEXT("%s   |   %s   |   %s"), *NetLabel, *ModeLabel, GridTag);
+    const TCHAR* AiTag = Controller.IsMissionCommandInitiative() ? TEXT("AI: INIT [F9]") : TEXT("AI: STRICT [F9]");
+    const FString Pill = FString::Printf(TEXT("%s   |   %s   |   %s   |   %s"), *NetLabel, *ModeLabel, GridTag, AiTag);
 
     float PillW = 0.0f, PillH = 0.0f;
     GetTextSize(Pill, PillW, PillH, GEngine->GetSmallFont(), 0.84f * Sf);

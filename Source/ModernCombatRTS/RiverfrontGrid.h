@@ -51,6 +51,7 @@ enum class ERiverfrontVoiceAction : uint8
     StealthMove,
     Withdraw,
     Suppress,
+    Smoke,
     Halt,
     HoldPosition,
     Posture,
@@ -58,7 +59,9 @@ enum class ERiverfrontVoiceAction : uint8
     MortarTargeted,
     MortarDeploy,
     MortarUndeploy,
-    Status // Heartbeat / mic / error feedback from daemon
+    Batch,        // Multi-unit coordinated orders (commander compound order or autonomous Squad Cortex)
+    RadioCaption, // Synchronized live AI radio speaker + caption bar
+    Status        // Heartbeat / mic / error feedback from daemon
 };
 
 struct FRiverfrontVoiceOrder
@@ -70,8 +73,14 @@ struct FRiverfrontVoiceOrder
     FString PostureName;    // Optional posture ("defensive", "tactical", "aggressive", "stealth")
     FString Transcript;     // Raw STT transcript for HUD banner
     FString ErrorMessage;   // Non-empty if daemon reported mic/STT error or unrecognized order
+    FString RadioCaption;   // Spoken radio caption for live AI radio subtitle bar
+    double RadioDuration = 5.5;
     int32 PrecisionM = 0;   // 50 for 4-digit major square, 5 for 6-digit minor square
     bool bHasGrid = false;
+    bool bRadioUrgent = false;
+    bool bSkipReadback = false;
+    bool bFromAutonomy = false;
+    TArray<FRiverfrontVoiceOrder> BatchOrders;
 };
 
 namespace RiverfrontGrid
@@ -251,6 +260,7 @@ inline ERiverfrontVoiceAction ParseVoiceActionName(const FString& Name)
     if (Lower == TEXT("stealth_move")) return ERiverfrontVoiceAction::StealthMove;
     if (Lower == TEXT("withdraw")) return ERiverfrontVoiceAction::Withdraw;
     if (Lower == TEXT("suppress")) return ERiverfrontVoiceAction::Suppress;
+    if (Lower == TEXT("smoke")) return ERiverfrontVoiceAction::Smoke;
     if (Lower == TEXT("halt")) return ERiverfrontVoiceAction::Halt;
     if (Lower == TEXT("hold_position")) return ERiverfrontVoiceAction::HoldPosition;
     if (Lower == TEXT("posture")) return ERiverfrontVoiceAction::Posture;
@@ -258,8 +268,55 @@ inline ERiverfrontVoiceAction ParseVoiceActionName(const FString& Name)
     if (Lower == TEXT("mortar_targeted")) return ERiverfrontVoiceAction::MortarTargeted;
     if (Lower == TEXT("mortar_deploy")) return ERiverfrontVoiceAction::MortarDeploy;
     if (Lower == TEXT("mortar_undeploy")) return ERiverfrontVoiceAction::MortarUndeploy;
+    if (Lower == TEXT("batch")) return ERiverfrontVoiceAction::Batch;
+    if (Lower == TEXT("radio_caption")) return ERiverfrontVoiceAction::RadioCaption;
     if (Lower == TEXT("status")) return ERiverfrontVoiceAction::Status;
     return ERiverfrontVoiceAction::Unknown;
+}
+
+inline void ParseVoiceOrderObject(const TSharedPtr<FJsonObject>& Obj, FRiverfrontVoiceOrder& OutOrder)
+{
+    OutOrder = {};
+    if (!Obj.IsValid())
+    {
+        return;
+    }
+    FString ActionStr;
+    Obj->TryGetStringField(TEXT("action"), ActionStr);
+    OutOrder.Action = ParseVoiceActionName(ActionStr);
+    Obj->TryGetStringField(TEXT("callsign"), OutOrder.Callsign);
+    OutOrder.Callsign.TrimStartAndEndInline();
+    if (Obj->TryGetStringField(TEXT("grid"), OutOrder.GridRaw))
+    {
+        OutOrder.GridRaw.TrimStartAndEndInline();
+        OutOrder.bHasGrid = !OutOrder.GridRaw.IsEmpty();
+    }
+    FString FeatureStr;
+    if (Obj->TryGetStringField(TEXT("feature"), FeatureStr))
+    {
+        OutOrder.Feature = ParseGridFeatureName(FeatureStr);
+    }
+    Obj->TryGetStringField(TEXT("posture"), OutOrder.PostureName);
+    Obj->TryGetStringField(TEXT("transcript"), OutOrder.Transcript);
+    Obj->TryGetStringField(TEXT("error"), OutOrder.ErrorMessage);
+    Obj->TryGetStringField(TEXT("caption"), OutOrder.RadioCaption);
+    double Dur = 5.5;
+    if (Obj->TryGetNumberField(TEXT("duration"), Dur))
+    {
+        OutOrder.RadioDuration = FMath::Clamp(Dur, 2.0, 14.0);
+    }
+    Obj->TryGetBoolField(TEXT("urgent"), OutOrder.bRadioUrgent);
+    Obj->TryGetBoolField(TEXT("skip_readback"), OutOrder.bSkipReadback);
+    FString SourceStr;
+    if (Obj->TryGetStringField(TEXT("source"), SourceStr))
+    {
+        OutOrder.bFromAutonomy = SourceStr.Equals(TEXT("autonomy"), ESearchCase::IgnoreCase);
+    }
+    int32 Prec = 0;
+    if (Obj->TryGetNumberField(TEXT("precision_m"), Prec))
+    {
+        OutOrder.PrecisionM = Prec;
+    }
 }
 
 inline bool ParseVoiceCommandJson(const FString& JsonText, FRiverfrontVoiceOrder& OutOrder)
@@ -271,28 +328,27 @@ inline bool ParseVoiceCommandJson(const FString& JsonText, FRiverfrontVoiceOrder
     {
         return false;
     }
-    FString ActionStr;
-    Root->TryGetStringField(TEXT("action"), ActionStr);
-    OutOrder.Action = ParseVoiceActionName(ActionStr);
-    Root->TryGetStringField(TEXT("callsign"), OutOrder.Callsign);
-    OutOrder.Callsign.TrimStartAndEndInline();
-    if (Root->TryGetStringField(TEXT("grid"), OutOrder.GridRaw))
+    ParseVoiceOrderObject(Root, OutOrder);
+    if (OutOrder.Action == ERiverfrontVoiceAction::Batch)
     {
-        OutOrder.GridRaw.TrimStartAndEndInline();
-        OutOrder.bHasGrid = !OutOrder.GridRaw.IsEmpty();
-    }
-    FString FeatureStr;
-    if (Root->TryGetStringField(TEXT("feature"), FeatureStr))
-    {
-        OutOrder.Feature = ParseGridFeatureName(FeatureStr);
-    }
-    Root->TryGetStringField(TEXT("posture"), OutOrder.PostureName);
-    Root->TryGetStringField(TEXT("transcript"), OutOrder.Transcript);
-    Root->TryGetStringField(TEXT("error"), OutOrder.ErrorMessage);
-    int32 Prec = 0;
-    if (Root->TryGetNumberField(TEXT("precision_m"), Prec))
-    {
-        OutOrder.PrecisionM = Prec;
+        const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+        if (Root->TryGetArrayField(TEXT("orders"), Arr) && Arr)
+        {
+            for (const TSharedPtr<FJsonValue>& Val : *Arr)
+            {
+                const TSharedPtr<FJsonObject> ChildObj = Val.IsValid() ? Val->AsObject() : nullptr;
+                if (!ChildObj.IsValid()) continue;
+                FRiverfrontVoiceOrder Child;
+                ParseVoiceOrderObject(ChildObj, Child);
+                Child.bFromAutonomy = OutOrder.bFromAutonomy;
+                Child.bSkipReadback = OutOrder.bSkipReadback;
+                if (Child.Transcript.IsEmpty()) Child.Transcript = OutOrder.Transcript;
+                if (Child.Action != ERiverfrontVoiceAction::Unknown && Child.Action != ERiverfrontVoiceAction::Batch)
+                {
+                    OutOrder.BatchOrders.Add(MoveTemp(Child));
+                }
+            }
+        }
     }
     return OutOrder.Action != ERiverfrontVoiceAction::Unknown || !OutOrder.ErrorMessage.IsEmpty();
 }

@@ -421,6 +421,9 @@ public:
     bool IsTacticalGridVisible() const { return GridOverlayMode != ERiverfrontGridOverlayMode::Off; }
     FVector2D GetCameraFocus2D() const { return Focus; }
     bool IsVoiceMovementOnly() const { return bVoiceMovementOnly; }
+    bool IsMissionCommandInitiative() const { return bMissionCommandInitiative; }
+    const FString& GetLiveRadioCaption() const { return LiveRadioCaption; }
+    bool IsLiveRadioUrgent() const { return bLiveRadioUrgent; }
     const FString& GetVoiceBannerText() const { return VoiceBannerText; }
     bool IsVoiceBannerError() const { return bVoiceBannerError; }
     double GetVoiceBannerUntil() const { return VoiceBannerUntil; }
@@ -521,11 +524,17 @@ private:
     void InitVoiceCommandSocket();
     void ShutdownVoiceCommandSocket();
     void SendVoiceDaemonPacket(const char* Payload);
+    void SendVoiceDaemonJson(const FString& JsonPayload);
+    FString BuildBattlefieldStateJson(double Now, const TCHAR* CmdName, const FString& ExtraJsonFields = FString()) const;
+    void SendVoiceOrderResult(double Now, const FString& Unit, bool bOk, const FString& Grid,
+        const FString& Spot, const FString& Intent, const FString& Reason, const FString& Transcript, bool bSkipReadback);
+    void PollAndEmitTacticalTriggers(double Now);
     void TickVoiceCommands(double Now);
     void BeginVoicePTT();
     void EndVoicePTT();
     void ToggleTacticalGridOverlay();
     void ToggleVoiceCommanderMode();
+    void ToggleMissionCommandAutonomy();
     void ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order, double Now);
     void RunMortarCapture();
     void RunMortarRadioCapture();
@@ -831,12 +840,21 @@ private:
     TArray<FRiverfrontVoiceMarker> VoiceMarkers;
     FString VoiceBannerText;
     double VoiceBannerUntil = 0.0;
+    FString LiveRadioCaption;
+    double LiveRadioCaptionUntil = 0.0;
+    bool bLiveRadioUrgent = false;
     double LastVoiceHeartbeatAt = -100.0;
     double NextVoicePingAt = 0.0;
+    double NextVoiceStateSyncAt = 0.0;
     bool bVoicePTTActive = false;
     bool bVoiceBannerError = false;
     ERiverfrontGridOverlayMode GridOverlayMode = ERiverfrontGridOverlayMode::MajorOnly;
     bool bVoiceMovementOnly = false;
+    bool bMissionCommandInitiative = true;
+    TMap<TWeakObjectPtr<const ARiverfrontUnit>, bool> LastTriggerPinned;
+    TMap<TWeakObjectPtr<const ARiverfrontUnit>, int32> LastTriggerWia;
+    TMap<TWeakObjectPtr<const ARiverfrontUnit>, bool> LastTriggerPendingDef;
+    TSet<TWeakObjectPtr<const ARiverfrontUnit>> LastTriggerHeavySpotted;
     bool bHoverBoxDragArmed = false;
     FVector2D GridDragStartGround = FVector2D::ZeroVector;
     FVector2D GridDragCurrentGround = FVector2D::ZeroVector;

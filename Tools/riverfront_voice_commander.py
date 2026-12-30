@@ -1,15 +1,21 @@
-"""100% Local GPU Voice Command Service for ModernCombatRTS (TITAN RTX / faster-whisper).
+"""100% Local GPU Voice Command, AI Radio & Tactical Cortex Service for ModernCombatRTS.
 
-Listens for PTT_START / PTT_STOP / PING packets from UE5 on 127.0.0.1:17772,
-captures 16 kHz mono PCM16 audio via Windows winmm.dll (zero pip dependencies),
-transcribes locally on CUDA via faster-whisper (~150-250 ms), parses grid orders
-deterministically via Tools/riverfront_voice_parser.py, and sends JSON orders back
-to UE5 on 127.0.0.1:17771.
+Runs entirely locally on TITAN RTX (zero cloud cost):
+  - Ears  : faster-whisper (small.en, CTranslate2 FP16, ~0.8 GB VRAM, ~180 ms)
+  - Brain : Qwen3-4B-Instruct-2507 Q4_K_M via llama.cpp (~3.0 GB VRAM, ~450 ms, JSON schema)
+  - Mouth : FasterQwen3TTS 1.7B-VoiceDesign (CUDA Graphs float16 streaming, ~470 ms TTFA)
+            + locked voice personas & handset DSP from Tools/RiverfrontAudio/voice_profiles.json
+
+Bidirectional localhost UDP with UE5:
+  - Daemon Rx: 127.0.0.1:17772 (ping, ptt_start, ptt_stop, state_sync, order_result, tactical_trigger)
+  - UE5 Rx   : 127.0.0.1:17771 (single orders, batch orders, radio_caption, status)
 
 Usage:
   Intermediate/RiverfrontMortarSound/env/Scripts/python.exe Tools/riverfront_voice_commander.py
-  ... --send-text "Alpha 1, take and hold grid 24 31"   # Send a test order directly to UE5
-  ... --transcribe-wav path/to/clip.wav                 # Test local GPU Whisper + parser offline
+  ... --tts kokoro           # Ultra-low-VRAM TTS fallback (0.7 GB, ~176 ms)
+  ... --no-llm               # Deterministic parser + radio templates only
+  ... --send-text "Alpha 1, take and hold grid 14 12"
+  ... --test-reply "Actual, Alpha 1, solid copy grid 14 12, moving to the treeline now. Out."
 """
 
 from __future__ import annotations
@@ -17,12 +23,14 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import re
 import socket
 import sys
 import threading
 import time
 import wave
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -30,7 +38,9 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from riverfront_voice_parser import WHISPER_INITIAL_PROMPT, parse_voice_order
+from riverfront_radio_tts import RealtimeRadioSpeaker  # noqa: E402
+from riverfront_tactical_brain import TacticalBrain, pick_ack_bank_intent  # noqa: E402
+from riverfront_voice_parser import WHISPER_INITIAL_PROMPT, parse_voice_order  # noqa: E402
 
 UE_RX_ADDR = ("127.0.0.1", 17771)  # UE5 listens here
 DAEMON_RX_ADDR = ("127.0.0.1", 17772)  # Daemon listens here
@@ -104,8 +114,7 @@ class WinMMRecorder:
             self._chunks.clear()
         if not raw:
             return np.zeros(0, dtype=np.float32)
-        pcm = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
-        return pcm
+        return np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
 
     def _record_loop(self) -> None:
         hwave = ctypes.c_void_p()
@@ -160,8 +169,22 @@ def load_whisper(model_name: str, use_cpu: bool):
     print(f"[VOICE] Loading faster-whisper '{model_name}' on {device} ({compute})...", flush=True)
     t0 = time.perf_counter()
     model = WhisperModel(model_name, device=device, compute_type=compute)
-    print(f"[VOICE] Ready in {time.perf_counter() - t0:.2f}s (local GPU, zero cloud cost).", flush=True)
+    # Warm up cuDNN/CTranslate2 kernels once at boot so the first PTT call hits ~160 ms instead of ~2-3s cold start!
+    tw = time.perf_counter()
+    warm_audio = np.zeros(int(SAMPLE_RATE * 0.6), dtype=np.float32)
+    _ = list(model.transcribe(warm_audio, language="en", beam_size=1, vad_filter=False, condition_on_previous_text=False)[0])
+    print(
+        f"[VOICE] Whisper ready in {time.perf_counter() - t0:.2f}s "
+        f"(warmed in {time.perf_counter() - tw:.2f}s, local {device.upper()}, zero cloud cost).",
+        flush=True,
+    )
     return model
+
+
+def has_spoken_words(transcript: str) -> bool:
+    """True only when Whisper heard actual alphanumeric speech (ignores empty/punctuation/ambient clicks)."""
+    cleaned = re.sub(r"[^A-Za-z0-9]+", " ", (transcript or "")).strip()
+    return len(cleaned) >= 2
 
 
 def transcribe_audio(model, audio_f32: np.ndarray) -> tuple[str, float]:
@@ -169,8 +192,8 @@ def transcribe_audio(model, audio_f32: np.ndarray) -> tuple[str, float]:
     segments, _info = model.transcribe(
         audio_f32,
         language="en",
-        beam_size=3,
-        vad_filter=True,
+        beam_size=1,
+        vad_filter=False,
         initial_prompt=WHISPER_INITIAL_PROMPT,
         condition_on_previous_text=False,
     )
@@ -195,54 +218,281 @@ def load_wav_16k_mono(wav_path: Path) -> np.ndarray:
     return data
 
 
-def send_udp_json(sock: socket.socket, payload: dict[str, object]) -> None:
-    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    sock.sendto(encoded, UE_RX_ADDR)
+class VoiceCommanderService:
+    """Coordinates STT, Qwen3-4B Tactical Brain, streaming Qwen3-TTS, and UE5 UDP traffic."""
+
+    def __init__(self, whisper_model, brain: TacticalBrain, speaker: RealtimeRadioSpeaker, sock: socket.socket) -> None:
+        self.whisper = whisper_model
+        self.brain = brain
+        self.speaker = speaker
+        self.sock = sock
+        self._sock_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._state: dict[str, Any] = {}
+        self._last_llm_reply_at: float = 0.0
+        self._brain_lock = threading.Lock()
+
+    def send_udp(self, payload: dict[str, Any]) -> None:
+        encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        with self._sock_lock:
+            try:
+                self.sock.sendto(encoded, UE_RX_ADDR)
+            except OSError:
+                pass  # UE5 not listening yet or restarting; ignore ICMP unreachable cleanly
+
+    def snapshot_state(self) -> dict[str, Any]:
+        with self._state_lock:
+            return dict(self._state)
+
+    def update_state(self, new_state: dict[str, Any]) -> None:
+        with self._state_lock:
+            self._state = new_state
+
+    def is_ue_radio_busy(self) -> bool:
+        with self._state_lock:
+            return bool(self._state.get("radio_busy", False) or self._state.get("paused", False))
+
+    def on_radio_start(self, callsign: str, caption: str, est_dur: float, urgent: bool) -> None:
+        self.send_udp({
+            "action": "radio_caption",
+            "callsign": callsign,
+            "caption": caption,
+            "duration": round(est_dur, 2),
+            "urgent": urgent,
+        })
+
+    def handle_transcript_async(self, transcript: str, dur_s: float, stt_ms: float) -> None:
+        threading.Thread(
+            target=self._process_transcript,
+            args=(transcript, dur_s, stt_ms),
+            daemon=True,
+        ).start()
+
+    def _process_transcript(self, transcript: str, dur_s: float, stt_ms: float) -> None:
+        state = self.snapshot_state()
+        det = parse_voice_order(transcript, state=state)
+        det_ok = (det.action != "unknown" and not det.error)
+
+        if self.brain.needs_llm_interpretation(transcript, det_ok):
+            with self._brain_lock:
+                dec = self.brain.interpret_commander_call(transcript, state, fallback_callsign=det.callsign)
+            print(
+                f"[VOICE+BRAIN] {dur_s:.2f}s stt={stt_ms:.0f}ms llm={dec.latency_ms:.0f}ms | "
+                f"\"{transcript}\" -> orders={len(dec.orders)} reply=({dec.reply_unit}) \"{dec.radio_reply}\"",
+                flush=True,
+            )
+            if dec.orders:
+                self._last_llm_reply_at = time.monotonic()
+                if len(dec.orders) == 1:
+                    o = dict(dec.orders[0])
+                    o["transcript"] = transcript
+                    # Prefer instant (<20 ms, 0% GPU) pre-baked ack via UE5 order_result for routine single-unit orders!
+                    use_bank = self.speaker.has_prebaked_for_order(
+                        str(o.get("callsign", "")), str(o.get("action", "")), str(o.get("feature", "")),
+                    )
+                    if use_bank or not dec.radio_reply:
+                        o["skip_readback"] = False
+                        self.send_udp(o)
+                    else:
+                        o["skip_readback"] = True
+                        self.speaker.speak(
+                            dec.reply_unit, dec.radio_reply, urgent=dec.urgent, priority=2,
+                            on_audio_ready=lambda payload=o: self.send_udp(payload),
+                        )
+                else:
+                    batch_payload = {
+                        "action": "batch",
+                        "source": "commander",
+                        "transcript": transcript,
+                        "skip_readback": bool(dec.radio_reply),
+                        "orders": dec.orders,
+                    }
+                    if dec.radio_reply:
+                        # Synchronize UE5 execution with first audio packet so squads never act seconds before replying!
+                        self.speaker.speak(
+                            dec.reply_unit, dec.radio_reply, urgent=dec.urgent, priority=2,
+                            on_audio_ready=lambda payload=batch_payload: self.send_udp(payload),
+                        )
+                    else:
+                        self.send_udp(batch_payload)
+                return
+            if dec.radio_reply:
+                # Pure SitRep / conversational radio exchange (zero unit orders needed!)
+                self.send_udp({
+                    "action": "status",
+                    "transcript": f"\"{transcript}\" -> {dec.reply_unit}: {dec.radio_reply}",
+                })
+                self.speaker.speak(dec.reply_unit, dec.radio_reply, urgent=dec.urgent, priority=2)
+                return
+
+        # Fast deterministic path (<1 ms): UE5 validates, executes, and sends back `order_result` for spoken readback!
+        payload = det.to_dict()
+        print(f"[VOICE] {dur_s:.2f}s stt={stt_ms:.0f}ms | \"{transcript}\" -> {payload}", flush=True)
+        self.send_udp(payload)
+
+    def handle_order_result_async(self, event: dict[str, Any]) -> None:
+        if event.get("skip_readback") and bool(event.get("ok", True)):
+            return  # Multi-unit LLM reply already spoke cleanly (still speak if UE5 refused an order!)
+        threading.Thread(target=self._process_order_result, args=(event,), daemon=True).start()
+
+    def _process_order_result(self, event: dict[str, Any]) -> None:
+        state = self.snapshot_state()
+        # Instant (<20 ms, 0% GPU) locked Qwen3-1.7B pre-baked ack for routine orders!
+        unit, bank_intent, bank_urgent = pick_ack_bank_intent(event, state)
+        grid_lbl = str(event.get("grid", "")).strip()
+        if bank_intent and self.speaker.speak_prebaked(unit, bank_intent, urgent=bank_urgent, grid_suffix=grid_lbl):
+            return
+        # Dynamic / nuanced replies (landmark fallbacks, specific refusals) use live Qwen3-4B + FasterQwen3TTS
+        with self._brain_lock:
+            dec = self.brain.craft_order_readback(event, state)
+        if dec.radio_reply:
+            self.speaker.speak(dec.reply_unit, dec.radio_reply, urgent=dec.urgent, priority=2)
+
+    def handle_tactical_trigger_async(self, trigger: dict[str, Any]) -> None:
+        threading.Thread(target=self._process_tactical_trigger, args=(trigger,), daemon=True).start()
+
+    def _process_tactical_trigger(self, trigger: dict[str, Any]) -> None:
+        state = self.snapshot_state()
+        if state.get("paused"):
+            return
+        with self._brain_lock:
+            dec = self.brain.evaluate_tactical_trigger(trigger, state)
+        if dec is None:
+            return
+        print(
+            f"[CORTEX] trigger={trigger.get('trigger')} unit={trigger.get('unit')} "
+            f"mode={state.get('autonomy_mode','?')} llm={dec.latency_ms:.0f}ms -> "
+            f"orders={len(dec.orders)} reply=\"{dec.radio_reply}\"",
+            flush=True,
+        )
+        if dec.orders:
+            self.send_udp({
+                "action": "batch",
+                "source": "autonomy",
+                "skip_readback": True,
+                "transcript": f"[CORTEX] {dec.reply_unit}: {dec.radio_reply}",
+                "orders": dec.orders,
+            })
+        if dec.radio_reply:
+            self.speaker.speak(dec.reply_unit, dec.radio_reply, urgent=dec.urgent, priority=1)
+
+
+def _install_tee_log() -> None:
+    """Mirror stdout/stderr to Intermediate/RiverfrontLLM/voice_commander.log for latency diagnostics."""
+    log_path = TOOLS_DIR.parent / "Intermediate/RiverfrontLLM/voice_commander.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        fp = log_path.open("w", encoding="utf-8", buffering=1)
+    except OSError:
+        return
+
+    class _Tee:
+        def __init__(self, orig):
+            self._orig = orig
+            self._at_line_start = True
+
+        def write(self, data: str) -> int:
+            self._orig.write(data)
+            if data:
+                for chunk in data.splitlines(keepends=True):
+                    if self._at_line_start and chunk.strip():
+                        fp.write(f"[{time.strftime('%H:%M:%S')}] ")
+                    fp.write(chunk)
+                    self._at_line_start = chunk.endswith("\n")
+            return len(data)
+
+        def flush(self) -> None:
+            self._orig.flush()
+            fp.flush()
+
+    sys.stdout = _Tee(sys.stdout)  # type: ignore[assignment]
+    sys.stderr = _Tee(sys.stderr)  # type: ignore[assignment]
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Local TITAN RTX Voice Commander for ModernCombatRTS")
+    _install_tee_log()
+    # Give voice daemon ABOVE_NORMAL Windows priority so foreground UE5 D3D12 doesn't starve CUDA STT/TTS
+    try:
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00008000)
+    except Exception:
+        pass
+    parser = argparse.ArgumentParser(description="Local TITAN RTX Voice Commander, AI Radio & Tactical Cortex")
     parser.add_argument("--model", default="small.en", help="faster-whisper model name (default: small.en; also try distil-large-v3)")
-    parser.add_argument("--cpu", action="store_true", help="Force CPU inference instead of CUDA")
+    parser.add_argument("--cpu", action="store_true", help="Force CPU inference for faster-whisper")
+    parser.add_argument("--tts", choices=("qwen3", "kokoro", "off"), default="qwen3", help="Streaming radio reply TTS engine (default: qwen3)")
+    parser.add_argument("--no-llm", action="store_true", help="Disable local Qwen3-4B llama-server (deterministic parser + templates only)")
     parser.add_argument("--send-text", default="", help="Parse one text order and send directly to UE5 over UDP, then exit")
     parser.add_argument("--transcribe-wav", default="", help="Transcribe a WAV file locally via faster-whisper + parse order, then exit")
+    parser.add_argument("--test-reply", default="", help="Speak one test radio line locally via streaming TTS + handset DSP, then exit")
+    parser.add_argument("--test-unit", default="ALPHA 1", help="Callsign persona for --test-reply (default: ALPHA 1)")
     args = parser.parse_args()
 
     if args.send_text:
         order = parse_voice_order(args.send_text)
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        send_udp_json(sock, order.to_dict())
+        sock.sendto(json.dumps(order.to_dict(), ensure_ascii=False).encode("utf-8"), UE_RX_ADDR)
         print(f"SENT_ORDER {json.dumps(order.to_dict())}", flush=True)
         return
 
-    model = load_whisper(args.model, args.cpu)
+    if args.test_reply:
+        speaker = RealtimeRadioSpeaker(backend=args.tts)
+        speaker.start()
+        speaker.speak(args.test_unit, args.test_reply, urgent=False, priority=2)
+        time.sleep(0.2)
+        speaker._queue.join() if hasattr(speaker._queue, "join") else None
+        speaker.stop()
+        return
+
+    whisper_model = load_whisper(args.model, args.cpu)
 
     if args.transcribe_wav:
         audio = load_wav_16k_mono(Path(args.transcribe_wav))
-        transcript, ms = transcribe_audio(model, audio)
+        transcript, ms = transcribe_audio(whisper_model, audio)
         order = parse_voice_order(transcript)
         print(f"WAV_TRANSCRIBE ms={ms:.0f} transcript={transcript!r}", flush=True)
         print(f"WAV_PARSED {json.dumps(order.to_dict())}", flush=True)
         return
 
+    brain = TacticalBrain(enable_llm=not args.no_llm)
+    brain.start()
+
     recorder = WinMMRecorder(SAMPLE_RATE)
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     rx.bind(DAEMON_RX_ADDR)
-    rx.settimeout(0.25)
+    rx.settimeout(0.20)
+    # Dedicated TX socket so Windows ICMP Port-Unreachable (WinError 10054) before UE5 starts never hits rx!
+    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    service_holder: list[VoiceCommanderService] = []
+    speaker = RealtimeRadioSpeaker(
+        backend=args.tts,
+        on_start=lambda c, t, d, u: service_holder[0].on_radio_start(c, t, d, u) if service_holder else None,
+        is_busy_fn=lambda: service_holder[0].is_ue_radio_busy() if service_holder else False,
+    )
+    service = VoiceCommanderService(whisper_model, brain, speaker, tx)
+    service_holder.append(service)
+    speaker.start()
 
     mics = recorder.device_count()
-    print(f"[VOICE] Listening on {DAEMON_RX_ADDR[0]}:{DAEMON_RX_ADDR[1]} -> UE5 {UE_RX_ADDR[0]}:{UE_RX_ADDR[1]} (mics={mics})", flush=True)
+    print(
+        f"[VOICE] Online: STT={args.model} | Brain={'Qwen3-4B' if brain.is_llm_online else 'templates'} | "
+        f"TTS={args.tts} | UDP {DAEMON_RX_ADDR[1]}->{UE_RX_ADDR[1]} (mics={mics})",
+        flush=True,
+    )
     if mics == 0:
         print("[VOICE] WARNING: No Windows recording device detected yet. Plug in a mic — PTT auto-opens on key press.", flush=True)
-    print("[VOICE] Hold [~], [Mouse4], or [F6] in ModernCombatRTS to transmit grid orders. Press Ctrl+C to stop.", flush=True)
+    print("[VOICE] Hold [~], [Mouse4], or [F6] in ModernCombatRTS to transmit. [F9] toggles Mission Command AI autonomy.", flush=True)
 
-    send_udp_json(rx, {"action": "status", "transcript": "Voice Net Online"})
+    service.send_udp({"action": "status", "transcript": "Voice Net & AI Radio Online"})
     try:
         while True:
             try:
-                data, _addr = rx.recvfrom(4096)
-            except socket.timeout:
+                data, _addr = rx.recvfrom(16384)
+            except (socket.timeout, ConnectionResetError):
+                continue
+            except OSError:
+                time.sleep(0.05)
                 continue
             try:
                 msg = json.loads(data.decode("utf-8", errors="ignore"))
@@ -250,34 +500,50 @@ def main() -> None:
                 continue
             cmd = str(msg.get("cmd", "")).lower()
             if cmd == "ping":
-                send_udp_json(rx, {"action": "status"})
+                service.send_udp({"action": "status"})
+            elif cmd == "state_sync":
+                service.update_state(msg)
+            elif cmd == "order_result":
+                if isinstance(msg.get("allies"), list):
+                    service.update_state(msg)
+                elif isinstance(msg.get("state"), dict):
+                    service.update_state(msg["state"])
+                service.handle_order_result_async(msg)
+            elif cmd == "tactical_trigger":
+                if isinstance(msg.get("allies"), list):
+                    service.update_state(msg)
+                elif isinstance(msg.get("state"), dict):
+                    service.update_state(msg["state"])
+                service.handle_tactical_trigger_async(msg)
             elif cmd == "ptt_start":
                 if not recorder.start():
                     print(f"[VOICE] PTT_ERR: {recorder.last_error}", flush=True)
-                    send_udp_json(rx, {"action": "status", "error": recorder.last_error})
+                    service.send_udp({"action": "status", "error": recorder.last_error})
                 else:
                     print("[VOICE] PTT START (recording...)", flush=True)
             elif cmd == "ptt_stop":
                 audio = recorder.stop()
                 dur_s = len(audio) / float(SAMPLE_RATE)
-                if dur_s < 0.22:
-                    print(f"[VOICE] PTT STOP (too short: {dur_s:.2f}s)", flush=True)
-                    send_udp_json(rx, {"action": "unknown", "error": "Transmission too short — hold PTT while speaking"})
+                if dur_s < 0.28:
+                    print(f"[VOICE] Ignored accidental PTT tap ({dur_s:.2f}s)", flush=True)
                     continue
                 peak = float(np.max(np.abs(audio)))
                 if peak < 0.004:
-                    print(f"[VOICE] PTT STOP (silent mic: peak={peak:.5f})", flush=True)
-                    send_udp_json(rx, {"action": "unknown", "error": "No mic audio detected — check Windows input device"})
+                    print(f"[VOICE] Ignored silent PTT ({dur_s:.2f}s, peak={peak:.5f})", flush=True)
                     continue
-                transcript, ms = transcribe_audio(model, audio)
-                order = parse_voice_order(transcript)
-                print(f"[VOICE] {dur_s:.2f}s -> {ms:.0f}ms | \"{transcript}\" -> {order.to_dict()}", flush=True)
-                send_udp_json(rx, order.to_dict())
+                transcript, ms = transcribe_audio(whisper_model, audio)
+                if not has_spoken_words(transcript):
+                    print(f"[VOICE] Ignored non-speech PTT ({dur_s:.2f}s, stt={ms:.0f}ms, raw={transcript!r})", flush=True)
+                    continue
+                service.handle_transcript_async(transcript, dur_s, ms)
     except KeyboardInterrupt:
-        print("\n[VOICE] Shutting down local voice commander.", flush=True)
+        print("\n[VOICE] Shutting down local voice commander & AI radio.", flush=True)
     finally:
         recorder.stop()
+        speaker.stop()
+        brain.stop()
         rx.close()
+        tx.close()
 
 
 if __name__ == "__main__":

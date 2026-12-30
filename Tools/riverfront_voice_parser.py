@@ -8,18 +8,20 @@ tactical intents ("take and hold", "assault", "bound", "stealth", "withdraw",
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import asdict, dataclass
 
 WHISPER_INITIAL_PROMPT = (
-    "Military tactical radio orders: Alpha 1, Bravo 1, Charlie 1, Sniper 1, Mortar 1, "
+    "Military tactical radio orders: Alpha 1, Bravo 1, Charlie 1, Longbow 1, Sniper 1, Mortar 1, "
     "Rover 1, Rover 2, Humvee, Jackal 1, BlackHawk, Chalk 1, Steel Rain, Viper 6, all squads. "
+    "Hostile targets: Cinder 1, Cinder 2, Cinder 3, Cinder 4, Cinder 5, DShK 1, Technical, Taliban sniper. "
     "Grid reference Alpha Bravo, zero, one, two, three, four, five, six, seven, eight, niner. "
     "Move to the treeline at, move to the house at, building, compound, stone wall, sandbags, "
     "boulders, rocks, high ground, ridge, hilltop, brush, foxhole, road, hard cover. "
-    "Move to grid, take and hold grid, assault grid, bound to grid, flank to grid, suppress grid, "
-    "fall back to grid, stealth recon grid, hold position, halt, go defensive, tactical posture, "
-    "aggressive posture, deploy mortars, undeploy mortars, fire mission, area fire, targeted fire."
+    "Attack Cinder 2, engage, pop smoke on, suppress, assault grid, take and hold grid, bound to grid, "
+    "flank to grid, fall back to grid, stealth recon grid, hold position, halt, go defensive, "
+    "tactical posture, aggressive posture, deploy mortars, undeploy mortars, fire mission, area fire."
 )
 
 NATO_LETTERS: dict[str, str] = {
@@ -186,9 +188,9 @@ def _extract_callsign(prefix_text: str) -> str:
     if re.search(r"\bblack\s*hawk\b", prefix_text):
         return "BLACKHAWK"
 
-    # Standard callsign + optional unit number ("alpha 1", "alpha one", "bravo", "sniper 1", "mortar 1", "rover 2")
+    # Standard callsign + optional unit number ("alpha 1", "alpha one", "bravo", "longbow 1", "sniper 1", "mortar 1", "rover 2")
     pat = re.compile(
-        r"\b(alpha|alfa|bravo|charlie|delta|sniper|marksman|mortar|mortars|rover|humvee|jackal|chalk|armor|tank)"
+        r"\b(alpha|alfa|bravo|charlie|delta|longbow|sniper|marksman|mortar|mortars|rover|humvee|jackal|chalk|armor|tank)"
         r"(?:\s+(one|won|two|three|four|five|six|seven|eight|nine|niner|[1-9]))?\b"
     )
     m = pat.search(prefix_text)
@@ -198,7 +200,7 @@ def _extract_callsign(prefix_text: str) -> str:
     num_tok = m.group(2)
     canonical = {
         "alfa": "ALPHA", "alpha": "ALPHA", "bravo": "BRAVO", "charlie": "CHARLIE",
-        "delta": "DELTA", "sniper": "SNIPER", "marksman": "SNIPER",
+        "delta": "DELTA", "longbow": "LONGBOW", "sniper": "SNIPER", "marksman": "SNIPER",
         "mortar": "MORTAR", "mortars": "MORTAR", "rover": "ROVER",
         "humvee": "HUMVEE", "jackal": "JACKAL", "chalk": "CHALK",
         "armor": "ROVER", "tank": "ROVER",
@@ -210,7 +212,74 @@ def _extract_callsign(prefix_text: str) -> str:
     return canonical
 
 
-def parse_voice_order(transcript: str) -> ParsedVoiceOrder:
+ENEMY_PHONETIC_ALIASES: dict[str, str] = {
+    "center": "cinder", "sender": "cinder", "sinder": "cinder", "cynder": "cinder",
+    "synder": "cinder", "tinder": "cinder", "cinda": "cinder", "scenter": "cinder",
+    "senter": "cinder", "sinter": "cinder", "zinder": "cinder", "cinders": "cinder", "centers": "cinder",
+    "dushka": "dshk", "dishka": "dshk", "dashka": "dshk", "dshka": "dshk", "dsk": "dshk",
+}
+
+
+def _resolve_spotted_enemy_grid(cleaned: str, state: dict | None, prefer_pinpoint: bool = False) -> tuple[str, int, str]:
+    """Instant (<0.5 ms) lookup of a player-spotted enemy callsign (e.g. 'cinder 2' -> grid) from UE5 state_sync.
+
+    Includes phonetic/fuzzy matching so common Whisper mishearings ('Center 2', 'Sender to', 'Dushka 1')
+    still resolve deterministically without paying a multi-second LLM round-trip.
+    """
+    if not state or not isinstance(state.get("enemies"), list):
+        return "", 0, ""
+
+    # Normalize phonetic enemy aliases + spoken digits (including 'cinder to' -> 'cinder 2')
+    raw_tokens = cleaned.replace("dash k", "dshk").split()
+    norm_tokens: list[str] = []
+    for tok in raw_tokens:
+        mapped = ENEMY_PHONETIC_ALIASES.get(tok, tok)
+        if mapped == "to" and norm_tokens and norm_tokens[-1] in ("cinder", "dshk", "technical", "sniper", "viper", "taliban"):
+            mapped = "2"
+        else:
+            mapped = SINGLE_DIGITS.get(mapped, mapped)
+        norm_tokens.append(mapped)
+    norm_text = " ".join(norm_tokens)
+
+    best_exact: dict | None = None
+    best_fuzzy: dict | None = None
+    best_prefix: dict | None = None
+    for enemy in state.get("enemies", []):
+        if not isinstance(enemy, dict):
+            continue
+        ecall = _clean_text(str(enemy.get("callsign", "")))
+        if not ecall:
+            continue
+        if re.search(rf"\b{re.escape(ecall)}\b", norm_text):
+            best_exact = enemy
+            break
+        eparts = ecall.split()
+        base = eparts[0]
+        enum = eparts[1] if len(eparts) > 1 and eparts[1].isdigit() else ""
+        # Fuzzy base match + exact unit number (e.g. "senter 2" -> "cinder 2"), excluding friendly callsigns
+        if enum and len(base) >= 4:
+            for idx in range(len(norm_tokens) - 1):
+                cand = norm_tokens[idx]
+                if norm_tokens[idx + 1] == enum and len(cand) >= 4 and cand not in CALLSIGN_WORDS:
+                    if difflib.SequenceMatcher(None, cand, base).ratio() >= 0.65:
+                        best_fuzzy = best_fuzzy or enemy
+                        break
+        if len(base) >= 4 and re.search(rf"\b{re.escape(base)}\b", norm_text):
+            best_prefix = best_prefix or enemy
+
+    hit = best_exact or best_fuzzy or best_prefix
+    if not hit:
+        return "", 0, ""
+    raw_g = str(hit.get("grid6" if prefer_pinpoint else "grid4") or hit.get("grid4") or "")
+    digits = re.sub(r"\D+", "", raw_g)
+    if len(digits) == 6:
+        return digits, 5, str(hit.get("callsign", ""))
+    if len(digits) == 4:
+        return digits, 50, str(hit.get("callsign", ""))
+    return "", 0, ""
+
+
+def parse_voice_order(transcript: str, state: dict | None = None) -> ParsedVoiceOrder:
     """Parse a raw spoken tactical command into a validated ParsedVoiceOrder."""
     raw = transcript.strip()
     cleaned = _clean_text(raw)
@@ -233,8 +302,6 @@ def parse_voice_order(transcript: str) -> ParsedVoiceOrder:
     if grid_part:
         grid_digits, grid_error = _extract_grid_digits(grid_part)
     else:
-        tail_matches = list(re.finditer(r"\b(?:at|in|near|to|on)\s+([a-z0-9\s]+)$", pre_grid))
-        # Also scan every 'at/in/to/on' anchor from right to left so "move to the treeline at 14 12" grabs "14 12"!
         for anchor in reversed(list(re.finditer(r"\b(?:at|in|near|to|on)\s+", pre_grid))):
             cand_digits, cand_err = _extract_grid_digits(pre_grid[anchor.end():])
             if cand_digits or cand_err:
@@ -250,6 +317,16 @@ def parse_voice_order(transcript: str) -> ParsedVoiceOrder:
 
     # 4-digit = 50m Major Grid Square; 6-digit = 5m Minor Grid Square (10x10 inside Major)
     prec = 50 if len(grid_digits) == 4 else (5 if len(grid_digits) == 6 else 0)
+
+    # If no explicit grid was spoken, check for a player-spotted enemy callsign (e.g. "Alpha 1, attack Cinder 2",
+    # "Bravo 1, pop smoke on DShK 1") — clears any spurious 1-digit error from the enemy callsign's own number!
+    enemy_target_name = ""
+    if not grid_digits and state:
+        want_pinpoint = bool(re.search(r"\b(mortar|fire mission|suppress|smoke|targeted|strike|shell)\b", cleaned))
+        eg, ep, ename = _resolve_spotted_enemy_grid(cleaned, state, prefer_pinpoint=want_pinpoint)
+        if eg:
+            grid_digits, prec, enemy_target_name = eg, ep, ename
+            grid_error = ""
 
     # 1. Mortar deploy / undeploy (no grid needed)
     is_mortar_ctx = callsign.startswith("MORTAR") or callsign == "STEEL RAIN" or bool(re.search(r"\b(mortar|mortars|tubes|steel rain)\b", cleaned))
@@ -271,13 +348,23 @@ def parse_voice_order(transcript: str) -> ParsedVoiceOrder:
         return ParsedVoiceOrder(action=action, callsign=callsign or "STEEL RAIN", grid=grid_digits, precision_m=prec, transcript=raw)
 
     # 3. Phase 3 tactical intents with grid coordinates
-    if re.search(r"\b(take and hold|seize and hold|capture and hold|assault and hold|secure and hold|take|seize|secure|capture)\b", pre_grid):
+    if (
+        re.search(r"\b(take and hold|seize and hold|capture and hold|assault and hold|secure and hold|take|seize|secure|capture)\b", pre_grid)
+        and not re.search(r"\btake\s+out\b", pre_grid)
+    ):
         if grid_error:
             return ParsedVoiceOrder(action="unknown", callsign=callsign, transcript=raw, error=grid_error)
         if not grid_digits:
             return ParsedVoiceOrder(action="unknown", callsign=callsign, transcript=raw, error="Take and hold requires a 4- or 6-digit grid")
         adv_posture = "aggressive" if re.search(r"\b(assault|seize|aggressive|storm)\b", pre_grid) else "tactical"
         return ParsedVoiceOrder(action="take_and_hold", callsign=callsign, grid=grid_digits, precision_m=prec, feature=feature, posture=adv_posture, transcript=raw)
+
+    if re.search(r"\b(smoke|pop smoke|throw smoke|smoke screen)\b", pre_grid) and (grid_digits or grid_error or grid_part):
+        if grid_error:
+            return ParsedVoiceOrder(action="unknown", callsign=callsign, transcript=raw, error=grid_error)
+        if not grid_digits:
+            return ParsedVoiceOrder(action="unknown", callsign=callsign, transcript=raw, error="Smoke order requires a 4- or 6-digit grid or spotted target")
+        return ParsedVoiceOrder(action="smoke", callsign=callsign, grid=grid_digits, precision_m=prec, feature=feature, transcript=raw)
 
     if re.search(r"\b(suppress|suppressive|area fire|lay down fire|fire on)\b", pre_grid):
         if grid_error:
@@ -286,7 +373,7 @@ def parse_voice_order(transcript: str) -> ParsedVoiceOrder:
             return ParsedVoiceOrder(action="unknown", callsign=callsign, transcript=raw, error="Suppress order requires a 4- or 6-digit grid")
         return ParsedVoiceOrder(action="suppress", callsign=callsign, grid=grid_digits, precision_m=prec, feature=feature, transcript=raw)
 
-    if re.search(r"\b(assault|attack move|attack|charge|push into|push to)\b", pre_grid):
+    if re.search(r"\b(assault|attack move|attack|engage|hit|destroy|eliminate|take out|wipe out|shoot|open fire|clear|charge|push into|push to|push)\b", pre_grid) or enemy_target_name:
         if grid_error:
             return ParsedVoiceOrder(action="unknown", callsign=callsign, transcript=raw, error=grid_error)
         if not grid_digits:

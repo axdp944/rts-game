@@ -453,6 +453,31 @@ bool FRiverfrontTacticalGridAndVoiceOrdersTest::RunTest(const FString& Parameter
     TestTrue(TEXT("bHasGrid is true"), Order.bHasGrid);
     TestEqual(TEXT("Posture parsed"), Order.PostureName, FString(TEXT("tactical")));
     TestFalse(TEXT("Rejects malformed JSON"), RiverfrontGrid::ParseVoiceCommandJson(TEXT("{bad json"), Order));
+
+    // Multi-unit batch & autonomous Cortex JSON parsing
+    FRiverfrontVoiceOrder BatchOrder;
+    TestTrue(TEXT("Parses multi-order autonomous batch JSON"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"batch\",\"source\":\"autonomy\",\"skip_readback\":true,\"orders\":[{\"callsign\":\"ALPHA 1\",\"action\":\"smoke\",\"grid\":\"15 12\",\"feature\":\"\",\"posture\":\"\"},{\"callsign\":\"BRAVO 1\",\"action\":\"bound\",\"grid\":\"15 11\",\"feature\":\"treeline\",\"posture\":\"tactical\"}]}"),
+        BatchOrder));
+    TestEqual(TEXT("Batch action parsed"), BatchOrder.Action, ERiverfrontVoiceAction::Batch);
+    TestTrue(TEXT("Batch marked from autonomy"), BatchOrder.bFromAutonomy);
+    TestEqual(TEXT("Batch has 2 child orders"), BatchOrder.BatchOrders.Num(), 2);
+    if (BatchOrder.BatchOrders.Num() == 2)
+    {
+        TestEqual(TEXT("Child 0 is Smoke"), BatchOrder.BatchOrders[0].Action, ERiverfrontVoiceAction::Smoke);
+        TestTrue(TEXT("Child 0 inherits autonomy flag"), BatchOrder.BatchOrders[0].bFromAutonomy);
+        TestEqual(TEXT("Child 1 is Bound"), BatchOrder.BatchOrders[1].Action, ERiverfrontVoiceAction::Bound);
+        TestEqual(TEXT("Child 1 feature is Treeline"), BatchOrder.BatchOrders[1].Feature, ERiverfrontGridFeature::Treeline);
+    }
+
+    // Live AI radio caption sync packet
+    FRiverfrontVoiceOrder RadioCap;
+    TestTrue(TEXT("Parses live radio_caption JSON"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"radio_caption\",\"callsign\":\"ALPHA 1\",\"caption\":\"Actual, Alpha 1 moving to treeline 14 12. Out.\",\"duration\":6.2,\"urgent\":true}"),
+        RadioCap));
+    TestEqual(TEXT("RadioCaption action parsed"), RadioCap.Action, ERiverfrontVoiceAction::RadioCaption);
+    TestTrue(TEXT("RadioCaption urgent flag parsed"), RadioCap.bRadioUrgent);
+    TestTrue(TEXT("RadioCaption text preserved"), RadioCap.RadioCaption.Contains(TEXT("treeline")));
     return true;
 }
 #endif

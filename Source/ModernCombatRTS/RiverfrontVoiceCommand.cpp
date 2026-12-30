@@ -11,6 +11,49 @@
 
 namespace
 {
+FString EscapeJson(const FString& In)
+{
+    FString Out;
+    Out.Reserve(In.Len() + 8);
+    for (TCHAR Ch : In)
+    {
+        if (Ch == TEXT('\\')) Out += TEXT("\\\\");
+        else if (Ch == TEXT('"')) Out += TEXT("\\\"");
+        else if (Ch == TEXT('\n') || Ch == TEXT('\r')) Out += TEXT(" ");
+        else if (Ch >= 32) Out.AppendChar(Ch);
+    }
+    return Out;
+}
+
+const TCHAR* UnitTypeTag(ERiverfrontUnitType Type)
+{
+    switch (Type)
+    {
+    case ERiverfrontUnitType::Infantry:   return TEXT("infantry");
+    case ERiverfrontUnitType::SniperTeam: return TEXT("sniper");
+    case ERiverfrontUnitType::Armor:      return TEXT("armor");
+    case ERiverfrontUnitType::Humvee:     return TEXT("humvee");
+    case ERiverfrontUnitType::Mortar:     return TEXT("mortar");
+    case ERiverfrontUnitType::BlackHawk:  return TEXT("blackhawk");
+    case ERiverfrontUnitType::Apache:     return TEXT("apache");
+    case ERiverfrontUnitType::DShK:       return TEXT("dshk");
+    case ERiverfrontUnitType::Technical:  return TEXT("technical");
+    default:                              return TEXT("unit");
+    }
+}
+
+const TCHAR* MortarStateTag(EMortarDeployState State)
+{
+    switch (State)
+    {
+    case EMortarDeployState::Deployed:    return TEXT("deployed");
+    case EMortarDeployState::Packed:      return TEXT("packed");
+    case EMortarDeployState::Deploying:   return TEXT("deploying");
+    case EMortarDeployState::Undeploying: return TEXT("undeploying");
+    default:                              return TEXT("");
+    }
+}
+
 bool MatchUnitCallsign(const ARiverfrontUnit& Unit, const FString& QueryUpper)
 {
     const FString CallUpper = Unit.GetCallsign().ToUpper();
@@ -374,6 +417,213 @@ void ARiverfrontController::SendVoiceDaemonPacket(const char* Payload)
     VoiceTxSocket->SendTo(reinterpret_cast<const uint8*>(Payload), Len, BytesSent, *Addr);
 }
 
+void ARiverfrontController::SendVoiceDaemonJson(const FString& JsonPayload)
+{
+    const FTCHARToUTF8 Utf8(*JsonPayload);
+    if (Utf8.Length() <= 0 || !VoiceTxSocket)
+    {
+        return;
+    }
+    ISocketSubsystem* Sub = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+    if (!Sub)
+    {
+        return;
+    }
+    TSharedRef<FInternetAddr> Addr = Sub->CreateInternetAddr();
+    bool bValid = false;
+    Addr->SetIp(TEXT("127.0.0.1"), bValid);
+    Addr->SetPort(RiverfrontVoiceTxPort);
+    int32 BytesSent = 0;
+    VoiceTxSocket->SendTo(reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length(), BytesSent, *Addr);
+}
+
+FString ARiverfrontController::BuildBattlefieldStateJson(double Now, const TCHAR* CmdName, const FString& ExtraJsonFields) const
+{
+    if (!Environment)
+    {
+        return FString();
+    }
+    const FBox2D Bounds = Environment->GetPlayableBounds();
+    const double SpanX = FMath::Max(1.0, Bounds.Max.X - Bounds.Min.X);
+    const double SpanY = FMath::Max(1.0, Bounds.Max.Y - Bounds.Min.Y);
+    const int32 MaxMajE = RiverfrontGridOriginMajorEasting + FMath::Max(0, FMath::CeilToInt(SpanX / RiverfrontGridMajorSizeM) - 1);
+    const int32 MaxMajN = RiverfrontGridOriginMajorNorthing + FMath::Max(0, FMath::CeilToInt(SpanY / RiverfrontGridMajorSizeM) - 1);
+    const TCHAR* MapTag = Environment->IsNaturalValley() ? TEXT("NaturalValley")
+        : (Environment->IsAfghanVillage() ? TEXT("AfghanVillage")
+            : (Environment->IsSandbox() ? TEXT("Sandbox") : TEXT("Riverfront")));
+    const bool bRadioBusy = (Now < MortarRadioUntil || Now < ApacheRadioUntil);
+
+    FString Out;
+    Out.Reserve(2048);
+    Out += FString::Printf(
+        TEXT("{\"cmd\":\"%s\",\"map\":\"%s\",\"time\":%.1f,\"paused\":%s,\"autonomy_mode\":\"%s\",\"radio_busy\":%s,\"selected\":\"%s\",\"grid_min\":[%d,%d],\"grid_max\":[%d,%d],\"mortar_ammo\":%d"),
+        CmdName, MapTag, Now,
+        bTacticalPaused ? TEXT("true") : TEXT("false"),
+        bMissionCommandInitiative ? TEXT("initiative") : TEXT("strict"),
+        bRadioBusy ? TEXT("true") : TEXT("false"),
+        Selected ? *EscapeJson(Selected->GetCallsign()) : TEXT(""),
+        RiverfrontGridOriginMajorEasting, RiverfrontGridOriginMajorNorthing,
+        MaxMajE, MaxMajN, MortarAmmo);
+    if (!ExtraJsonFields.IsEmpty())
+    {
+        Out += TEXT(",");
+        Out += ExtraJsonFields;
+    }
+
+    Out += TEXT(",\"allies\":[");
+    bool bFirstAlly = true;
+    for (const ARiverfrontUnit* U : Units)
+    {
+        if (!U || !U->IsAlive() || U->IsEmbarked() || U->IsAIControlledAsset() || U->GetSide() != ERiverfrontSide::Allied)
+        {
+            continue;
+        }
+        if (!bFirstAlly) Out += TEXT(",");
+        bFirstAlly = false;
+        const FVector2D Pos = U->GetGroundPosition();
+        const int32 HpPct = FMath::Clamp(FMath::RoundToInt(100.0 * U->GetCombat().Health / FMath::Max(1, U->GetCombat().MaxHealth)), 0, 100);
+        const int32 Wia = U->IsInfantry() ? (U->GetIncapacitatedSoldierCount() + U->GetWoundedSoldierCount()) : 0;
+        const int32 AmmoPct = U->IsMortar() ? FMath::Clamp(FMath::RoundToInt(100.0 * MortarAmmo / FMath::Max(1, RiverfrontMortarDefaultAmmo)), 0, 100) : 100;
+        const TCHAR* PostureStr = U->IsInfantry() ? ARiverfrontUnit::AttackPostureLabel(U->GetAttackPosture()) : TEXT("STANDARD");
+        const TCHAR* MortarStr = U->IsMortar() ? MortarStateTag(U->GetMortarDeployState()) : TEXT("");
+        const bool bInCombat = (U->GetEffectiveEngagementTarget() != nullptr) || U->IsRecentlyFiring(Now);
+        Out += FString::Printf(
+            TEXT("{\"callsign\":\"%s\",\"type\":\"%s\",\"grid4\":\"%s\",\"grid6\":\"%s\",\"hp_pct\":%d,\"wia\":%d,\"ammo_pct\":%d,\"smoke\":%d,\"posture\":\"%s\",\"in_cover\":%s,\"suppressed\":%s,\"pinned\":%s,\"moving\":%s,\"in_combat\":%s,\"mortar_state\":\"%s\"}"),
+            *EscapeJson(U->GetCallsign()), UnitTypeTag(U->GetUnitType()),
+            *RiverfrontGrid::WorldToGrid4(Pos, Bounds), *RiverfrontGrid::WorldToGrid6(Pos, Bounds),
+            HpPct, Wia, AmmoPct, U->IsInfantry() ? U->GetSmokeGrenadeCount() : 0, PostureStr,
+            U->IsInCoverCue(Now) ? TEXT("true") : TEXT("false"),
+            U->IsSuppressed(Now) ? TEXT("true") : TEXT("false"),
+            U->IsPinned(Now) ? TEXT("true") : TEXT("false"),
+            U->IsMoving() ? TEXT("true") : TEXT("false"),
+            bInCombat ? TEXT("true") : TEXT("false"),
+            MortarStr);
+    }
+
+    // Strictly respect Fog of War: ONLY include enemies currently spotted for the player!
+    Out += TEXT("],\"enemies\":[");
+    bool bFirstEnemy = true;
+    for (const ARiverfrontUnit* E : Units)
+    {
+        if (!E || !E->IsAlive() || E->IsEmbarked() || E->GetSide() != ERiverfrontSide::Opfor || !IsUnitSpottedForPlayer(*E))
+        {
+            continue;
+        }
+        if (!bFirstEnemy) Out += TEXT(",");
+        bFirstEnemy = false;
+        const FVector2D Pos = E->GetGroundPosition();
+        const int32 HpPct = FMath::Clamp(FMath::RoundToInt(100.0 * E->GetCombat().Health / FMath::Max(1, E->GetCombat().MaxHealth)), 0, 100);
+        Out += FString::Printf(
+            TEXT("{\"callsign\":\"%s\",\"type\":\"%s\",\"grid4\":\"%s\",\"grid6\":\"%s\",\"hp_pct\":%d,\"in_cover\":%s}"),
+            *EscapeJson(E->GetCallsign()), UnitTypeTag(E->GetUnitType()),
+            *RiverfrontGrid::WorldToGrid4(Pos, Bounds), *RiverfrontGrid::WorldToGrid6(Pos, Bounds),
+            HpPct, E->IsInCoverCue(Now) ? TEXT("true") : TEXT("false"));
+    }
+    Out += TEXT("]}");
+    return Out;
+}
+
+void ARiverfrontController::SendVoiceOrderResult(double Now, const FString& Unit, bool bOk, const FString& Grid,
+    const FString& Spot, const FString& Intent, const FString& Reason, const FString& Transcript, bool bSkipReadback)
+{
+    if (!IsVoiceDaemonConnected(Now) || !Environment)
+    {
+        return;
+    }
+    const FString Extra = FString::Printf(
+        TEXT("\"unit\":\"%s\",\"ok\":%s,\"grid\":\"%s\",\"spot\":\"%s\",\"intent\":\"%s\",\"reason\":\"%s\",\"transcript\":\"%s\",\"skip_readback\":%s"),
+        *EscapeJson(Unit), bOk ? TEXT("true") : TEXT("false"),
+        *EscapeJson(Grid), *EscapeJson(Spot), *EscapeJson(Intent),
+        *EscapeJson(Reason), *EscapeJson(Transcript), bSkipReadback ? TEXT("true") : TEXT("false"));
+    SendVoiceDaemonJson(BuildBattlefieldStateJson(Now, TEXT("order_result"), Extra));
+}
+
+void ARiverfrontController::PollAndEmitTacticalTriggers(double Now)
+{
+    if (!Environment || bBoardMenu || bOperational || bEncounterEnded || bTacticalPaused || !IsVoiceDaemonConnected(Now))
+    {
+        return;
+    }
+    auto EmitTrigger = [&](const FString& UnitName, const TCHAR* TriggerKind, const FString& Detail)
+    {
+        const FString Extra = FString::Printf(
+            TEXT("\"unit\":\"%s\",\"trigger\":\"%s\",\"detail\":\"%s\""),
+            *EscapeJson(UnitName), TriggerKind, *EscapeJson(Detail));
+        SendVoiceDaemonJson(BuildBattlefieldStateJson(Now, TEXT("tactical_trigger"), Extra));
+    };
+
+    const FBox2D Bounds = Environment->GetPlayableBounds();
+    for (const ARiverfrontUnit* U : Units)
+    {
+        if (!U || !U->IsAlive() || U->IsEmbarked() || U->IsAIControlledAsset() || U->GetSide() != ERiverfrontSide::Allied)
+        {
+            continue;
+        }
+        const TWeakObjectPtr<const ARiverfrontUnit> Key(U);
+        const bool bPinnedNow = U->IsInfantry() && U->IsPinned(Now);
+        const bool bWasPinned = LastTriggerPinned.FindRef(Key);
+        LastTriggerPinned.Add(Key, bPinnedNow);
+        if (bPinnedNow && !bWasPinned)
+        {
+            EmitTrigger(U->GetCallsign(), TEXT("pinned"),
+                FString::Printf(TEXT("Pinned under heavy fire at AB %s"), *RiverfrontGrid::WorldToGrid4(U->GetGroundPosition(), Bounds)));
+            return;
+        }
+
+        const int32 WiaNow = U->IsInfantry() ? (U->GetIncapacitatedSoldierCount() + U->GetWoundedSoldierCount()) : 0;
+        const int32 WiaPrev = LastTriggerWia.FindRef(Key);
+        LastTriggerWia.Add(Key, WiaNow);
+        if (WiaNow > WiaPrev)
+        {
+            EmitTrigger(U->GetCallsign(), TEXT("wia"),
+                FString::Printf(TEXT("Man down (%d WIA) at AB %s"), WiaNow, *RiverfrontGrid::WorldToGrid4(U->GetGroundPosition(), Bounds)));
+            return;
+        }
+
+        const bool bPendingDefNow = U->IsInfantry() && U->HasPendingArrivalPosture();
+        const bool bWasPendingDef = LastTriggerPendingDef.FindRef(Key);
+        LastTriggerPendingDef.Add(Key, bPendingDefNow);
+        if (bWasPendingDef && !bPendingDefNow && U->GetAttackPosture() == ERiverfrontAttackPosture::Defensive)
+        {
+            EmitTrigger(U->GetCallsign(), TEXT("arrived_defensive"),
+                FString::Printf(TEXT("Secured objective AB %s in defensive posture"), *RiverfrontGrid::WorldToGrid4(U->GetGroundPosition(), Bounds)));
+            return;
+        }
+    }
+
+    // Rising-edge heavy enemy contact trigger (DShK, Armor, SniperTeam, Technical) once spotted
+    for (const ARiverfrontUnit* E : Units)
+    {
+        if (!E || !E->IsAlive() || E->IsEmbarked() || E->GetSide() != ERiverfrontSide::Opfor || !IsUnitSpottedForPlayer(*E))
+        {
+            continue;
+        }
+        const bool bHeavy = E->IsDShK() || E->IsSniperTeam() || E->IsTechnical() || (E->IsVehicle() && !E->IsAircraft());
+        if (!bHeavy) continue;
+        const TWeakObjectPtr<const ARiverfrontUnit> EKey(E);
+        if (!LastTriggerHeavySpotted.Contains(EKey))
+        {
+            LastTriggerHeavySpotted.Add(EKey);
+            // Pick nearest living allied squad to call out the contact
+            const ARiverfrontUnit* Spotter = Selected && Selected->IsAlive() ? Selected.Get() : nullptr;
+            double BestD = 1e18;
+            for (const ARiverfrontUnit* A : Units)
+            {
+                if (!A || !A->IsAlive() || A->IsEmbarked() || A->IsAIControlledAsset() || A->GetSide() != ERiverfrontSide::Allied) continue;
+                const double D = FVector2D::DistSquared(A->GetGroundPosition(), E->GetGroundPosition());
+                if (D < BestD) { BestD = D; Spotter = A; }
+            }
+            if (Spotter)
+            {
+                EmitTrigger(Spotter->GetCallsign(), TEXT("contact_heavy"),
+                    FString::Printf(TEXT("%s spotted at AB %s"), UnitTypeTag(E->GetUnitType()),
+                        *RiverfrontGrid::WorldToGrid4(E->GetGroundPosition(), Bounds)));
+                return;
+            }
+        }
+    }
+}
+
 void ARiverfrontController::BeginVoicePTT()
 {
     if (bBoardMenu || bOperational || bVoicePTTActive)
@@ -384,9 +634,13 @@ void ARiverfrontController::BeginVoicePTT()
     const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
     bVoiceBannerError = false;
     VoiceBannerText = IsVoiceDaemonConnected(Now)
-        ? TEXT("PTT [TRANSMITTING] — Speak callsign, order & 4/6-digit grid...")
+        ? TEXT("PTT [TRANSMITTING] — Speak callsign, order, or SitRep request...")
         : TEXT("PTT [LOCAL DAEMON OFFLINE] — Start Tools/start_voice_commander.bat");
     VoiceBannerUntil = Now + 15.0;
+    if (Environment && IsVoiceDaemonConnected(Now))
+    {
+        SendVoiceDaemonJson(BuildBattlefieldStateJson(Now, TEXT("state_sync")));
+    }
     SendVoiceDaemonPacket("{\"cmd\":\"ptt_start\"}");
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_VOICE_PTT state=start online=%d"), IsVoiceDaemonConnected(Now) ? 1 : 0);
 }
@@ -475,6 +729,18 @@ void ARiverfrontController::ToggleVoiceCommanderMode()
         : TEXT("HYBRID COMMAND MODE [F8]: Click movement + Voice grid orders both enabled");
 }
 
+void ARiverfrontController::ToggleMissionCommandAutonomy()
+{
+    bMissionCommandInitiative = !bMissionCommandInitiative;
+    Notice = bMissionCommandInitiative
+        ? TEXT("MISSION COMMAND [F9]: INITIATIVE ON — squads adapt (smoke/flank/cover) and call radio SitReps")
+        : TEXT("MISSION COMMAND [F9]: STRICT ORDERS — squads hold exact orders and report without self-repositioning");
+    if (GetWorld() && Environment && IsVoiceDaemonConnected(GetWorld()->GetTimeSeconds()))
+    {
+        SendVoiceDaemonJson(BuildBattlefieldStateJson(GetWorld()->GetTimeSeconds(), TEXT("state_sync")));
+    }
+}
+
 void ARiverfrontController::TickVoiceCommands(double Now)
 {
     VoiceMarkers.RemoveAll([Now](const FRiverfrontVoiceMarker& M) { return Now >= M.ExpiresAt; });
@@ -482,10 +748,20 @@ void ARiverfrontController::TickVoiceCommands(double Now)
     {
         VoiceBannerText.Reset();
     }
+    if (Now >= LiveRadioCaptionUntil)
+    {
+        LiveRadioCaption.Reset();
+    }
     if (Now >= NextVoicePingAt)
     {
         NextVoicePingAt = Now + 3.0;
         SendVoiceDaemonPacket("{\"cmd\":\"ping\"}");
+    }
+    if (Environment && IsVoiceDaemonConnected(Now) && Now >= NextVoiceStateSyncAt)
+    {
+        NextVoiceStateSyncAt = Now + 2.0;
+        SendVoiceDaemonJson(BuildBattlefieldStateJson(Now, TEXT("state_sync")));
+        PollAndEmitTacticalTriggers(Now);
     }
     if (!VoiceRxSocket)
     {
@@ -518,6 +794,17 @@ void ARiverfrontController::TickVoiceCommands(double Now)
 
 void ARiverfrontController::ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order, double Now)
 {
+    if (Order.Action == ERiverfrontVoiceAction::RadioCaption)
+    {
+        if (!Order.RadioCaption.IsEmpty())
+        {
+            const FString Speaker = Order.Callsign.IsEmpty() ? TEXT("RADIO") : Order.Callsign.ToUpper();
+            LiveRadioCaption = FString::Printf(TEXT("%s: \"%s\""), *Speaker, *Order.RadioCaption);
+            LiveRadioCaptionUntil = Now + Order.RadioDuration;
+            bLiveRadioUrgent = Order.bRadioUrgent;
+        }
+        return;
+    }
     if (Order.Action == ERiverfrontVoiceAction::Status)
     {
         if (!Order.ErrorMessage.IsEmpty())
@@ -525,6 +812,20 @@ void ARiverfrontController::ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order
             bVoiceBannerError = true;
             VoiceBannerText = FString::Printf(TEXT("VOICE NET // %s"), *Order.ErrorMessage);
             VoiceBannerUntil = Now + 6.0;
+        }
+        else if (!Order.Transcript.IsEmpty())
+        {
+            bVoiceBannerError = false;
+            VoiceBannerText = FString::Printf(TEXT("VOICE NET // %s"), *Order.Transcript);
+            VoiceBannerUntil = Now + 6.5;
+        }
+        return;
+    }
+    if (Order.Action == ERiverfrontVoiceAction::Batch)
+    {
+        for (const FRiverfrontVoiceOrder& Child : Order.BatchOrders)
+        {
+            ExecuteVoiceOrder(Child, Now);
         }
         return;
     }
@@ -541,6 +842,11 @@ void ARiverfrontController::ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order
             : FString::Printf(TEXT("SAY AGAIN // %s"), *Order.ErrorMessage);
         VoiceBannerUntil = Now + 6.5;
         Notice = VoiceBannerText;
+        if (!Order.bFromAutonomy)
+        {
+            SendVoiceOrderResult(Now, Selected ? Selected->GetCallsign() : TEXT("ALPHA 1"), false,
+                TEXT(""), TEXT(""), TEXT("UNKNOWN"), Order.ErrorMessage, Order.Transcript, Order.bSkipReadback);
+        }
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_VOICE_REJECT transcript=\"%s\" err=\"%s\""),
             *Order.Transcript, *Order.ErrorMessage);
         return;
@@ -575,6 +881,11 @@ void ARiverfrontController::ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order
             VoiceBannerText = FString::Printf(TEXT("VOICE // %s: %s (\"%s\")"),
                 *Mortar->GetCallsign(), bWantDeploy ? TEXT("DEPLOYING 20s") : TEXT("UNDEPLOYING 20s"), *Order.Transcript);
             VoiceBannerUntil = Now + 6.0;
+            if (!Order.bFromAutonomy)
+            {
+                SendVoiceOrderResult(Now, TEXT("STEEL RAIN"), true, TEXT(""), TEXT(""),
+                    bWantDeploy ? TEXT("MORTAR DEPLOYING") : TEXT("MORTAR UNDEPLOYING"), TEXT(""), Order.Transcript, Order.bSkipReadback);
+            }
             return;
         }
 
@@ -587,6 +898,11 @@ void ARiverfrontController::ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order
             bVoiceBannerError = true;
             VoiceBannerText = FString::Printf(TEXT("SAY AGAIN // Invalid or out-of-bounds mortar grid \"%s\""), *Order.GridRaw);
             VoiceBannerUntil = Now + 6.0;
+            if (!Order.bFromAutonomy)
+            {
+                SendVoiceOrderResult(Now, TEXT("STEEL RAIN"), false, Order.GridRaw, TEXT(""),
+                    TEXT("MORTAR FIRE"), TEXT("Invalid or outside sector bounds"), Order.Transcript, Order.bSkipReadback);
+            }
             return;
         }
         const ERiverfrontMortarFireKind Kind = (Order.Action == ERiverfrontVoiceAction::MortarTargeted)
@@ -601,12 +917,19 @@ void ARiverfrontController::ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order
             VoiceMarkers.Add({TargetPos, TargetCellBounds, GridLabel, TEXT("STEEL RAIN"),
                 Kind == ERiverfrontMortarFireKind::TargetedArea ? TEXT("MORTAR TARGETED") : TEXT("MORTAR AREA"),
                 PrecisionM, Now, Now + 10.0});
+            // Note: RequestMortarFire already launches the authentic 6-element Steel Rain CFF radio dialogue,
+            // so we intentionally skip duplicating an AI TTS readback on accepted mortar fire!
         }
         else
         {
             bVoiceBannerError = true;
             VoiceBannerText = FString::Printf(TEXT("STEEL RAIN // %s"), *Notice);
             VoiceBannerUntil = Now + 6.0;
+            if (!Order.bFromAutonomy)
+            {
+                SendVoiceOrderResult(Now, TEXT("STEEL RAIN"), false, GridLabel, TEXT(""),
+                    TEXT("MORTAR FIRE"), Notice, Order.Transcript, Order.bSkipReadback);
+            }
         }
         return;
     }
@@ -686,6 +1009,11 @@ void ARiverfrontController::ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order
             *TargetLabel, bDefensiveHold ? TEXT("HOLDING POSITION [DEFENSIVE]") : TEXT("HALTED"));
         VoiceBannerUntil = Now + 5.5;
         Notice = VoiceBannerText;
+        if (!Order.bFromAutonomy)
+        {
+            SendVoiceOrderResult(Now, Targets[0]->GetCallsign(), true, TEXT(""), TEXT(""),
+                bDefensiveHold ? TEXT("HOLD POSITION") : TEXT("HALT"), TEXT(""), Order.Transcript, Order.bSkipReadback);
+        }
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_VOICE_ORDER unit=%s action=%s"), *TargetLabel,
             bDefensiveHold ? TEXT("hold_position") : TEXT("halt"));
         return;
@@ -714,6 +1042,12 @@ void ARiverfrontController::ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order
             *TargetLabel, ARiverfrontUnit::AttackPostureLabel(*Parsed));
         VoiceBannerUntil = Now + 5.5;
         Notice = VoiceBannerText;
+        if (!Order.bFromAutonomy)
+        {
+            SendVoiceOrderResult(Now, Targets[0]->GetCallsign(), true, TEXT(""), TEXT(""),
+                FString::Printf(TEXT("POSTURE %s"), ARiverfrontUnit::AttackPostureLabel(*Parsed)),
+                TEXT(""), Order.Transcript, Order.bSkipReadback);
+        }
         return;
     }
 
@@ -728,10 +1062,52 @@ void ARiverfrontController::ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order
         VoiceBannerText = FString::Printf(TEXT("SAY AGAIN // Grid \"%s\" invalid or outside valley bounds"), *Order.GridRaw);
         VoiceBannerUntil = Now + 6.0;
         Notice = VoiceBannerText;
+        if (!Order.bFromAutonomy)
+        {
+            SendVoiceOrderResult(Now, Targets[0]->GetCallsign(), false, Order.GridRaw, TEXT(""),
+                TEXT("MOVE"), TEXT("Grid invalid or outside sector bounds"), Order.Transcript, Order.bSkipReadback);
+        }
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_VOICE_BAD_GRID unit=%s grid=\"%s\""), *TargetLabel, *Order.GridRaw);
         return;
     }
     const FString GridLabel = RiverfrontGrid::FormatGridDisplay(Order.GridRaw);
+
+    if (Order.Action == ERiverfrontVoiceAction::Smoke)
+    {
+        int32 Smoked = 0;
+        FString LastReason;
+        for (ARiverfrontUnit* Unit : Targets)
+        {
+            if (Unit->IsInfantry() && Unit->OrderThrowSmokeGrenade(Dest, Now, LastReason, Order.bFromAutonomy))
+            {
+                ++Smoked;
+            }
+        }
+        if (Smoked > 0)
+        {
+            bVoiceBannerError = false;
+            VoiceBannerText = FString::Printf(TEXT("%s // %s SMOKE -> %s"),
+                Order.bFromAutonomy ? TEXT("CORTEX") : TEXT("VOICE"), *TargetLabel, *GridLabel);
+            VoiceBannerUntil = Now + 6.0;
+            Notice = VoiceBannerText;
+            VoiceMarkers.Add({Dest, CellBounds, GridLabel, TargetLabel, TEXT("SMOKE SCREEN"), PrecisionM, Now, Now + 8.0});
+            if (!Order.bFromAutonomy)
+            {
+                SendVoiceOrderResult(Now, Targets[0]->GetCallsign(), true, GridLabel, TEXT(""),
+                    TEXT("SMOKE"), TEXT(""), Order.Transcript, Order.bSkipReadback);
+            }
+        }
+        else if (!Order.bFromAutonomy)
+        {
+            bVoiceBannerError = true;
+            VoiceBannerText = FString::Printf(TEXT("%s // %s"), *TargetLabel,
+                LastReason.IsEmpty() ? TEXT("Cannot throw smoke to that grid") : *LastReason);
+            VoiceBannerUntil = Now + 5.5;
+            SendVoiceOrderResult(Now, Targets[0]->GetCallsign(), false, GridLabel, TEXT(""),
+                TEXT("SMOKE"), LastReason, Order.Transcript, Order.bSkipReadback);
+        }
+        return;
+    }
 
     if (Order.Action == ERiverfrontVoiceAction::Suppress)
     {
@@ -747,17 +1123,25 @@ void ARiverfrontController::ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order
         if (Suppressing > 0)
         {
             bVoiceBannerError = false;
-            VoiceBannerText = FString::Printf(TEXT("VOICE // %s SUPPRESSING %s"), *TargetLabel, *GridLabel);
+            VoiceBannerText = FString::Printf(TEXT("%s // %s SUPPRESSING %s"),
+                Order.bFromAutonomy ? TEXT("CORTEX") : TEXT("VOICE"), *TargetLabel, *GridLabel);
             VoiceBannerUntil = Now + 6.5;
             Notice = VoiceBannerText;
             VoiceMarkers.Add({Dest, CellBounds, GridLabel, TargetLabel, TEXT("SUPPRESS"), PrecisionM, Now, Now + 9.0});
+            if (!Order.bFromAutonomy)
+            {
+                SendVoiceOrderResult(Now, Targets[0]->GetCallsign(), true, GridLabel, TEXT(""),
+                    TEXT("SUPPRESS"), TEXT(""), Order.Transcript, Order.bSkipReadback);
+            }
         }
-        else
+        else if (!Order.bFromAutonomy)
         {
             bVoiceBannerError = true;
             VoiceBannerText = FString::Printf(TEXT("%s // %s"), *TargetLabel,
                 LastReason.IsEmpty() ? TEXT("Cannot suppress that grid") : *LastReason);
             VoiceBannerUntil = Now + 5.5;
+            SendVoiceOrderResult(Now, Targets[0]->GetCallsign(), false, GridLabel, TEXT(""),
+                TEXT("SUPPRESS"), LastReason, Order.Transcript, Order.bSkipReadback);
         }
         return;
     }
@@ -899,10 +1283,15 @@ void ARiverfrontController::ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order
             : FString::Printf(TEXT("SAY AGAIN // %s cannot route to %s"), *TargetLabel, *GridLabel);
         VoiceBannerUntil = Now + 6.0;
         Notice = VoiceBannerText;
+        if (!Order.bFromAutonomy)
+        {
+            SendVoiceOrderResult(Now, Targets[0]->GetCallsign(), false, GridLabel, TacticalSpotLabel,
+                TEXT("MOVE"), Refusals.IsEmpty() ? TEXT("No route to grid") : Refusals, Order.Transcript, Order.bSkipReadback);
+        }
         return;
     }
 
-    if (Targets.Num() == 1)
+    if (Targets.Num() == 1 && !Order.bFromAutonomy)
     {
         SetSingleSelection(Targets[0]);
     }
@@ -919,10 +1308,16 @@ void ARiverfrontController::ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order
 
     const FString FullIntent = FString::Printf(TEXT("%s · %s"), IntentLabel, *TacticalSpotLabel);
     bVoiceBannerError = false;
-    VoiceBannerText = FString::Printf(TEXT("VOICE // %s -> %s [%s]"), *TargetLabel, *GridLabel, *FullIntent);
+    VoiceBannerText = FString::Printf(TEXT("%s // %s -> %s [%s]"),
+        Order.bFromAutonomy ? TEXT("CORTEX") : TEXT("VOICE"), *TargetLabel, *GridLabel, *FullIntent);
     VoiceBannerUntil = Now + 7.5;
     Notice = VoiceBannerText;
     VoiceMarkers.Add({ResolvedGoal, CellBounds, GridLabel, TargetLabel, FullIntent, PrecisionM, Now, Now + 9.0});
+    if (!Order.bFromAutonomy)
+    {
+        SendVoiceOrderResult(Now, Targets[0]->GetCallsign(), true, GridLabel, TacticalSpotLabel,
+            IntentLabel, TEXT(""), Order.Transcript, Order.bSkipReadback);
+    }
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_VOICE_ORDER unit=%s grid=%s prec=%dm spot=%s intent=%s x=%.1f y=%.1f"),
         *TargetLabel, *GridLabel, PrecisionM, *TacticalSpotLabel, IntentLabel, ResolvedGoal.X, ResolvedGoal.Y);
 }

@@ -5,35 +5,89 @@
 #include "GameFramework/HUD.h"
 #include "GameFramework/PlayerController.h"
 #include "RiverfrontEnvironment.h"
+#include "RiverfrontGrid.h"
 #include "RiverfrontUnit.h"
 #include "RiverfrontWeaponEffects.h"
+#include "RiverfrontVisibility.h"
 #include "RiverfrontGame.generated.h"
 
 class ACameraActor;
 class ARiverfrontBulletPuffSystem;
 class ARiverfrontEnvironment;
 class ARiverfrontUnit;
+class FSocket;
 class USoundAttenuation;
 class USoundBase;
 class UTexture2D;
 
-enum class ERiverfrontMortarMode : uint8 { General, Direct, Attached };
-enum class EMortarRadioEvent : uint8 { Request, Confirm, Away, Adjust, Keep, Lost, ConfirmAdjust, ConfirmKeep, Finish, Hold, Cancel };
-inline constexpr double RiverfrontMortarEffectRadius = 4.0;
-inline constexpr float RiverfrontMortarMaximumScatter = 2.25f;
-inline constexpr double RiverfrontMortarMarkedRadius = RiverfrontMortarEffectRadius + RiverfrontMortarMaximumScatter;
+enum class ERiverfrontMortarFireKind : uint8 { Unit, TargetedArea, AreaFire };
+enum class EMortarRadioEvent : uint8
+{
+    ObsID, FdcID,
+    ObsGrid, FdcGrid,
+    ObsDesc, FdcDesc,
+    FdcMTO, ObsMTO,
+    FdcShot, ObsShot,
+    FdcSplash, ObsSplash,
+    ObsAdjust, FdcAdjust,
+    ObsEOM, FdcEOM,
+    Cancel
+};
+enum class EMortarMissionPhase : uint8
+{
+    Idle,
+    CallForFire,
+    AdjustmentInFlight,
+    AdjustingFFE,
+    FireForEffect,
+    AwaitingImpact
+};
+inline constexpr double RiverfrontMortarMinRange = 30.0;
+inline constexpr double RiverfrontMortarMaxRange = 1000.0;
+inline constexpr double RiverfrontMortarEffectRadius = 6.5;
+inline constexpr double RiverfrontMortarTargetedDispersion = 7.0;
+inline constexpr double RiverfrontMortarAreaDispersion = 14.0;
+inline constexpr double RiverfrontMortarTubeBaseInterval = 6.0;
+inline constexpr double RiverfrontMortarTubeJitter = 2.0;
+inline constexpr double RiverfrontMortarTubeMinInterval = 4.0;
+inline constexpr double RiverfrontMortarMinTubeStagger = 1.35;
+inline constexpr int32 RiverfrontMortarTargetedRounds = 5; // 1 adjustment + 4 FFE (2/tube)
+inline constexpr int32 RiverfrontMortarAreaRounds = 7;     // 1 adjustment + 6 FFE (3/tube)
+inline constexpr int32 RiverfrontMortarDefaultAmmo = 35;
+inline constexpr int32 RiverfrontMortarDialogueCount = 10;
+
+inline double ComputeNextMortarTubeFireTime(double Now, double OtherTubeNextAt, double RandomUnit01)
+{
+    const double ClampedU = FMath::Clamp(RandomUnit01, 0.0, 1.0);
+    const double RawDelay = RiverfrontMortarTubeBaseInterval + (ClampedU * 2.0 - 1.0) * RiverfrontMortarTubeJitter;
+    const double Delay = FMath::Max(RiverfrontMortarTubeMinInterval, RawDelay);
+    double NextAt = Now + Delay;
+    if (OtherTubeNextAt > Now && FMath::Abs(NextAt - OtherTubeNextAt) < RiverfrontMortarMinTubeStagger)
+    {
+        NextAt = FMath::Max(Now + RiverfrontMortarTubeMinInterval, OtherTubeNextAt + RiverfrontMortarMinTubeStagger + 0.35);
+    }
+    return NextAt;
+}
 
 struct FRiverfrontMortarMission
 {
-    TWeakObjectPtr<ARiverfrontUnit> Observer;
+    TWeakObjectPtr<ARiverfrontUnit> TargetUnit;
     FVector2D Point = FVector2D::ZeroVector;
-    double NextLaunchAt = 0.0;
+    ERiverfrontMortarFireKind FireKind = ERiverfrontMortarFireKind::AreaFire;
+    EMortarMissionPhase Phase = EMortarMissionPhase::Idle;
+    double DispersionRadius = RiverfrontMortarAreaDispersion;
+    double TubeNextFireAt[2] = {0.0, 0.0};
+    double LastAnyTubeFiredAt = -10.0;
+    double AdjustmentImpactAt = 0.0;
+    double FirstFFEImpactAt = 0.0;
+    int32 DialogueIndex = 0;
     int32 RoundsRemaining = 0;
-    int32 TeamIndex = 0;
-    bool bLockObserver = false;
+    int32 RoundsTotal = 0;
+    int32 RoundsFired = 0;
     uint32 Id = 0;
-    bool bAwaitingImpact = false;
-    bool bTightenNext = false;
+    bool bAdjustSplashAnnounced = false;
+    bool bFFEShotAnnounced = false;
+    bool bFFESplashAnnounced = false;
 };
 
 struct FRiverfrontQueuedRadio
@@ -41,6 +95,18 @@ struct FRiverfrontQueuedRadio
     int32 TakeIndex;
     double At;
     double Duration;
+};
+
+struct FRiverfrontVoiceMarker
+{
+    FVector2D WorldPos = FVector2D::ZeroVector;
+    FBox2D CellBounds = FBox2D(ForceInit);
+    FString GridLabel;
+    FString Callsign;
+    FString IntentLabel;
+    int32 PrecisionM = 50;
+    double CreatedAt = 0.0;
+    double ExpiresAt = 0.0;
 };
 
 struct FRiverfrontShipment
@@ -73,6 +139,9 @@ struct FRiverfrontPendingBulletImpact
     ERiverfrontImpactSurface Surface = ERiverfrontImpactSurface::Dirt;
     double ArrivesAt = 0.0;
     bool bCanPockmark = false;
+    TWeakObjectPtr<ARiverfrontUnit> SuppressionSource;
+    FVector2D Origin = FVector2D::ZeroVector;
+    bool bAutomatic = false;
 };
 
 struct FRiverfrontPendingGrenade
@@ -236,13 +305,6 @@ enum class ERiverfrontSquadVoiceMood : uint8
     UnderPressure  // Prioritized when taking casualties, suppressed, or recently damaged
 };
 
-struct FRiverfrontIntelContact
-{
-    FVector2D LastKnownPos = FVector2D::ZeroVector;
-    double LastSeenAt = -100.0;
-    bool bCurrentlySpotted = false;
-};
-
 UCLASS()
 class ARiverfrontController : public APlayerController
 {
@@ -257,6 +319,7 @@ public:
     bool IsBoardMenuExitHovered() const;
     const ARiverfrontEnvironment* GetEnvironment() const { return Environment; }
     virtual void PlayerTick(float DeltaSeconds) override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     const TArray<TObjectPtr<ARiverfrontUnit>>& GetUnits() const { return Units; }
     const ARiverfrontUnit* GetSelected() const { return Selected; }
     const TArray<TObjectPtr<ARiverfrontUnit>>& GetSelectedUnits() const { return SelectedUnits; }
@@ -306,6 +369,8 @@ public:
     bool IsTerrainProofCapture() const { return bCaptureTerrainProof; }
     bool IsAudioSyncCapture() const { return bCaptureOrdnance || bCaptureCASQRFProof || bCaptureTerrainProof || bCaptureTacticalShowcase || IsCQCShowcaseCapture(); }
     void UpdateFogOfWar(double Now);
+    bool PersonallySpots(const ARiverfrontUnit& Observer, const ARiverfrontUnit& Target) const;
+    void ReactToReports(ARiverfrontUnit& Observer, double Now);
     void ToggleFogOfWar();
     bool IsFogOfWarEnabled() const { return bFogOfWarEnabled; }
     bool IsUnitSpottedForPlayer(const ARiverfrontUnit& Unit) const;
@@ -337,17 +402,31 @@ public:
     double GetSurfaceZ(FVector2D Ground) const;
     ERiverfrontSide GetSandboxSpawnSide() const { return SandboxSpawnSide; }
     ERiverfrontUnitType GetSandboxSpawnType() const { return SandboxSpawnType; }
-    bool GetGroundPointAtCursor(FVector2D& OutGround) const;
+    bool GetGroundPointAtCursor(FVector2D& OutGround, TOptional<double>* HouseZ = nullptr) const;
     bool GetHoverCoverInfo(FVector2D& OutCoverCenter, FVector2D& OutAlongWall, FVector2D& OutSafeNormal,
         double& OutWallLength, bool& bOutIsBuildingWall, ERiverfrontHoverCoverKind* OutCoverKind = nullptr) const;
     int32 SoldierAtCursor(const ARiverfrontUnit& Unit) const;
-    ERiverfrontMortarMode GetMortarMode() const { return MortarMode; }
+    bool IsMortarAreaOrderMode() const { return bMortarAreaOrderMode; }
+    bool IsMortarTargetedOrderMode() const { return bMortarTargetedOrderMode; }
     int32 GetMortarAmmo() const { return MortarAmmo; }
     FString GetMortarDetail() const;
     FString GetMortarStatus() const;
-    bool GetMortarAimPoint(FVector& Point) const;
+    bool GetMortarAimPoint(FVector& Point, double* OutRadius = nullptr) const;
+    bool HasFriendlyInMortarZone(FVector2D Point, double Radius) const;
     const FString& GetMortarRadioCaption() const { return MortarRadioCaption; }
     const FString& GetApacheRadioCaption() const { return ApacheRadioCaption; }
+    bool IsVoicePTTActive() const { return bVoicePTTActive; }
+    bool IsVoiceDaemonConnected(double Now) const { return LastVoiceHeartbeatAt > 0.0 && (Now - LastVoiceHeartbeatAt) < 12.0; }
+    ERiverfrontGridOverlayMode GetGridOverlayMode() const { return GridOverlayMode; }
+    bool IsTacticalGridVisible() const { return GridOverlayMode != ERiverfrontGridOverlayMode::Off; }
+    FVector2D GetCameraFocus2D() const { return Focus; }
+    bool IsVoiceMovementOnly() const { return bVoiceMovementOnly; }
+    const FString& GetVoiceBannerText() const { return VoiceBannerText; }
+    bool IsVoiceBannerError() const { return bVoiceBannerError; }
+    double GetVoiceBannerUntil() const { return VoiceBannerUntil; }
+    const TArray<FRiverfrontVoiceMarker>& GetVoiceMarkers() const { return VoiceMarkers; }
+    bool GetCursorGroundPoint(FVector2D& OutGround) const { return GetGroundPointAtCursor(OutGround); }
+    bool GetActiveHoverGridBox(FBox2D& OutBox, bool& OutIsDragging) const;
     void TriggerCameraShake(const FVector& WorldPosCm, float Strength);
     void NotifyMajorExplosion(const FVector& WorldPosCm, float CraterRadiusM, float ShakeStrength, bool bPlayVehicleCookoff = false);
 
@@ -377,9 +456,9 @@ private:
     void ToggleSmokeOrderMode();
     void IssueSmokeGrenade(FVector2D TargetGround);
     void ToggleSuppressOrderMode();
-    void IssueSuppressiveFire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit = nullptr);
+    void IssueSuppressiveFire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit = nullptr, TOptional<double> HouseZ = {});
     void ToggleAT4OrderMode();
-    void IssueAT4Fire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit = nullptr);
+    void IssueAT4Fire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit = nullptr, TOptional<double> HouseZ = {});
     void OrderSelectedBuddyAid();
     void OrderSelectedDigFoxhole();
     void RestartEncounter();
@@ -414,20 +493,24 @@ private:
     void RunRPGCapture();
     void RunSupportUnitsCapture();
     void Capture(const FString& Name);
-    void IssueMove(FVector2D Destination);
+    bool RefusesAdvance(ARiverfrontUnit& Squad, FVector2D Goal, FString& Refusals);
+    void IssueAttackMoveOrWaypoint(FVector2D Destination, bool bQueue);
+    void IssueMove(FVector2D Destination, bool bDirect = false);
     void IssueAttack(ARiverfrontUnit& Target);
-    void SelectMortarMode(ERiverfrontMortarMode Mode);
-    void MortarGeneral();
-    void MortarDirect();
-    void MortarAttached();
-    bool AssignMortarSupport(ARiverfrontUnit& Squad);
-    bool RequestMortarFire(FVector2D Point, const ARiverfrontUnit* Requester = nullptr);
+    void ToggleMortarAreaOrderMode();
+    void ToggleMortarTargetedOrderMode();
+    void ToggleSelectedMortarDeploy();
+    ARiverfrontUnit* ResolveActiveMortar(const ARiverfrontUnit* Preferred = nullptr) const;
+    bool RequestMortarFire(FVector2D Point, ERiverfrontMortarFireKind FireKind = ERiverfrontMortarFireKind::AreaFire,
+        ARiverfrontUnit* TargetUnit = nullptr, const ARiverfrontUnit* Requester = nullptr);
     void UpdateMortarMission(double Now);
     void CancelMortarMission();
-    void LaunchMortarRound(FVector2D Point, int32 TeamIndex, double Now);
+    double LaunchMortarRound(ARiverfrontUnit& Mortar, FVector2D CenterPoint, double DispersionRadius,
+        ARiverfrontUnit* TargetUnit, int32 TeamIndex, double Now, double MinSpreadM = 0.0);
     void OnMortarImpact(uint32 MissionId, const FVector& Impact, double Now);
     void LoadMortarRadio();
-    double QueueMortarRadio(EMortarRadioEvent Event, const ARiverfrontUnit* Speaker, double Now);
+    int32 SelectNextMortarDialogue();
+    double QueueMortarRadioEvent(EMortarRadioEvent Event, int32 DialogueIndex, double Now);
     void TickMortarRadio(double Now);
     void ClearQueuedMortarRadio(double Now);
     static void ConfigureNonSpatialRadioSound(USoundBase* Sound);
@@ -435,8 +518,15 @@ private:
     void LoadApacheRadio();
     void QueueApacheRadio(EApacheRadioEvent Event, double Now);
     void TickApacheRadio(double Now);
-    ARiverfrontUnit* FindMortarObserver(FVector2D Point, const ARiverfrontUnit* Requester = nullptr) const;
-    bool HasFriendlyAtMortarPoint(FVector2D Point) const;
+    void InitVoiceCommandSocket();
+    void ShutdownVoiceCommandSocket();
+    void SendVoiceDaemonPacket(const char* Payload);
+    void TickVoiceCommands(double Now);
+    void BeginVoicePTT();
+    void EndVoicePTT();
+    void ToggleTacticalGridOverlay();
+    void ToggleVoiceCommanderMode();
+    void ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order, double Now);
     void RunMortarCapture();
     void RunMortarRadioCapture();
     void TickCombat();
@@ -466,11 +556,14 @@ private:
     int32 FindSquadVoicePairByNumber(int32 PairNumber) const;
     USoundBase* PlaySpatialTake(const TArray<TObjectPtr<USoundBase>>& Bank, int32& Last,
         const FVector& Position, float Volume, USoundAttenuation* Attenuation);
+    void ScheduleInfantryVolley(ARiverfrontUnit& Attacker, ARiverfrontUnit* IdentifiedTarget, double Now);
     void PlayVolleyEffects(ARiverfrontUnit& Attacker, ARiverfrontUnit& Target, double Now);
+    void NotifyUSSniperShotResult(const ARiverfrontUnit& SniperTeam, bool bHit, double Now);
     int32 PlaySuppressiveVolley(ARiverfrontUnit& Attacker, FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, bool bBravoOnly = false);
     void UpdateCombatPresentation(double Now);
     void EmitShot(ARiverfrontUnit& Attacker, const ARiverfrontUnit& Target, int32 SoldierIndex, double Now, int32 AudioVariation = 0);
-    void EmitSuppressiveShot(ARiverfrontUnit& Attacker, FVector2D TargetGround, const ARiverfrontUnit* TargetUnit, int32 SoldierIndex, double Now, int32 AudioVariation = 0);
+    void ResolveSuppressionImpact(const FRiverfrontPendingBulletImpact& Hit, double Now);
+    void EmitSuppressiveShot(ARiverfrontUnit& Attacker, FVector2D TargetGround, int32 SoldierIndex, double Now, int32 AudioVariation = 0);
     void LaunchGrenade(ARiverfrontUnit& Attacker, ARiverfrontUnit& Target, int32 SoldierIndex, double Now, int32 Damage = 6);
     void LaunchHandGrenade(ARiverfrontUnit& Attacker, const FVector& ReleasePos, FVector2D TargetGround, int32 SoldierIndex, double Now, bool bIsSmoke = false);
     void LaunchAT4(ARiverfrontUnit& Attacker, const FVector& MuzzlePos, const FVector& VenturiPos, const FVector& TargetPos, int32 SoldierIndex, ARiverfrontUnit* TargetUnit, double Now);
@@ -524,6 +617,12 @@ private:
     TArray<TObjectPtr<USoundBase>> AKFireSounds;
 
     UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> M40FireSounds;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> SVDFireSounds;
+
+    UPROPERTY()
     TObjectPtr<USoundBase> ArmorFireSound;
 
     UPROPERTY()
@@ -537,6 +636,8 @@ private:
 
     int32 LastM4Sound = INDEX_NONE;
     int32 LastAKSound = INDEX_NONE;
+    int32 LastM40Sound = INDEX_NONE;
+    int32 LastSVDSound = INDEX_NONE;
     int32 LastPKMSound = INDEX_NONE;
     int32 LastDShKSound = INDEX_NONE;
 
@@ -601,6 +702,12 @@ private:
     TArray<TObjectPtr<USoundBase>> ApacheRadioSounds;
 
     UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> FieldSounds;
+    FRandomStream FieldRandom;
+    double NextBirdAt = 0;
+    double NextFieldAt = 0;
+
+    UPROPERTY()
     TArray<TObjectPtr<USoundBase>> SquadVoiceCalls;
 
     UPROPERTY()
@@ -609,6 +716,34 @@ private:
     TArray<ERiverfrontSquadVoiceMood> SquadVoiceMoods;
     TArray<int32> SquadVoicePairNumbers;
     TArray<int32> RecentSquadVoicePairs;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> SniperVoiceCalls;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> SniperVoiceReplies;
+
+    TArray<ERiverfrontSquadVoiceMood> SniperVoiceMoods;
+    TArray<int32> SniperVoicePairNumbers;
+    TArray<int32> RecentSniperVoicePairs;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> SpotterRangeCalls;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> SpotterMissCalls;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USoundBase>> SpotterHitCalls;
+
+    int32 LastSpotterRangeIdx = INDEX_NONE;
+    int32 LastSpotterMissIdx = INDEX_NONE;
+    int32 LastSpotterHitIdx = INDEX_NONE;
+    TWeakObjectPtr<const ARiverfrontUnit> PendingSpotterUnit;
+    double PendingSpotterAt = -10.0;
+    bool bPendingSpotterHit = false;
+    double NextSpotterImpactAt = 0.0;
+    double NextSniperChatterAt = 0.0;
 
     UPROPERTY()
     TArray<TObjectPtr<USoundBase>> USMeleeClashSounds;
@@ -659,6 +794,9 @@ private:
     UPROPERTY()
     TObjectPtr<USoundAttenuation> WeaponAttenuation;
 
+    UPROPERTY()
+    TObjectPtr<USoundAttenuation> SniperWeaponAttenuation;
+
     FRiverfrontShipment Shipment;
     TArray<FRiverfrontShotEffect> ShotEffects;
     TArray<FRiverfrontPendingShot> PendingShots;
@@ -678,10 +816,9 @@ private:
     FRiverfrontDistanceCullStats LastDistanceCullStats;
     float MeleeCinematicBlend = 0.0f;
     double LastMeleeSlowMoCueAt = -10.0;
-    TWeakObjectPtr<ARiverfrontUnit> MortarSupportSquad;
     FRiverfrontMortarMission MortarMission;
     TArray<FRiverfrontQueuedRadio> MortarRadioQueue;
-    TMap<FName, int32> LastMortarRadioTake;
+    int32 LastMortarDialogue = INDEX_NONE;
     FString MortarRadioCaption;
     double MortarRadioUntil = 0.0;
     double MortarRadioTail = 0.0;
@@ -689,13 +826,28 @@ private:
     FString ApacheRadioCaption;
     double ApacheRadioUntil = 0.0;
     double ApacheRadioTail = 0.0;
+    FSocket* VoiceRxSocket = nullptr;
+    FSocket* VoiceTxSocket = nullptr;
+    TArray<FRiverfrontVoiceMarker> VoiceMarkers;
+    FString VoiceBannerText;
+    double VoiceBannerUntil = 0.0;
+    double LastVoiceHeartbeatAt = -100.0;
+    double NextVoicePingAt = 0.0;
+    bool bVoicePTTActive = false;
+    bool bVoiceBannerError = false;
+    ERiverfrontGridOverlayMode GridOverlayMode = ERiverfrontGridOverlayMode::MajorOnly;
+    bool bVoiceMovementOnly = false;
+    bool bHoverBoxDragArmed = false;
+    FVector2D GridDragStartGround = FVector2D::ZeroVector;
+    FVector2D GridDragCurrentGround = FVector2D::ZeroVector;
+    FBox2D PinnedHoverGridBox = FBox2D(ForceInit);
+    bool bHasPinnedHoverGridBox = false;
     uint32 NextMortarMissionId = 0;
-    ERiverfrontMortarMode MortarMode = ERiverfrontMortarMode::General;
-    int32 MortarAmmo = 12;
-    double NextMortarFollowAt = 0.0;
+    int32 MortarAmmo = RiverfrontMortarDefaultAmmo;
     double MortarNextRequestAt = 0.0;
     TWeakObjectPtr<ARiverfrontUnit> SpeakingSquad;
     double NextChatterAt = 0.0;
+    double LastDetectionCallAt = -100.0;
     double NextVoiceLineAt = 0.0;
     int32 VoicePair = INDEX_NONE;
     int32 LastGrenadeImpactSound = INDEX_NONE;
@@ -753,9 +905,19 @@ private:
     bool bSmokeOrderMode = false;
     bool bSuppressOrderMode = false;
     bool bAT4OrderMode = false;
+    bool bMortarAreaOrderMode = false;
+    bool bMortarTargetedOrderMode = false;
     bool bCASZoneOrderMode = false;
     bool bAttackMoveOrderMode = false;
     bool bTacticalPaused = false;
+    using FIntelKey = TWeakObjectPtr<const ARiverfrontUnit>;
+    struct FDelayedReport { FIntelKey Target; FRiverfrontIntelContact Intel; };
+    TArray<FDelayedReport> DelayedReports;
+    TMap<FIntelKey, FRiverfrontIntelContact> OpforIntel;
+    TMap<FIntelKey, TMap<FIntelKey, FRiverfrontObservation>> Observations;
+    FRandomStream ObservationRandom{157};
+    FRandomStream SuppressionRandom{3817};
+    double LastObservationAt = -1;
     bool bFogOfWarEnabled = true;
     TMap<TWeakObjectPtr<const ARiverfrontUnit>, FRiverfrontIntelContact> EnemyIntel;
     TArray<TWeakObjectPtr<ARiverfrontUnit>> ControlGroups[9];
@@ -785,6 +947,8 @@ public:
 
 private:
     void DrawTactical(const ARiverfrontController& Controller);
+    void DrawTacticalGridOverlay(const ARiverfrontController& Controller);
+    void DrawVoiceCommandHUD(const ARiverfrontController& Controller);
     void DrawTacticalUnitOverlays(const ARiverfrontController& Controller, const ARiverfrontUnit* SelectedUnit,
         const ARiverfrontUnit* AttackTarget, const FLinearColor& Allied, const FLinearColor& Opfor);
     void DrawTacticalCommandChrome(const ARiverfrontController& Controller);

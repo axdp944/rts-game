@@ -759,7 +759,7 @@ FVector ARiverfrontUnit::FireTechnicalVisual(const ARiverfrontUnit& Target, doub
     SupportElevation->SetRelativeRotation(FRotator(SupportPitch, 0.0, 0.0));
 
     LastFiredAt = Now;
-    LastCombatShotAt = Now;
+    RecordShot(Now);
     SupportFeed += 1.0;
 
     // 12.7 mm DShK recoil kicks real suspension impulse into the pickup's soft off-road springs!

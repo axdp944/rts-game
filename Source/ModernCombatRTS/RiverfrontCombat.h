@@ -6,7 +6,13 @@ enum class ERiverfrontSide : uint8 { Allied, Opfor };
 enum class ERiverfrontDamageClass : uint8 { SmallArms, Explosive40mm, HeavyAntiArmor };
 enum class ERiverfrontArmorArc : uint8 { Front, Flank, Rear };
 
-inline constexpr double RiverfrontTacticalMetresPerUnit = 2.0;        // 1 sandbox grid square (10 world units) = 20 tactical metres
+// Ground coordinates and landscape heights are metres. Unreal transforms use centimetres.
+inline constexpr double RiverfrontTacticalMetresPerUnit = 1.0;
+inline constexpr double Riverfront40mmMinRange = 40.0;
+inline bool Riverfront40mmInRange(FVector2D From, FVector2D To)
+{
+    return FVector2D::DistSquared(From, To) >= FMath::Square(Riverfront40mmMinRange);
+}
 inline constexpr float RiverfrontGrenadeMinDelay = 20.0f;
 inline constexpr float RiverfrontGrenadeMaxDelay = 30.0f;
 
@@ -39,8 +45,40 @@ inline constexpr int32 RiverfrontUSSmokeSupply = 2;                 // Starting 
 inline constexpr int32 RiverfrontOpforSmokeSupply = 1;              // Starting RDG-2 smoke canisters per OPFOR Squad
 
 // Tactical Suppressive Fire ('F') balance and timing constants
-inline constexpr float RiverfrontSuppressMaxRange = 110.0f;         // Max suppressive fire zone range (metres)
+inline constexpr float RiverfrontSuppressMaxRange = 275.0f / RiverfrontTacticalMetresPerUnit;
+inline constexpr float RiverfrontAlliedRifleRange = 275.0f / RiverfrontTacticalMetresPerUnit;
+inline constexpr float RiverfrontOpforRifleRange = 200.0f / RiverfrontTacticalMetresPerUnit;
 inline constexpr float RiverfrontSuppressRadius = 5.5f;             // Beaten zone suppression radius (metres)
+// The last report stays fixed. Only the footprint and distribution of shots change.
+struct FRiverfrontSuppressionPattern
+{
+    double ReportAt = -1;
+    FVector2D Axis = FVector2D(1, 0);
+    double Depth = 1;
+    bool bMoving = false;
+
+    double Radius(double Now) const
+    {
+        if (ReportAt < 0) return RiverfrontSuppressRadius;
+        const double Age = (Now - ReportAt) * (bMoving ? 1.25 : 1.0);
+        constexpr double Radii[] = {RiverfrontSuppressRadius, 8, 11, 14, 18};
+        return Radii[FMath::Clamp(FMath::FloorToInt(Age / 2), 0, 4)];
+    }
+
+    FVector2D Edge(double Angle, double Now) const
+    {
+        return Radius(Now) * (Axis * FMath::Cos(Angle) + FVector2D(-Axis.Y, Axis.X) * (Depth * FMath::Sin(Angle)));
+    }
+
+    FVector2D Sample(double Now, bool bAutomatic, FRandomStream& Random) const
+    {
+        const double Angle = Random.FRand() * 2 * UE_PI;
+        const double Reach = Random.FRand() * (bAutomatic ? 1.0 : 0.75);
+        const FVector2D Offset = Edge(Angle, Now) * Reach;
+        return bMoving && Random.FRand() < 0.55 && FVector2D::DotProduct(Offset, Axis) < 0 ? -Offset : Offset;
+    }
+};
+
 inline constexpr double RiverfrontSuppressDuration = 6.0;           // Cyclic sustained suppressive fire duration (seconds)
 inline constexpr double RiverfrontSuppressReloadPause = 2.6;        // Post-volley magazine/belt reload lull (seconds)
 inline constexpr double RiverfrontSuppressCooldown = 10.5;          // Squad cooldown after suppressive volley starts (seconds)
@@ -66,18 +104,35 @@ inline constexpr int32 RiverfrontUSAT4CarrierIndex = 3;             // Alpha fir
 // Taliban Technical (unarmored Toyota Hilux + bed-mounted DShK 12.7 mm HMG) constants
 inline constexpr int32 RiverfrontTechnicalMaxHealth = 70;           // Unarmored commercial pickup hull
 inline constexpr double RiverfrontTechnicalBaseSpeed = 13.5;        // Fast road/off-road mobility (m/s)
-inline constexpr float RiverfrontTechnicalRange = 300.0f;           // 12.7 mm DShK effective direct-fire range (600 m tactical)
+inline constexpr float RiverfrontTechnicalRange = 300.0f;           // 12.7 mm DShK effective direct-fire range (300 m)
 inline constexpr int32 RiverfrontTechnicalDamage = 9;               // Heavy 12.7 mm burst damage per volley
 inline constexpr double RiverfrontTechnicalInterval = 1.65;         // Burst cadence (seconds)
 inline constexpr double RiverfrontTechnicalBurnDps = 3.0;           // Fire burn damage per second after 40 mm ignition
 inline constexpr int32 RiverfrontAT4TechnicalDamage = 95;           // Guaranteed catastrophic kill on unarmored Technical
+
+// Dedicated 2-man Sniper Team constants (US M40A5 + Leupold Scope vs. Taliban SVD Dragunov + Binoculars)
+inline constexpr int32 RiverfrontUSSniperMaxHealth = 42;
+inline constexpr int32 RiverfrontOpforSniperMaxHealth = 30;
+inline constexpr int32 RiverfrontUSSniperDamage = 18;
+inline constexpr int32 RiverfrontOpforSniperDamage = 10;
+inline constexpr float RiverfrontUSSniperRange = 450.0f / RiverfrontTacticalMetresPerUnit;
+inline constexpr float RiverfrontOpforSniperRange = 400.0f / RiverfrontTacticalMetresPerUnit;
+inline constexpr double RiverfrontUSSniperInterval = 4.80;          // Deliberate low-RoF bolt-action cycle
+inline constexpr double RiverfrontOpforSniperInterval = 2.45;       // Faster semi-auto SVD harassment cadence
+inline constexpr float RiverfrontSpotterSupportRange = 55.0f / RiverfrontTacticalMetresPerUnit; // Spotter M4A1/AK-47 close-defense envelope (55 m)
+inline constexpr double RiverfrontSniperRiflePickupSec = 1.25;      // Brief rifle recovery time when marksman falls
+
+inline bool RiverfrontSpotterCanProvideCloseFire(double TacticalDistM)
+{
+    return TacticalDistM >= 0.0 && TacticalDistM <= static_cast<double>(RiverfrontSpotterSupportRange) * RiverfrontTacticalMetresPerUnit;
+}
 
 struct FRiverfrontCombatState
 {
     int32 MaxHealth = 100;
     int32 Health = MaxHealth;
     int32 Damage = 7;
-    float Range = 275.0f; // 550 m effective small-arms range at 2 tactical metres per world unit
+    float Range = 275.0f;
     double Interval = 1.85;
     double NextVolley = 0.0;
 
@@ -99,4 +154,6 @@ bool RiverfrontSegmentHitsBox(FVector2D Start, FVector2D End, const FBox2D& Box)
 bool RiverfrontIsTerrainLineClear(double OriginZ, double TargetZ, TConstArrayView<double> SampledGroundZ, double ClearanceMargin = 0.25);
 ERiverfrontArmorArc RiverfrontComputeArmorArc(double TargetForwardYawDeg, FVector2D TargetPos, FVector2D SourcePos);
 float RiverfrontArmorDamageMultiplier(bool bIsHeavyArmor, bool bIsLightArmor, ERiverfrontDamageClass DamageClass, ERiverfrontArmorArc Arc);
+float RiverfrontSniperRangeHitChance(bool bIsAlliedSniper, bool bHasLivingSpotter, double TacticalDistM);
+float RiverfrontSniperSuppressionAmount(bool bIsAlliedSniper, bool bHit);
 FRiverfrontFrameTimeStats RiverfrontComputeFrameTimeStats(const TArray<double>& SamplesMs);

@@ -44,6 +44,7 @@ enum class ERiverfrontCoverType : uint8
     TreeTrunk,
     NaturalBoulder,
     FallenTrunk,
+    AfghanHouse,
 };
 
 enum class ERiverfrontConcealmentType : uint8
@@ -116,6 +117,18 @@ struct FRiverfrontBarrierCrossInfo
     bool bVaultable = false;
 };
 
+struct FRiverfrontLOSTraceResult
+{
+    bool bClear = true;
+    double BlockFrac = 1.0;
+    FVector BlockWorldCm = FVector::ZeroVector;
+    const TCHAR* BlockReason = TEXT("");
+    bool bPartialCover = false;
+    double PartialFrac = 1.0;
+    FVector PartialWorldCm = FVector::ZeroVector;
+    const TCHAR* PartialReason = TEXT("");
+};
+
 struct FRiverfrontAngleCandidate
 {
     FVector2D Position = FVector2D::ZeroVector;
@@ -154,6 +167,47 @@ struct FRiverfrontBulletPockmark
     double CreatedAt = 0.0;
 };
 
+class ARiverfrontEnvironment;
+enum class ERiverfrontShotKind : uint8;
+
+struct FRiverfrontHouse
+{
+    struct FPart
+    {
+        TWeakObjectPtr<class UInstancedStaticMeshComponent> Mesh;
+        int32 Instance;
+        int32 Section;
+        FTransform Initial;
+        double FallsAt = -1;
+        bool Removed = false;
+    };
+    FVector2D Center;
+    double Base = 0;
+    TArray<FPart> Parts;
+    TWeakObjectPtr<ARiverfrontUnit> Occupants[3];
+    TArray<TSharedPtr<struct FHouseDebris>> Debris;
+    void BreakApart(ARiverfrontEnvironment& Env, int Section, double Now);
+    void TickDebris(double Now);
+    void ClearDebris();
+    // Three bays on each of four faces per storey, then nine roof tiles and twelve parapet sections.
+    float Damage[45] = {};
+    uint8 Stage[45] = {};
+    FVector2D BreachCenters[45] = {};
+    TWeakObjectPtr<UInstancedStaticMeshComponent> BrickMesh;
+    FVector2D BreachSpan(int Section, int Row) const;
+    bool InBreach(int Section, FVector2D Local) const;
+    void Fracture(int Section);
+    float Total = 0;
+    bool bCollapsed = false;
+    bool bAnimating = false;
+    FBox2D Bounds() const { return FBox2D(Center - FVector2D(6.2), Center + FVector2D(6.2)); }
+    int32 FreeFloor(bool RoofOnly = false) const;
+    int32 SectionAt(FVector Hit) const;
+    bool Trace(FVector A, FVector B, double& Best, FVector& Normal) const;
+    void Build(ARiverfrontEnvironment& Env);
+    void Animate(double Now);
+};
+
 UCLASS()
 class ARiverfrontEnvironment : public AActor
 {
@@ -162,6 +216,10 @@ class ARiverfrontEnvironment : public AActor
 public:
     ARiverfrontEnvironment();
     void Build(ERiverfrontMapKind InMapKind = ERiverfrontMapKind::Riverfront, double InSandboxSize = 80.0);
+    void BuildHoloTacticalGrid();
+    void SetHoloGridOverlayVisibility(bool bShowMajor, bool bShowMinor);
+    void UpdateHoloGridHover(bool bActive, FVector2D CursorPos);
+    void UpdateHoloGridAreaBox(bool bActive, const FBox2D& BoxBounds, bool bArtilleryAmber);
     void ResizeSandbox(double NewSizeMetres);
     void SetSandboxGridVisible(bool bVisible);
     bool AddSandboxCoverWall(FVector2D Center, bool bNorthSouth);
@@ -175,19 +233,37 @@ public:
     bool IsAfghanVillage() const { return MapKind == ERiverfrontMapKind::AfghanVillage; }
     bool IsNaturalValley() const { return MapKind == ERiverfrontMapKind::NaturalValley; }
     bool IsNaturalValleyArid() const { return bNaturalValleyArid; }
+    bool IsAridTerrainBiome() const { return IsAfghanVillage() || (IsNaturalValley() && bNaturalValleyArid); }
     double GetSandboxSize() const { return SandboxSize; }
     const FBox2D& GetPlayableBounds() const { return PlayableBounds; }
     TConstArrayView<FBox2D> GetLowCoverBounds() const { return LowCover; }
-    bool HasNoObstacles() const { return Obstacles.IsEmpty() && LowCover.IsEmpty(); }
+    TConstArrayView<FRiverfrontCoverEntry> GetCoverEntries() const { return CoverEntries; }
+    TConstArrayView<FRiverfrontConcealmentEntry> GetConcealmentEntries() const { return ConcealmentEntries; }
+    TConstArrayView<FRiverfrontHouse> GetHouses() const { return Houses; }
+    TConstArrayView<FBox2D> GetPavedAreas() const { return PavedAreas; }
+    bool IsVisibilityQA() const;
+    double VegetationTransmission(FVector2D A, FVector2D B, double EyeA, double EyeB, bool bThermal) const;
+    FRiverfrontHouse* HouseAt(FVector2D P);
+    bool AddHouse(FVector2D Center);
+    void ClearHouses();
+    void DamageHouse(FVector ImpactCm, ERiverfrontShotKind Kind, double Now);
+    FVector HouseImpact(FVector FromCm, FVector EndCm, bool bRoof = false) const;
+    bool FragWindow(FVector2D From, FVector2D Target, FVector& Opening, FVector& Inside) const;
+    void BuildVisibilityCompound(FVector2D Center);
+    bool HasNoObstacles() const { return Obstacles.IsEmpty() && LowCover.IsEmpty() && Houses.IsEmpty(); }
     float SurfaceZ(FVector2D Position) const;
     bool CanTraverse(FVector2D From, FVector2D To, float Clearance) const;
     bool CanMoveTo(FVector2D Position, float Clearance) const;
     bool HasClearShot(FVector2D Origin, FVector2D Target, double OriginEyeOffsetM = 1.65, double TargetEyeOffsetM = 1.65) const;
+    FRiverfrontLOSTraceResult TraceLineOfSight(FVector2D Origin, FVector2D Target,
+        double OriginEyeOffsetM = 1.65, double TargetEyeOffsetM = 1.65,
+        bool bCheckSmoke = true, bool bCheckBarriers = true, bool bShooterProne = false) const;
     bool IsInDirectionalCover(FVector2D DefenderPos, FVector2D AttackerPos) const;
     bool EvaluateCover(FVector2D DefenderPos, FVector2D AttackerPos, ERiverfrontCoverType& OutType,
         float& OutSmallArmsMult, float& OutBlastMult) const;
     bool IsBlastBlockedByHardCover(FVector2D VictimPos, FVector2D BlastPos, ERiverfrontCoverType& OutType) const;
     bool ApplyCoverExplosionDamage(FVector2D ImpactMetres, float RadiusMetres, int32 StructuralDamage, FVector2D* OutHitCenter = nullptr);
+    FVector2D SuppressionAxis(FVector2D Center, FVector2D Across) const;
     bool EvaluateConcealment(FVector2D Position, ERiverfrontConcealmentType& OutType,
         float& OutDetectionMult, float& OutSmallArmsAimMult) const;
     bool IsLineBlockedBySmoke(FVector2D Origin, FVector2D Target) const;
@@ -205,13 +281,13 @@ public:
     bool FindHoverCoverNear(FVector2D CursorPos, FVector2D PreferredThreatDir, FVector2D ApproachFrom,
         FVector2D& OutCoverCenter, FVector2D& OutAlongWall, FVector2D& OutSafeNormal,
         double& OutWallLength, ERiverfrontHoverCoverKind& OutKind) const;
-    bool FindCoverWallAheadOnLane(FVector2D TeamPos, FVector2D RouteOrigin, FVector2D Forward, FVector2D Right,
-        double LaneSign, double MinForward, double MaxForward, FVector2D& OutAnchor, double& OutRouteAdvance) const;
+    bool FindBoundCover(FVector2D Lane, FVector2D Forward, FVector2D Threat, double Shortfall,
+        double Extension, FVector2D& OutAnchor, double& OutOffset) const;
     bool FindBarrierBetween(FVector2D From, FVector2D To, FRiverfrontBarrierCrossInfo& OutInfo) const;
     bool IsPointInsideElevatedWreck(FVector2D Pos, double& OutDeckHeightM) const;
     bool GetElevatedWreckDeckWorldZ(FVector2D Pos, double& OutDeckWorldZ) const;
     void FindLocalAnglePositions(FVector2D AnchorPos, FVector2D ThreatPos,
-        const TArray<FVector2D>& Occupied, TArray<FRiverfrontAngleCandidate>& OutCandidates) const;
+        const TArray<FVector2D>& Occupied, TArray<FRiverfrontAngleCandidate>& OutCandidates, double SearchRadius) const;
     bool FindFlankCoverPosition(FVector2D SquadPos, FVector2D ThreatPos,
         FVector2D& OutFlankPos, FVector2D& OutFacingDir, FVector2D& OutSmokePoint, bool& OutNeedsSmoke) const;
     FRiverfrontBulletHit TraceBulletImpact(const FVector& MuzzleCm, const FVector& AimTargetCm) const;
@@ -330,6 +406,28 @@ private:
     TObjectPtr<UProceduralMeshComponent> Canopies;
 
     UPROPERTY()
+    TObjectPtr<UProceduralMeshComponent> HoloGridMajorMesh;
+
+    UPROPERTY()
+    TObjectPtr<UProceduralMeshComponent> HoloGridMinorMesh;
+
+    UPROPERTY()
+    TObjectPtr<UProceduralMeshComponent> HoloGridHoverMesh;
+
+    UPROPERTY()
+    TObjectPtr<UProceduralMeshComponent> HoloGridBoxMesh;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> HoloGridMaterial;
+
+    int32 LastHoloHoverMinorX = INDEX_NONE;
+    int32 LastHoloHoverMinorY = INDEX_NONE;
+    bool bLastHoloHoverActive = false;
+    FBox2D LastHoloBoxBounds = FBox2D(ForceInit);
+    bool bLastHoloBoxActive = false;
+    bool bLastHoloBoxAmber = false;
+
+    UPROPERTY()
     TObjectPtr<UHierarchicalInstancedStaticMeshComponent> SandboxGridMesh;
 
     UPROPERTY()
@@ -376,6 +474,8 @@ private:
     TArray<FVector2D> CrownUVs;
     TArray<FLinearColor> CrownTints;
     TArray<int32> CrownIndices;
+    TArray<FRiverfrontHouse> Houses;
+    TArray<FBox> VisibilityBlocks;
     TArray<FBox2D> Obstacles;
     TArray<FBox2D> LowCover;
     TArray<FRiverfrontCoverEntry> CoverEntries;

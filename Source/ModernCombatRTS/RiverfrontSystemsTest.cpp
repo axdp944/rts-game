@@ -1,11 +1,75 @@
 #include "RiverfrontCombat.h"
 #include "RiverfrontGame.h"
 #include "RiverfrontGameInternal.h"
+#include "RiverfrontSquad.h"
 #include "RiverfrontUnitSpec.h"
 #include <limits>
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRiverfrontObservationTest, "ModernCombatRTS.Riverfront.Observation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRiverfrontObservationTest::RunTest(const FString& Parameters)
+{
+    FRiverfrontObservation Sight;
+    TestFalse(TEXT("A wall beats nearby gunfire"), Sight.Observe(1, 5, 350, false, false, true));
+    TestTrue(TEXT("Automatic at 30 m"), Sight.Observe(0, 30, 0, true, false, false));
+    TestFalse(TEXT("Smoke breaks contact at 9 m"), Sight.Observe(1, 9, 350, true, true, true));
+    TestTrue(TEXT("Smoke proximity at 8 m"), Sight.Observe(0, 8, 350, true, true, false));
+    TestFalse(TEXT("Beyond threshold indefinitely"), Sight.Observe(600, 201, 200, true, false, false));
+    TestFalse(TEXT("Partial detection"), Sight.Observe(1, 200, 200, true, false, false));
+    TestTrue(TEXT("Sustained detection"), Sight.Observe(3, 200, 200, true, false, false));
+    FRiverfrontIntelContact Intel{{10, 20}, 100, ERiverfrontContact::Located};
+    TestTrue(TEXT("Area fire at nine seconds"), Intel.CanSuppress(109));
+    TestFalse(TEXT("Stop after ten seconds"), Intel.CanSuppress(110));
+    TestTrue(TEXT("Uncertainty grows"), Intel.Uncertainty(130) > Intel.Uncertainty(110));
+    TestFalse(TEXT("Report expires from original sighting"), Intel.IsFresh(160));
+    Intel.bThermal = true;
+    TestFalse(TEXT("Firing estimates do not inherit thermal memory"), Intel.HasThermalMemory(101));
+    Intel.State = ERiverfrontContact::Lost;
+    TestTrue(TEXT("Hold the last thermal fix for five seconds"), Intel.HasThermalMemory(105));
+    TestFalse(TEXT("Drop the hold after five seconds"), Intel.HasThermalMemory(105.01));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRiverfrontAreaFireTest, "ModernCombatRTS.Riverfront.AreaFire",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRiverfrontAreaFireTest::RunTest(const FString& Parameters)
+{
+    FRiverfrontSuppressionPattern Pattern;
+    TestEqual(TEXT("Manual ground order stays fixed"), Pattern.Radius(30), 5.5);
+    Pattern.ReportAt = 20;
+    Pattern.Depth = 0.45;
+    TestEqual(TEXT("First burst"), Pattern.Radius(21.9), 5.5);
+    TestEqual(TEXT("Two seconds"), Pattern.Radius(22), 8.0);
+    TestEqual(TEXT("Four seconds"), Pattern.Radius(24), 11.0);
+    TestEqual(TEXT("Six seconds"), Pattern.Radius(26), 14.0);
+    TestEqual(TEXT("Eight seconds"), Pattern.Radius(28), 18.0);
+    FRandomStream Stream(73);
+    int32 CoreEarly = 0, CoreLate = 0, Ahead = 0;
+    double Rifle = 0, Automatic = 0;
+    for (int32 i = 0; i < 1024; ++i)
+    {
+        const FVector2D Early = Pattern.Sample(20, true, Stream);
+        const FVector2D Late = Pattern.Sample(28, true, Stream);
+        CoreEarly += Early.Size() < 3;
+        CoreLate += Late.Size() < 3;
+        Rifle += Pattern.Sample(28, false, Stream).Size();
+        Automatic += Late.Size();
+        if (FMath::Abs(Late.Y) > 8.11 || Late.Size() > 18) return false;
+    }
+    TestTrue(TEXT("Wider fire dilutes the center"), CoreLate * 2 < CoreEarly);
+    TestTrue(TEXT("Machine guns sweep wider"), Automatic > Rifle * 1.2);
+    Pattern.bMoving = true;
+    TestEqual(TEXT("Moving contact spreads sooner"), Pattern.Radius(23.5), 11.0);
+    Pattern.Axis = FVector2D(0, 1);
+    for (int32 i = 0; i < 1024; ++i) Ahead += Pattern.Sample(25, true, Stream).Y > 0;
+    TestTrue(TEXT("Favor last observed direction"), Ahead > 700 && Ahead < 900);
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRiverfrontUnitSpecTableTest, "ModernCombatRTS.Riverfront.UnitSpecTable",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -14,6 +78,12 @@ bool FRiverfrontUnitSpecTableTest::RunTest(const FString& Parameters)
 {
     const FRiverfrontUnitSpec& USInf = GetRiverfrontUnitSpec(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied);
     const FRiverfrontUnitSpec& OpInf = GetRiverfrontUnitSpec(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor);
+    TestEqual(TEXT("Ruler and combat metres agree"), RiverfrontTacticalMetresPerUnit, 1.0);
+    TestFalse(TEXT("40mm inside minimum"), Riverfront40mmInRange({10, 0}, {49.99, 0}));
+    TestTrue(TEXT("40mm at minimum"), Riverfront40mmInRange({10, 0}, {34, 32}));
+    TestEqual(TEXT("Allied aimed metres"), USInf.Range * RiverfrontTacticalMetresPerUnit, 275.0);
+    TestEqual(TEXT("Opfor aimed metres"), OpInf.Range * RiverfrontTacticalMetresPerUnit, 200.0);
+    TestEqual(TEXT("Area fire metres"), RiverfrontSuppressMaxRange * RiverfrontTacticalMetresPerUnit, 275.0);
     TestTrue(TEXT("Allied infantry has higher health than OPFOR cell"), USInf.MaxHealth > OpInf.MaxHealth);
     TestTrue(TEXT("Allied infantry has higher volley damage than OPFOR cell"), USInf.Damage > OpInf.Damage);
     TestEqual(TEXT("US frag supply matches combat constant"), USInf.FragSupply, RiverfrontUSFragSupply);
@@ -28,6 +98,24 @@ bool FRiverfrontUnitSpecTableTest::RunTest(const FString& Parameters)
 
     const FRiverfrontUnitSpec& Mortar = GetRiverfrontUnitSpec(ERiverfrontUnitType::Mortar, ERiverfrontSide::Allied);
     TestEqual(TEXT("Mortar direct combat damage is zero"), Mortar.Damage, 0);
+    TestEqual(TEXT("Mortar max range is 1000m"), Mortar.Range * RiverfrontTacticalMetresPerUnit, 1000.0);
+    TestEqual(TEXT("Mortar controller max range is 1000m"), RiverfrontMortarMaxRange, 1000.0);
+    TestEqual(TEXT("Mortar deploy duration is 20s"), RiverfrontMortarDeployDuration, 20.0);
+    TestEqual(TEXT("Mortar undeploy duration is 20s"), RiverfrontMortarUndeployDuration, 20.0);
+    TestTrue(TEXT("Mortar wide area dispersion exceeds targeted area dispersion"),
+        RiverfrontMortarAreaDispersion > RiverfrontMortarTargetedDispersion);
+    TestTrue(TEXT("Mortar wide area salvo fires more rounds than targeted salvo"),
+        RiverfrontMortarAreaRounds > RiverfrontMortarTargetedRounds);
+    TestEqual(TEXT("Mortar CFF radio pool has 10 full dialogues"), RiverfrontMortarDialogueCount, 10);
+    TestTrue(TEXT("Mortar salvos include 1 spotting round plus multi-round FFE"),
+        RiverfrontMortarTargetedRounds >= 5 && RiverfrontMortarAreaRounds >= 7);
+    // Per-tube staggered cadence invariants (6s +/- 2s, >= 4s min, never simultaneous with other tube)
+    TestEqual(TEXT("Mortar min interval at u=0 is 4.0s"), ComputeNextMortarTubeFireTime(10.0, 0.0, 0.0), 14.0);
+    TestEqual(TEXT("Mortar nominal interval at u=0.5 is 6.0s"), ComputeNextMortarTubeFireTime(10.0, 0.0, 0.5), 16.0);
+    TestEqual(TEXT("Mortar max interval at u=1 is 8.0s"), ComputeNextMortarTubeFireTime(10.0, 0.0, 1.0), 18.0);
+    const double Deconflicted = ComputeNextMortarTubeFireTime(10.0, 16.0, 0.5);
+    TestTrue(TEXT("Mortar tube deconflicts when colliding with other tube schedule"),
+        FMath::Abs(Deconflicted - 16.0) >= RiverfrontMortarMinTubeStagger && Deconflicted >= 14.0);
 
     const FRiverfrontUnitSpec& Apache = GetRiverfrontUnitSpec(ERiverfrontUnitType::Apache, ERiverfrontSide::Allied);
     const FRiverfrontUnitSpec& BlackHawk = GetRiverfrontUnitSpec(ERiverfrontUnitType::BlackHawk, ERiverfrontSide::Allied);
@@ -229,6 +317,142 @@ bool FRiverfrontFrameTimeStatsTest::RunTest(const FString& Parameters)
     const TArray<double> Even = { 12.0, 16.0, 20.0, 24.0 };
     const FRiverfrontFrameTimeStats EvenStats = RiverfrontComputeFrameTimeStats(Even);
     TestEqual(TEXT("Even-count median averages middle pair"), EvenStats.MedianMs, 18.0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRiverfrontSniperTeamBalanceTest, "ModernCombatRTS.Riverfront.SniperTeamBalance",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRiverfrontSniperTeamBalanceTest::RunTest(const FString& Parameters)
+{
+    const FRiverfrontUnitSpec& USSniper = GetRiverfrontUnitSpec(ERiverfrontUnitType::SniperTeam, ERiverfrontSide::Allied);
+    const FRiverfrontUnitSpec& OpforSniper = GetRiverfrontUnitSpec(ERiverfrontUnitType::SniperTeam, ERiverfrontSide::Opfor);
+    const FRiverfrontUnitSpec& USInf = GetRiverfrontUnitSpec(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied);
+    const FRiverfrontUnitSpec& OpforInf = GetRiverfrontUnitSpec(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor);
+
+    // 2-man rosters: Marksman + Spotter with distinct equipment
+    TestEqual(TEXT("US sniper roster has 2 soldiers"), static_cast<int32>(UE_ARRAY_COUNT(RiverfrontUSSniperRoster)), 2);
+    TestEqual(TEXT("Taliban sniper roster has 2 soldiers"), static_cast<int32>(UE_ARRAY_COUNT(RiverfrontOpforSniperRoster)), 2);
+    TestTrue(TEXT("US sniper carries M40"), RiverfrontUSSniperRoster[0].Role == ERiverfrontSquadRole::Marksman
+        && RiverfrontUSSniperRoster[0].Weapon == ERiverfrontSquadWeapon::M40);
+    TestTrue(TEXT("US spotter carries Leupold scope"), RiverfrontUSSniperRoster[1].Role == ERiverfrontSquadRole::Spotter
+        && RiverfrontUSSniperRoster[1].Weapon == ERiverfrontSquadWeapon::LeupoldScope);
+    TestTrue(TEXT("Taliban sniper carries SVD"), RiverfrontOpforSniperRoster[0].Role == ERiverfrontSquadRole::Marksman
+        && RiverfrontOpforSniperRoster[0].Weapon == ERiverfrontSquadWeapon::SVD);
+    TestTrue(TEXT("Taliban spotter carries binoculars"), RiverfrontOpforSniperRoster[1].Role == ERiverfrontSquadRole::Spotter
+        && RiverfrontOpforSniperRoster[1].Weapon == ERiverfrontSquadWeapon::Binoculars);
+
+    // Standoff range and bolt-action cadence invariants
+    TestTrue(TEXT("US sniper outranges US rifle squad"), USSniper.Range > USInf.Range + 100.0f);
+    TestTrue(TEXT("Taliban sniper outranges OPFOR rifle squad"), OpforSniper.Range > OpforInf.Range + 150.0f);
+    TestTrue(TEXT("US sniper fires much slower than Taliban SVD sniper"), USSniper.Interval > OpforSniper.Interval * 1.5);
+    TestTrue(TEXT("US sniper fires much slower than US rifle squad"), USSniper.Interval > USInf.Interval * 2.0);
+    TestTrue(TEXT("US sniper hits harder per shot than Taliban sniper"), USSniper.Damage > OpforSniper.Damage);
+    TestTrue(TEXT("Sniper teams are fragile compared to full squads"), USSniper.MaxHealth < USInf.MaxHealth / 2
+        && OpforSniper.MaxHealth < OpforInf.MaxHealth / 2);
+
+    // Asymmetric accuracy & spotter optics bonus
+    for (const double Dist : {150.0, 300.0, 400.0})
+    {
+        const float USWithSpotter = RiverfrontSniperRangeHitChance(true, true, Dist);
+        const float USNoSpotter = RiverfrontSniperRangeHitChance(true, false, Dist);
+        const float OpWithSpotter = RiverfrontSniperRangeHitChance(false, true, Dist);
+        const float OpNoSpotter = RiverfrontSniperRangeHitChance(false, false, Dist);
+        TestTrue(TEXT("US sniper accuracy far exceeds Taliban sniper"), USWithSpotter > OpWithSpotter * 2.0f);
+        TestTrue(TEXT("US spotter boosts accuracy"), USWithSpotter > USNoSpotter);
+        TestTrue(TEXT("Taliban spotter boosts accuracy"), OpWithSpotter > OpNoSpotter);
+    }
+
+    // Asymmetric suppression invariants
+    const float USSupHit = RiverfrontSniperSuppressionAmount(true, true);
+    const float USSupMiss = RiverfrontSniperSuppressionAmount(true, false);
+    const float OpSupHit = RiverfrontSniperSuppressionAmount(false, true);
+    const float OpSupMiss = RiverfrontSniperSuppressionAmount(false, false);
+    TestTrue(TEXT("Taliban sniper hit suppresses far harder than US sniper hit"), OpSupHit > USSupHit * 2.5f);
+    TestTrue(TEXT("Taliban sniper miss suppresses far harder than US sniper miss"), OpSupMiss > USSupMiss * 3.0f);
+    TestTrue(TEXT("Even Taliban sniper misses suppress harder than US sniper hits"), OpSupMiss > USSupHit);
+
+    // Spotter close-defense carbine/AK support envelope & rifle recovery invariants
+    TestTrue(TEXT("Spotter close-support range is strictly shorter than rifle ranges"),
+        RiverfrontSpotterSupportRange > 20.0f && RiverfrontSpotterSupportRange < OpforInf.Range * 0.5f);
+    TestTrue(TEXT("Spotter fires M4/AK support at very close range (35 m)"), RiverfrontSpotterCanProvideCloseFire(35.0));
+    TestTrue(TEXT("Spotter fires M4/AK support at envelope edge (55 m)"), RiverfrontSpotterCanProvideCloseFire(55.0));
+    TestFalse(TEXT("Spotter holds M4/AK fire at medium range (100 m)"), RiverfrontSpotterCanProvideCloseFire(100.0));
+    TestTrue(TEXT("Sniper rifle pickup delay is short and positive"),
+        RiverfrontSniperRiflePickupSec > 0.5 && RiverfrontSniperRiflePickupSec <= 2.5);
+
+    FRiverfrontShotEffect SniperFx;
+    SniperFx.Kind = ERiverfrontShotKind::Sniper;
+    SniperFx.bIsTracer = true;
+    TestFalse(TEXT("Sniper round is flat ballistic, not mortar/grenade arc"), SniperFx.HasArc());
+    TestTrue(TEXT("Sniper round has visible in-flight travel duration"), SniperFx.TravelTime() >= 0.12);
+    TestTrue(TEXT("Sniper round retains brief supersonic vapor wake after impact"), SniperFx.ImpactDuration() >= 0.30);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRiverfrontTacticalGridAndVoiceOrdersTest, "ModernCombatRTS.Riverfront.TacticalGridAndVoiceOrders",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRiverfrontTacticalGridAndVoiceOrdersTest::RunTest(const FString& Parameters)
+{
+    const FBox2D Bounds(FVector2D(-250.0, -250.0), FVector2D(250.0, 250.0)); // 500m x 500m valley (10..19 major)
+    // SW corner maps to 100 100 (6-digit) and 10 10 (4-digit)
+    TestEqual(TEXT("SW corner 6-digit grid is 100 100"), RiverfrontGrid::WorldToGrid6(Bounds.Min, Bounds), FString(TEXT("100 100")));
+    TestEqual(TEXT("SW corner 4-digit grid is 10 10"), RiverfrontGrid::WorldToGrid4(Bounds.Min, Bounds), FString(TEXT("10 10")));
+
+    // 4-digit Major Square (50m x 50m): "14 12" -> East [200..250m], North [100..150m], center = (-25, -125)
+    FBox2D MajorBox;
+    FVector2D MajorCenter;
+    int32 Prec4 = 0;
+    TestTrue(TEXT("GridToBoundsAndCenter parses 4-digit Major Square 14 12"),
+        RiverfrontGrid::GridToBoundsAndCenter(TEXT("14 12"), Bounds, MajorBox, MajorCenter, Prec4));
+    TestEqual(TEXT("4-digit Major Square precision is 50m"), Prec4, 50);
+    TestTrue(TEXT("4-digit 14 12 centers at middle of 50m square"),
+        FMath::IsNearlyEqual(MajorCenter.X, Bounds.Min.X + 225.0, 0.01) && FMath::IsNearlyEqual(MajorCenter.Y, Bounds.Min.Y + 125.0, 0.01));
+    TestEqual(TEXT("WorldToGrid4 round-trips 14 12 center"), RiverfrontGrid::WorldToGrid4(MajorCenter, Bounds), FString(TEXT("14 12")));
+
+    // 6-digit Minor Square (5m x 5m, 10x10 inside Major 14 12): "AB 143 128" -> offset (200+17.5, 100+42.5)
+    FBox2D MinorBox;
+    FVector2D MinorCenter;
+    int32 Prec6 = 0;
+    TestTrue(TEXT("GridToBoundsAndCenter parses AB-prefixed 6-digit Minor Square"),
+        RiverfrontGrid::GridToBoundsAndCenter(TEXT("AB 143 128"), Bounds, MinorBox, MinorCenter, Prec6));
+    TestEqual(TEXT("6-digit Minor Square precision is 5m"), Prec6, 5);
+    TestTrue(TEXT("6-digit 143 128 lands inside Major 14 12 at exact minor mark"),
+        MajorBox.IsInsideOrOn(MinorCenter)
+        && FMath::IsNearlyEqual(MinorCenter.X, Bounds.Min.X + 217.5, 0.01)
+        && FMath::IsNearlyEqual(MinorCenter.Y, Bounds.Min.Y + 142.5, 0.01));
+    TestEqual(TEXT("WorldToGrid6 round-trips 143 128 center"), RiverfrontGrid::WorldToGrid6(MinorCenter, Bounds), FString(TEXT("143 128")));
+
+    // SnapBoxToMinorGrid: snaps arbitrary drag points outward to exact 5m minor grid lines inside PlayableBounds
+    const FBox2D DragBox = RiverfrontGrid::SnapBoxToMinorGrid(
+        FVector2D(Bounds.Min.X + 211.2, Bounds.Min.Y + 123.7),
+        FVector2D(Bounds.Min.X + 228.4, Bounds.Min.Y + 136.1),
+        Bounds);
+    TestTrue(TEXT("SnapBoxToMinorGrid aligns SW corner down to 5m boundary (210, 120)"),
+        FMath::IsNearlyEqual(DragBox.Min.X, Bounds.Min.X + 210.0, 0.01)
+        && FMath::IsNearlyEqual(DragBox.Min.Y, Bounds.Min.Y + 120.0, 0.01));
+    TestTrue(TEXT("SnapBoxToMinorGrid aligns NE corner up to 5m boundary (230, 140)"),
+        FMath::IsNearlyEqual(DragBox.Max.X, Bounds.Min.X + 230.0, 0.01)
+        && FMath::IsNearlyEqual(DragBox.Max.Y, Bounds.Min.Y + 140.0, 0.01));
+
+    // Strict trust boundaries: reject malformed, odd-length, and out-of-bounds grids
+    TestFalse(TEXT("Rejects 3-digit grid"), RiverfrontGrid::GridToWorld(TEXT("AB 123"), Bounds, MajorCenter, Prec4));
+    TestFalse(TEXT("Rejects out-of-bounds grid (99 99)"), RiverfrontGrid::GridToWorld(TEXT("99 99"), Bounds, MajorCenter, Prec4));
+    TestFalse(TEXT("Rejects below-origin grid (05 05)"), RiverfrontGrid::GridToWorld(TEXT("05 05"), Bounds, MajorCenter, Prec4));
+
+    // JSON voice order parsing with terrain feature context
+    FRiverfrontVoiceOrder Order;
+    TestTrue(TEXT("Parses take_and_hold JSON payload with treeline feature"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"take_and_hold\",\"callsign\":\"ALPHA 1\",\"grid\":\"1412\",\"precision_m\":50,\"feature\":\"treeline\",\"posture\":\"tactical\",\"transcript\":\"Alpha 1, take and hold the treeline at 14 12\"}"),
+        Order));
+    TestEqual(TEXT("Action is TakeAndHold"), Order.Action, ERiverfrontVoiceAction::TakeAndHold);
+    TestEqual(TEXT("Feature is Treeline"), Order.Feature, ERiverfrontGridFeature::Treeline);
+    TestEqual(TEXT("Callsign parsed"), Order.Callsign, FString(TEXT("ALPHA 1")));
+    TestEqual(TEXT("Grid parsed"), Order.GridRaw, FString(TEXT("1412")));
+    TestTrue(TEXT("bHasGrid is true"), Order.bHasGrid);
+    TestEqual(TEXT("Posture parsed"), Order.PostureName, FString(TEXT("tactical")));
+    TestFalse(TEXT("Rejects malformed JSON"), RiverfrontGrid::ParseVoiceCommandJson(TEXT("{bad json"), Order));
     return true;
 }
 #endif

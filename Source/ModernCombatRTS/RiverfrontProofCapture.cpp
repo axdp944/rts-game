@@ -729,7 +729,7 @@ void ARiverfrontController::RunCASQRFProofCapture()
             ARiverfrontUnit* OpInf3 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(84.0, -2.0));
             (void)OpInf3;
 
-            // Also spawn a test Mk 19 Humvee at (-175, -62) firing long-range (~400 m tactical) at a far OPFOR target at (+25, -62)
+            // Also spawn a test Mk 19 Humvee at (-175, -62) firing long-range (~200 m) at a far OPFOR target at (+25, -62)
             ARiverfrontUnit* Mk19Test = SpawnSandboxUnit(ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, FVector2D(-175.0, -62.0));
             ARiverfrontUnit* FarOp = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(25.0, -62.0));
             if (Mk19Test && FarOp)
@@ -1351,11 +1351,11 @@ void ARiverfrontController::RunTacticalShowcaseCapture(float DeltaSeconds)
             EnemyIntel.Reset();
             if (Lancer && Lancer->IsAlive())
             {
-                EnemyIntel.Add(Lancer, {Lancer->GetGroundPosition(), Now - 2.0, false});
+                EnemyIntel.Add(Lancer, {Lancer->GetGroundPosition(), Now - 2.0, ERiverfrontContact::Lost});
             }
             if (DShK && DShK->IsAlive())
             {
-                EnemyIntel.Add(DShK, {DShK->GetGroundPosition(), Now - 2.0, false});
+                EnemyIntel.Add(DShK, {DShK->GetGroundPosition(), Now - 2.0, ERiverfrontContact::Lost});
             }
             if (Bravo) Bravo->OrderAttackMove(FVector2D(10.0, -8.0));
             if (Charlie) Charlie->OrderAttackMove(FVector2D(18.0, -24.0));
@@ -1399,8 +1399,8 @@ void ARiverfrontController::RunTacticalShowcaseCapture(float DeltaSeconds)
             UpdateCamera(0.0f, true);
             if (MortarSection && MortarSection->IsAlive())
             {
-                LaunchMortarRound(FVector2D(22.0, -30.0), 0, Now);
-                LaunchMortarRound(FVector2D(26.0, -34.0), 1, Now + 0.45);
+                LaunchMortarRound(*MortarSection, FVector2D(22.0, -30.0), RiverfrontMortarTargetedDispersion, nullptr, 0, Now);
+                LaunchMortarRound(*MortarSection, FVector2D(26.0, -34.0), RiverfrontMortarTargetedDispersion, nullptr, 1, Now + 0.45);
             }
             if (Charlie && Charlie->IsAlive() && Flint && Flint->IsAlive())
             {

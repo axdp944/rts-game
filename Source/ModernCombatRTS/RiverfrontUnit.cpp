@@ -1,6 +1,7 @@
 #include "RiverfrontUnit.h"
 
 #include "Components/AudioComponent.h"
+#include "Components/PoseableMeshComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -101,6 +102,10 @@ void ARiverfrontUnit::Initialize(ARiverfrontEnvironment* InEnvironment, FString 
     {
         BuildSoldier(Roster[Index], Index);
     }
+    if (IsSniperTeam())
+    {
+        ApplySniperBiomeCamo();
+    }
     AnimateSquad(GetWorld()->GetTimeSeconds(), 0.25f, false);
 }
 
@@ -115,10 +120,36 @@ void ARiverfrontUnit::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void ARiverfrontUnit::BuildMortar()
 {
+    MortarDeployState = EMortarDeployState::Deployed;
+    MortarDeployProgress = 1.0;
+    MortarTubeLastFiredAt[0] = -10.0;
+    MortarTubeLastFiredAt[1] = -10.0;
     for (const double SideOffset : {-1.65, 1.60})
     {
         USceneComponent* Station = Pivot(GetRootComponent(), {0.2, SideOffset, 0});
-        MeshPart(Environment->GetInfantryMesh("LightMortar"), nullptr, FTransform::Identity, Station);
+        UStaticMesh* BaseMesh = Environment->GetInfantryMesh("MortarBaseplate");
+        UStaticMesh* BipodMesh = Environment->GetInfantryMesh("MortarBipod");
+        UStaticMesh* TubeMesh = Environment->GetInfantryMesh("MortarTube");
+        UStaticMesh* AmmoMesh = Environment->GetInfantryMesh("MortarAmmoBox");
+        if (BaseMesh && BipodMesh && TubeMesh && AmmoMesh)
+        {
+            USceneComponent* BasePivot = Pivot(Station, FVector::ZeroVector);
+            MeshPart(BaseMesh, nullptr, FTransform::Identity, BasePivot);
+            USceneComponent* BipodPivot = Pivot(Station, FVector::ZeroVector);
+            MeshPart(BipodMesh, nullptr, FTransform::Identity, BipodPivot);
+            USceneComponent* TubePivot = Pivot(Station, FVector::ZeroVector);
+            MeshPart(TubeMesh, nullptr, FTransform::Identity, TubePivot);
+            USceneComponent* AmmoPivot = Pivot(Station, FVector::ZeroVector);
+            MeshPart(AmmoMesh, nullptr, FTransform::Identity, AmmoPivot);
+            MortarBaseplateParts.Add(BasePivot);
+            MortarBipodParts.Add(BipodPivot);
+            MortarTubeParts.Add(TubePivot);
+            MortarAmmoBoxParts.Add(AmmoPivot);
+        }
+        else
+        {
+            MeshPart(Environment->GetInfantryMesh("LightMortar"), nullptr, FTransform::Identity, Station);
+        }
         MortarStations.Add(Station);
     }
     Soldiers.Reserve(UE_ARRAY_COUNT(RiverfrontMortarRoster));
@@ -130,56 +161,140 @@ void ARiverfrontUnit::BuildMortar()
     UpdateMortarVisual(GetWorld()->GetTimeSeconds());
 }
 
-void ARiverfrontUnit::SetMortarAttached(bool bAttached)
+double ARiverfrontUnit::GetMortarTransitionRemainingSec() const
 {
-    if (bMortarAttached == bAttached)
+    if (MortarDeployState == EMortarDeployState::Deploying)
+    {
+        return FMath::Max(0.0, (1.0 - MortarDeployProgress) * RiverfrontMortarDeployDuration);
+    }
+    if (MortarDeployState == EMortarDeployState::Undeploying)
+    {
+        return FMath::Max(0.0, MortarDeployProgress * RiverfrontMortarUndeployDuration);
+    }
+    return 0.0;
+}
+
+bool ARiverfrontUnit::ToggleMortarDeploy(double Now, FString& OutNotice)
+{
+    if (!IsMortar() || !IsAlive())
+    {
+        return false;
+    }
+    if (MortarDeployState == EMortarDeployState::Deployed || MortarDeployState == EMortarDeployState::Deploying)
+    {
+        MortarDeployState = EMortarDeployState::Undeploying;
+        StopMoving();
+        OutNotice = FString::Printf(TEXT("%s undeploying mortars for transport (%.0fs)"),
+            *Callsign, GetMortarTransitionRemainingSec());
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_UNDEPLOY unit=%s progress=%.2f"), *Callsign, MortarDeployProgress);
+        return true;
+    }
+    // Packed or Undeploying -> halt movement and begin 20s deployment sequence
+    StopMoving();
+    MortarDeployState = EMortarDeployState::Deploying;
+    MortarReadyAt = Now + GetMortarTransitionRemainingSec();
+    OutNotice = FString::Printf(TEXT("%s deploying mortar tubes (%.0fs)"),
+        *Callsign, GetMortarTransitionRemainingSec());
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_DEPLOY unit=%s progress=%.2f"), *Callsign, MortarDeployProgress);
+    return true;
+}
+
+void ARiverfrontUnit::UpdateMortarDeploy(double Now, float DeltaSeconds)
+{
+    if (!IsMortar() || !IsAlive())
     {
         return;
     }
-    bMortarAttached = bAttached;
-    if (bAttached)
+    if (MortarDeployState == EMortarDeployState::Deploying)
     {
-        MortarRallyPoint = GroundPosition;
-        MortarReserveTransforms.Add(MortarStations[1]->GetComponentTransform());
-        for (int32 Index = 3; Index < Soldiers.Num(); ++Index)
+        if (IsMoving())
         {
-            MortarReserveTransforms.Add(Soldiers[Index].Root->GetComponentTransform());
+            StopMoving();
+        }
+        MortarDeployProgress = FMath::Clamp(
+            MortarDeployProgress + static_cast<double>(DeltaSeconds) / RiverfrontMortarDeployDuration, 0.0, 1.0);
+        if (MortarDeployProgress >= 1.0)
+        {
+            MortarDeployProgress = 1.0;
+            MortarDeployState = EMortarDeployState::Deployed;
+            MortarReadyAt = Now;
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_DEPLOYED unit=%s t=%.2f"), *Callsign, Now);
         }
     }
-    else
+    else if (MortarDeployState == EMortarDeployState::Undeploying)
     {
-        MortarStations[1]->SetRelativeLocation(FVector(20, 160, 0));
-        MortarReserveTransforms.Reset();
+        if (IsMoving())
+        {
+            StopMoving();
+        }
+        MortarDeployProgress = FMath::Clamp(
+            MortarDeployProgress - static_cast<double>(DeltaSeconds) / RiverfrontMortarUndeployDuration, 0.0, 1.0);
+        if (MortarDeployProgress <= 0.0)
+        {
+            MortarDeployProgress = 0.0;
+            MortarDeployState = EMortarDeployState::Packed;
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_PACKED unit=%s t=%.2f"), *Callsign, Now);
+        }
     }
-    MortarReadyAt = GetWorld()->GetTimeSeconds() + 0.85;
-    UpdateMortarVisual(GetWorld()->GetTimeSeconds());
+}
+
+void ARiverfrontUnit::RecordMortarTubeShot(int32 TeamIndex, double Now)
+{
+    const int32 TubeIdx = FMath::Abs(TeamIndex) % 2;
+    MortarTubeLastFiredAt[TubeIdx] = Now;
 }
 
 void ARiverfrontUnit::UpdateMortarVisual(double Now)
 {
+    const double P = MortarDeployProgress;
+    const bool bShowBase = P >= 0.22;
+    const bool bShowBipod = P >= 0.56;
+    const bool bShowTube = P >= 0.88;
+    const double BaseSeat = FMath::SmoothStep(0.22, 0.34, P);
+    const double BipodSeat = FMath::SmoothStep(0.56, 0.68, P);
+    const double TubeSeat = FMath::SmoothStep(0.88, 1.00, P);
+
     for (int32 Index = 0; Index < MortarStations.Num(); ++Index)
     {
         USceneComponent* Station = MortarStations[Index];
-        if (Index == 1 && bMortarAttached)
-        {
-            Station->SetWorldTransform(MortarReserveTransforms[0]);
-            Station->SetVisibility(true, true);
-            for (int32 Crew = 3; Crew < Soldiers.Num(); ++Crew)
-            {
-                Soldiers[Crew].Root->SetWorldTransform(MortarReserveTransforms[Crew - 2]);
-            }
-            continue;
-        }
         const FVector World = Station->GetComponentLocation() / Centimeters;
         Station->SetRelativeLocation(FVector(Station->GetRelativeLocation().X, Station->GetRelativeLocation().Y,
             (Environment->SurfaceZ({World.X, World.Y}) - GetActorLocation().Z / Centimeters) * Centimeters));
-        Station->SetVisibility(IsMortarReady(Now), true);
+
+        if (MortarBaseplateParts.IsValidIndex(Index) && MortarBipodParts.IsValidIndex(Index)
+            && MortarTubeParts.IsValidIndex(Index) && MortarAmmoBoxParts.IsValidIndex(Index))
+        {
+            Station->SetVisibility(bShowBase, false);
+            MortarBaseplateParts[Index]->SetVisibility(bShowBase, true);
+            MortarBaseplateParts[Index]->SetRelativeLocation(FVector(0.0, 0.0, (1.0 - BaseSeat) * 28.0));
+            MortarAmmoBoxParts[Index]->SetVisibility(bShowBase, true);
+            MortarAmmoBoxParts[Index]->SetRelativeLocation(FVector(0.0, 0.0, (1.0 - BaseSeat) * 24.0));
+
+            MortarBipodParts[Index]->SetVisibility(bShowBipod, true);
+            MortarBipodParts[Index]->SetRelativeLocation(FVector(0.0, 0.0, (1.0 - BipodSeat) * 32.0));
+            MortarBipodParts[Index]->SetRelativeRotation(FRotator((1.0 - BipodSeat) * 24.0, 0.0, 0.0));
+
+            const double ShotAge = Now - MortarTubeLastFiredAt[FMath::Clamp(Index, 0, 1)];
+            const double Recoil = (ShotAge >= 0.0 && ShotAge < 0.24)
+                ? FMath::Sin((ShotAge / 0.24) * UE_DOUBLE_PI) : 0.0;
+            MortarTubeParts[Index]->SetVisibility(bShowTube, true);
+            MortarTubeParts[Index]->SetRelativeLocation(FVector(-6.0 * Recoil, 0.0, (1.0 - TubeSeat) * 38.0 - 9.0 * Recoil));
+            MortarTubeParts[Index]->SetRelativeRotation(FRotator((1.0 - TubeSeat) * -28.0, 0.0, 0.0));
+        }
+        else
+        {
+            Station->SetVisibility(IsMortarReady(Now), true);
+        }
     }
 }
 
 FVector ARiverfrontUnit::MortarLaunchPoint(int32 TeamIndex) const
 {
-    return MortarStations[TeamIndex]->GetComponentTransform().TransformPosition(FVector(57, 0, 111));
+    if (MortarStations.IsEmpty())
+    {
+        return GetActorLocation() + FVector(0.0, 0.0, 111.0);
+    }
+    return MortarStations[FMath::Abs(TeamIndex) % MortarStations.Num()]->GetComponentTransform().TransformPosition(FVector(57, 0, 111));
 }
 
 void ARiverfrontUnit::AdvanceAutomaticBurst(double NextAt)
@@ -204,7 +319,7 @@ void ARiverfrontUnit::Part(ERiverShape Shape, FName Material, FVector Location, 
         FTransform(Rotation, Location * Centimeters, Size), Parent ? Parent : GetRootComponent());
 }
 
-void ARiverfrontUnit::MeshPart(UStaticMesh* Geometry, UMaterialInterface* Material, const FTransform& Transform, USceneComponent* Parent)
+UStaticMeshComponent* ARiverfrontUnit::MeshPart(UStaticMesh* Geometry, UMaterialInterface* Material, const FTransform& Transform, USceneComponent* Parent)
 {
     UStaticMeshComponent* Mesh = NewObject<UStaticMeshComponent>(this);
     Mesh->SetupAttachment(Parent);
@@ -219,6 +334,7 @@ void ARiverfrontUnit::MeshPart(UStaticMesh* Geometry, UMaterialInterface* Materi
     Mesh->SetRelativeTransform(Transform);
     AddInstanceComponent(Mesh);
     Mesh->RegisterComponent();
+    return Mesh;
 }
 
 void ARiverfrontUnit::BuildArmoredVehicle()
@@ -311,7 +427,7 @@ bool ARiverfrontUnit::QueueMove(FVector2D Destination)
     }
     if (!IsMoving())
     {
-        return OrderMove(Destination);
+        return OrderPlayerMove(Destination);
     }
     QueuedWaypoints.Add(Destination);
     return true;
@@ -374,6 +490,14 @@ bool ARiverfrontUnit::OrderMoveToCover(FVector2D Destination, FVector2D FacingDi
             bPlanned = PlanMove(Alternate);
         }
     }
+    if (Side == ERiverfrontSide::Allied && IsInfantry() && AttackPosture == ERiverfrontAttackPosture::Tactical)
+    {
+        if (!OrderBoundMove(bPlanned ? Path.Last() : Destination, false)) return false;
+        bHasOrderedCoverFacing = !FacingDir.IsNearlyZero();
+        OrderedCoverFacingDir = FacingDir.GetSafeNormal();
+        bOrderedNaturalCover = bNaturalCover;
+        return true;
+    }
     if (!bPlanned && !PlanMove(Destination))
     {
         return false;
@@ -410,9 +534,21 @@ bool ARiverfrontUnit::OrderMoveToCover(FVector2D Destination, FVector2D FacingDi
 void ARiverfrontUnit::SetCoverThreatHint(FVector2D Dir)
 {
     CoverThreatHint = Dir.IsNearlyZero() ? FVector2D::ZeroVector : Dir.GetSafeNormal();
+    if (!Dir.IsNearlyZero())
+    {
+        BoundThreat = GroundPosition + Dir;
+        BoundThreatUntil = GetWorld()->GetTimeSeconds() + 10;
+    }
 }
 
-bool ARiverfrontUnit::OrderBoundMove(FVector2D Destination)
+bool ARiverfrontUnit::OrderPlayerMove(FVector2D Destination)
+{
+    if (Side == ERiverfrontSide::Allied && IsInfantry() && AttackPosture == ERiverfrontAttackPosture::Tactical)
+        return OrderBoundMove(Destination, false);
+    return OrderMove(Destination);
+}
+
+bool ARiverfrontUnit::OrderBoundMove(FVector2D Destination, bool bForced)
 {
     if (!IsAlive() || !IsInfantry() || bEmbarked)
     {
@@ -441,7 +577,8 @@ bool ARiverfrontUnit::OrderBoundMove(FVector2D Destination)
     bHasOrderedCoverFacing = false;
     bOrderedNaturalCover = false;
     OrderedCoverFacingDir = FVector2D::ZeroVector;
-    if (bWasOnBuildingWall)
+    bPendingBuildingBoundSupport = false;
+    if (bWasOnBuildingWall && bForced)
     {
         const FVector2D MoveDir = (Destination - GroundPosition).GetSafeNormal();
         bPendingBuildingBoundSupport = true;
@@ -463,35 +600,18 @@ bool ARiverfrontUnit::OrderBoundMove(FVector2D Destination)
 
     ClearAttackPostureManeuver();
     BoundFinalDestination = Destination;
-    const FVector2D StartDir = SampleBoundTangent(0.0);
-    const FVector2D StartRight(-StartDir.Y, StartDir.X);
-    // Establish two wide parallel fireteam lanes (~13.6 m apart center-to-center) so even with
-    // realistic 3.5-4.5 m individual soldier dispersion, neither fireteam crowds the other's line of fire!
-    const bool bDitchBound = Environment && Environment->IsAfghanVillage()
-        && Environment->SurfaceZ(Destination) <= 1.55f;
-    const double LaneOffset = bDitchBound ? 0.55 : 6.0;
-    const FVector2D AlphaStart = GroundPosition - StartRight * LaneOffset;
-    const FVector2D BravoStart = GroundPosition + StartRight * LaneOffset;
-    TeamAnchors[0] = Environment->CanMoveTo(AlphaStart, 0.55f) ? AlphaStart : GroundPosition;
-    TeamAnchors[1] = Environment->CanMoveTo(BravoStart, 0.55f) ? BravoStart : GroundPosition;
+    TeamAnchors[0] = TeamAnchors[1] = GroundPosition;
+    BoundPartner.Reset();
+    BoundLeg.Reset();
     bBoundingOverwatch = true;
-    BoundingTeam = ERiverfrontTeam::Bravo; // Alpha sets base of fire on left lane, Bravo bounds along right lane!
-    BoundRouteProgress = FMath::Min(BoundRouteLength, 11.5);
-    // Actively search ahead along Bravo's parallel lane for a cover wall to bound directly behind!
-    FVector2D CoverAnchor;
-    double CoverAdvance = 0.0;
-    if (Environment->FindCoverWallAheadOnLane(TeamAnchors[1], BoundRoute[0], StartDir, StartRight, +1.0,
-            4.0, FMath::Min(24.0, BoundRouteLength + 2.0), CoverAnchor, CoverAdvance))
-    {
-        BoundTeamTarget = CoverAnchor;
-        BoundRouteProgress = FMath::Clamp(CoverAdvance, BoundRouteProgress, BoundRouteLength);
-    }
-    else
-    {
-        BoundTeamTarget = PickNextBoundSpot(BoundRouteProgress, BoundingTeam);
-    }
-    bBoundTeamMoving = true;
-    BoundSettleUntil = 0.0;
+    bBoundTurn = true;
+    bForcedBound = bForced;
+    bBoundWithdrawal = GetWorld()->GetTimeSeconds() < BoundThreatUntil
+        && FVector2D::DotProduct(Destination - GroundPosition, BoundThreat - GroundPosition) < 0;
+    bBoundTeamMoving = bBoundWaiting = bBoundRetreat = false;
+    BoundingTeam = ERiverfrontTeam::Bravo;
+    BoundRouteProgress = BoundSettleUntil = 0;
+    BoundTeamTarget = Destination;
     AlertUntil = GetWorld()->GetTimeSeconds() + 6.0;
     ++OrderRevision;
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_BOUND_ORDER unit=%s dest=(%.1f,%.1f) len=%.1fm"),
@@ -543,139 +663,206 @@ FVector2D ARiverfrontUnit::SampleBoundTangent(double Distance) const
     return (BoundRoute.Last() - BoundRoute[BoundRoute.Num() - 2]).GetSafeNormal();
 }
 
-FVector2D ARiverfrontUnit::PickNextBoundSpot(double TargetDistance, ERiverfrontTeam Team) const
+void ARiverfrontUnit::PlanBoundLeg(FVector2D From, double Front, double Now)
 {
-    const FVector2D Center = SampleBoundRoute(TargetDistance);
-    const FVector2D Forward = SampleBoundTangent(TargetDistance);
-    const FVector2D Right(-Forward.Y, Forward.X);
-    // Keep Alpha on the left parallel lane (-6.8 m) and Bravo on the right parallel lane (+6.8 m)
-    const double LaneSign = (Team == ERiverfrontTeam::Alpha) ? -1.0 : 1.0;
-    const double LaneOffset = (TargetDistance >= BoundRouteLength - 0.5) ? 5.2 : 6.8;
-    FVector2D Ideal = Center + Right * (LaneSign * LaneOffset);
-    if (!Environment)
+    const bool bPaired = IsPairedBound();
+    const double Scale = FMath::Clamp((BoundRouteLength - 40.0) / 120.0, 0.0, 1.0);
+    const double Stride = bPaired ? FMath::Lerp(18.0, 36.0, Scale) : FMath::Lerp(14.0, 30.0, Scale);
+    const double Remaining = BoundRouteLength - Front;
+    // Leave enough room for a meaningful handoff or finish at the player's exact destination.
+    const double FinishMargin = Stride * 0.3;
+    BoundRouteProgress = BoundRouteLength;
+    BoundTeamTarget = BoundFinalDestination;
+    if (Remaining > Stride + FinishMargin)
     {
-        return Ideal;
-    }
-    if (!Environment->CanMoveTo(Ideal, 0.95f))
-    {
-        const FVector2D Tighter = Center + Right * (LaneSign * 3.8);
-        Ideal = Environment->CanMoveTo(Tighter, 0.95f) ? Tighter : Center;
-    }
-    // Snap to a nearby cover wall ONLY if that cover stays on this fireteam's own lateral lane (never crosses the centerline!)
-    const FRiverfrontShelterSpot Shelter = Environment->FindInfantryShelter(Ideal, Forward);
-    if (Shelter.Kind == ERiverfrontShelter::Cover && Environment->CanMoveTo(Shelter.Position, 0.95f))
-    {
-        const double LateralPos = FVector2D::DotProduct(Shelter.Position - Center, Right) * LaneSign;
-        if (LateralPos >= 3.0)
+        BoundRouteProgress = Front + Stride;
+        const FVector2D Center = SampleBoundRoute(BoundRouteProgress);
+        const FVector2D Forward = SampleBoundTangent(BoundRouteProgress);
+        const FVector2D Right(-Forward.Y, Forward.X);
+        const double LaneSign = bPaired ? 0 : BoundingTeam == ERiverfrontTeam::Alpha ? -1 : 1;
+        const FVector2D Lane = Center + Right * (LaneSign * 6.8);
+        const FVector2D Threat = Now < BoundThreatUntil ? BoundThreat : Lane + Forward * 100;
+        const double Extension = FMath::Min3(Stride * 0.7, 14.0, Remaining - Stride - FinishMargin);
+        FVector2D Cover;
+        double Offset = 0;
+        if (Environment->FindBoundCover(Lane, Forward, Threat, Stride * 0.35, Extension, Cover, Offset)
+            && FVector2D::Distance(Cover, SampleBoundRoute(BoundRouteProgress + Offset) + Right * (LaneSign * 6.8)) <= 5)
         {
-            return Shelter.Position;
+            BoundLeg = FindRiverfrontPath(*Environment, From, Cover, 0.35f);
+            if (!BoundLeg.IsEmpty())
+            {
+                BoundTeamTarget = Cover;
+                BoundRouteProgress += Offset;
+                return;
+            }
         }
+
+        // Narrow the lane around obstacles without changing the handoff distance.
+        const FVector2D Narrow = Center + Right * (LaneSign * 3.8);
+        BoundTeamTarget = Environment->CanMoveTo(Lane, 0.95f) ? Lane :
+            Environment->CanMoveTo(Narrow, 0.95f) ? Narrow : Center;
     }
-    return Ideal;
+    BoundLeg = FindRiverfrontPath(*Environment, From, BoundTeamTarget, 0.35f);
+    if (BoundLeg.IsEmpty())
+    {
+        BoundTeamTarget = SampleBoundRoute(BoundRouteProgress);
+        BoundLeg = FindRiverfrontPath(*Environment, From, BoundTeamTarget, 0.35f);
+    }
+}
+
+void ARiverfrontUnit::PairBoundWith(ARiverfrontUnit& Partner)
+{
+    if (!IsBounding() || !Partner.IsBounding() || &Partner == this) return;
+    BoundPartner = &Partner;
+    Partner.BoundPartner = this;
+    Partner.bBoundTurn = false;
+    bBoundWithdrawal |= Partner.bBoundWithdrawal;
+    Partner.bBoundWithdrawal = bBoundWithdrawal;
+}
+
+const TCHAR* ARiverfrontUnit::BoundRole(ERiverfrontTeam Team, double Now) const
+{
+    if (bBoundTurn && (IsPairedBound() || Team == BoundingTeam))
+    {
+        if (bBoundWaiting) return TEXT("WAITING FOR SUPPORT");
+        if (bBoundTeamMoving) return bBoundRetreat ? TEXT("FALLING BACK") : bBoundWithdrawal ? TEXT("WITHDRAWING") : TEXT("MOVING");
+    }
+    if (IsPinned(Now)) return TEXT("PINNED");
+    return IsSuppressingFire(Now) || (ShotTime() >= 0 && Now - ShotTime() < 1.8) ? TEXT("SUPPRESSING") : TEXT("OVERWATCH");
 }
 
 void ARiverfrontUnit::TickBoundingOverwatch(double Now, float DeltaSeconds)
 {
-    AlertUntil = FMath::Max(AlertUntil, Now + 1.5);
-    const int32 ActiveIdx = (BoundingTeam == ERiverfrontTeam::Alpha) ? 0 : 1;
-
-    if (bBoundTeamMoving)
+    AlertUntil = Now + 1.5;
+    ARiverfrontUnit* Partner = BoundPartner.Get();
+    if (!BoundPartner.IsExplicitlyNull() && (!Partner || Partner->IsWiped() || Partner->IsEmbarked()
+        || !Partner->IsBounding() || Partner->BoundPartner.Get() != this))
     {
-        // Weighty, realistic tactical combat bound speed in full kit (~4.5 m/s, slowed modestly if carrying walking wounded)
-        int32 LimpCount = 0;
+        // A detached squad can finish its original order using its own teams.
+        auto Remaining = MoveTemp(QueuedWaypoints);
+        if (!OrderBoundMove(BoundFinalDestination, bForcedBound)) StopMoving();
+        QueuedWaypoints = MoveTemp(Remaining);
+        return;
+    }
+    if (!bBoundTurn || Now < BoundSettleUntil) return;
+    if (!Partner && BoundLeg.IsEmpty())
+    {
+        bool bAlpha = false, bBravo = false;
         for (int32 i = 0; i < Soldiers.Num(); ++i)
         {
-            if (Soldiers[i].IsLimping() && GetSoldierSpec(i).Team == BoundingTeam) ++LimpCount;
+            const auto& S = Soldiers[i];
+            if (S.IsDown() || S.bEvacuated || S.bCapturedByEnemy) continue;
+            if (GetSoldierSpec(i).Team == ERiverfrontTeam::Alpha) bAlpha = true;
+            else bBravo = true;
         }
-        const double LimpFactor = FMath::Max(0.72, 1.0 - 0.14 * LimpCount);
-        const double BoundSprintSpeed = 4.5 * LimpFactor;
-        const FVector2D ToTarget = BoundTeamTarget - TeamAnchors[ActiveIdx];
-        const double Dist = ToTarget.Size();
-        const double Step = BoundSprintSpeed * DeltaSeconds;
-        if (Dist <= Step || Dist < 0.25)
+        if (!bAlpha || !bBravo)
         {
-            TeamAnchors[ActiveIdx] = BoundTeamTarget;
-            bBoundTeamMoving = false;
-            BoundSettleUntil = Now + 0.65;
-            // Check if both fireteams have reached the final line (on their respective parallel flanks)
-            const FVector2D EndForward = SampleBoundTangent(BoundRouteLength);
-            const FVector2D EndRight(-EndForward.Y, EndForward.X);
-            const FVector2D AlphaEnd = BoundFinalDestination - EndRight * 5.2;
-            const FVector2D BravoEnd = BoundFinalDestination + EndRight * 5.2;
-            const bool bBothArrived = FVector2D::Distance(TeamAnchors[0], AlphaEnd) < 2.6
-                && FVector2D::Distance(TeamAnchors[1], BravoEnd) < 2.6;
-            if (bBothArrived)
-            {
-                GroundPosition = BoundFinalDestination;
-                TeamAnchors[0] = GroundPosition;
-                TeamAnchors[1] = GroundPosition;
-                bBoundingOverwatch = false;
-                SetActorLocation(FVector(GroundPosition.X, GroundPosition.Y, Environment->SurfaceZ(GroundPosition)) * Centimeters);
-                return;
-            }
+            if (!OrderMove(BoundFinalDestination)) StopMoving();
+            return;
         }
-        else
-        {
-            const FVector2D Dir = ToTarget / Dist;
-            const FVector2D NextPos = TeamAnchors[ActiveIdx] + Dir * Step;
-            if (Environment->CanMoveTo(NextPos, 0.45f))
-            {
-                TeamAnchors[ActiveIdx] = NextPos;
-            }
-            else
-            {
-                const FVector2D SideA = TeamAnchors[ActiveIdx] + FVector2D(-Dir.Y, Dir.X) * Step;
-                const FVector2D SideB = TeamAnchors[ActiveIdx] + FVector2D(Dir.Y, -Dir.X) * Step;
-                if (Environment->CanMoveTo(SideA, 0.45f)) TeamAnchors[ActiveIdx] = SideA;
-                else if (Environment->CanMoveTo(SideB, 0.45f)) TeamAnchors[ActiveIdx] = SideB;
-                else
-                {
-                    bBoundTeamMoving = false;
-                    BoundSettleUntil = Now + 0.40;
-                }
-            }
-            const FRotator Heading = FVector(Dir.X, Dir.Y, 0).Rotation();
-            SetActorRotation(FMath::RInterpTo(GetActorRotation(), Heading, DeltaSeconds, 6.0f));
-            if (!AttackTarget)
-            {
-                AimYaw = Heading.Yaw;
-            }
-        }
-    }
-    else if (Now >= BoundSettleUntil)
-    {
-        // Swap roles: previous bounding team covers on its own lane while the rear team leapfrogs on the opposite parallel lane!
-        BoundingTeam = (BoundingTeam == ERiverfrontTeam::Alpha) ? ERiverfrontTeam::Bravo : ERiverfrontTeam::Alpha;
-        const int32 NextIdx = (BoundingTeam == ERiverfrontTeam::Alpha) ? 0 : 1;
-        const double LaneSign = (BoundingTeam == ERiverfrontTeam::Alpha) ? -1.0 : 1.0;
-        const FVector2D Forward = SampleBoundTangent(BoundRouteProgress);
-        const FVector2D Right(-Forward.Y, Forward.X);
-        const FVector2D Origin = BoundRoute.IsEmpty() ? GroundPosition : BoundRoute[0];
-        const double RemainingFromOrigin = BoundRouteLength - FVector2D::DotProduct(TeamAnchors[NextIdx] - Origin, Forward);
-        FVector2D CoverAnchor;
-        double CoverAdvance = 0.0;
-        if (BoundRouteProgress < BoundRouteLength - 0.5 &&
-            Environment->FindCoverWallAheadOnLane(TeamAnchors[NextIdx], Origin, Forward, Right, LaneSign,
-                4.0, FMath::Min(24.0, RemainingFromOrigin + 2.5), CoverAnchor, CoverAdvance))
-        {
-            BoundTeamTarget = CoverAnchor;
-            BoundRouteProgress = FMath::Clamp(FMath::Max(BoundRouteProgress, CoverAdvance), 0.0, BoundRouteLength);
-        }
-        else if (BoundRouteProgress < BoundRouteLength - 0.5)
-        {
-            BoundRouteProgress = FMath::Min(BoundRouteLength, BoundRouteProgress + 11.0);
-            BoundTeamTarget = PickNextBoundSpot(BoundRouteProgress, BoundingTeam);
-        }
-        else
-        {
-            BoundTeamTarget = PickNextBoundSpot(BoundRouteLength, BoundingTeam);
-        }
-        bBoundTeamMoving = true;
     }
 
-    // Keep squad root at midpoint of Alpha & Bravo anchors
+    const int32 Active = BoundingTeam == ERiverfrontTeam::Alpha ? 0 : 1;
+    FVector2D& From = TeamAnchors[Active];
+    const FVector2D Support = Partner ? Partner->GroundPosition : TeamAnchors[1 - Active];
+    if (BoundLeg.IsEmpty())
+    {
+        const double Front = Partner ? FMath::Max(BoundRouteProgress, Partner->BoundRouteProgress) : BoundRouteProgress;
+        PlanBoundLeg(From, Front, Now);
+        if (BoundLeg.IsEmpty()) { StopMoving(); return; }
+        BoundLegPoint = 0;
+        if (Environment->IsVisibilityQA())
+        {
+            UE_LOG(LogTemp, Display, TEXT("BOUND_LEG %s mover=%s progress=%.1f withdrawal=%d goal=(%.1f,%.1f)"), *Callsign,
+                Partner ? TEXT("SQUAD") : Active ? TEXT("BRAVO") : TEXT("ALPHA"), BoundRouteProgress, bBoundWithdrawal,
+                BoundTeamTarget.X, BoundTeamTarget.Y);
+        }
+    }
+
+    const bool bLostSupport = Partner && Partner->IsPinned(Now);
+    const bool bUnderFire = IsSuppressed(Now) || SuppressionPressure >= 0.4f;
+    bool bDash = false;
+    if (!bBoundWithdrawal && !bBoundRetreat && (bUnderFire || bLostSupport))
+    {
+        bDash = Now < BoundThreatUntil && BoundLegPoint == BoundLeg.Num() - 1
+            && FVector2D::Distance(From, BoundTeamTarget) <= 5.0
+            && Environment->IsInDirectionalCover(BoundTeamTarget, BoundThreat);
+        if (bDash && Environment->IsVisibilityQA())
+        {
+            UE_LOG(LogTemp, Display, TEXT("BOUND_DASH %s"), *Callsign);
+        }
+        const bool bCritical = SuppressionPressure >= 0.9f || (IsPinned(Now) && (Morale < 0.55f || bLostSupport));
+        if (!bDash && bCritical && FVector2D::Distance(From, Support) > 5.0)
+        {
+            const FVector2D Rally = Support + (From - Support).GetSafeNormal() * 3;
+            auto Escape = FindRiverfrontPath(*Environment, From, Rally, 0.35f);
+            if (!Escape.IsEmpty())
+            {
+                BoundLeg = MoveTemp(Escape);
+                BoundLegPoint = 0;
+                BoundTeamTarget = Rally;
+                bBoundRetreat = true;
+            }
+        }
+        if (!bDash && !bBoundRetreat && (bUnderFire || Morale < 0.7f || !bBoundTeamMoving || FVector2D::Distance(From, Support) > 12))
+        {
+            if (!bBoundWaiting) UE_LOG(LogTemp, Display, TEXT("BOUND_WAIT %s"), *Callsign);
+            bBoundWaiting = true;
+            bBoundTeamMoving = false;
+            return;
+        }
+    }
+    bBoundWaiting = false;
+    bBoundTeamMoving = true;
+    const FVector2D Delta = BoundLeg[BoundLegPoint] - From;
+    int32 LimpCount = 0;
+    for (int32 i = 0; i < Soldiers.Num(); ++i)
+        if (Soldiers[i].IsLimping() && (Partner || GetSoldierSpec(i).Team == BoundingTeam)) ++LimpCount;
+    const double Speed = (bDash ? 5.2 : 4.5) * (0.7 + 0.3 * Morale) * Environment->GetMovementSpeedMultiplier(From)
+        * FMath::Max(0.72, 1.0 - 0.14 * LimpCount);
+    const double Step = FMath::Max(0.1, Speed) * DeltaSeconds;
+    const bool bReached = Delta.SizeSquared() <= FMath::Square(Step);
+    From += bReached ? Delta : Delta.GetSafeNormal() * Step;
+    if (Partner) TeamAnchors[1 - Active] = From;
     GroundPosition = (TeamAnchors[0] + TeamAnchors[1]) * 0.5;
     SetActorLocation(FVector(GroundPosition.X, GroundPosition.Y, Environment->SurfaceZ(GroundPosition)) * Centimeters);
+    if (CoverThreatHint.IsNearlyZero() && !Delta.IsNearlyZero()) AimYaw = FVector(Delta.X, Delta.Y, 0).Rotation().Yaw;
+    if (!bReached || ++BoundLegPoint < BoundLeg.Num()) return;
+
+    BoundLeg.Reset();
+    bBoundTeamMoving = false;
+    const bool bDone = From.Equals(BoundFinalDestination, 0.1);
+    const bool bOtherDone = Partner ? Partner->GroundPosition.Equals(Partner->BoundFinalDestination, 0.1)
+        : Support.Equals(BoundFinalDestination, 0.1);
+    if (bBoundRetreat || (bDone && bOtherDone))
+    {
+        UE_LOG(LogTemp, Display, TEXT("BOUND_END %s paired=%d retreat=%d"), *Callsign, Partner != nullptr, bBoundRetreat);
+        bBoundingOverwatch = false;
+        BoundPartner.Reset();
+        if (Partner)
+        {
+            Partner->bBoundingOverwatch = false;
+            Partner->BoundPartner.Reset();
+        }
+        if (bBoundRetreat)
+        {
+            QueuedWaypoints.Reset();
+            if (Partner) Partner->QueuedWaypoints.Reset();
+        }
+        return;
+    }
+    ARiverfrontUnit* Next = this;
+    if (!bOtherDone)
+    {
+        if (Partner)
+        {
+            bBoundTurn = false;
+            Partner->bBoundTurn = true;
+            Next = Partner;
+        }
+        else BoundingTeam = GetCoveringTeam();
+    }
+    Next->BoundSettleUntil = Now + 0.65;
 }
 
 FVector ARiverfrontUnit::TeamMarkerPosition(ERiverfrontTeam Team) const
@@ -685,12 +872,69 @@ FVector ARiverfrontUnit::TeamMarkerPosition(ERiverfrontTeam Team) const
     return FVector(Anchor.X, Anchor.Y, Z + 2.15) * Centimeters;
 }
 
+void ARiverfrontUnit::RecordShot(double Now)
+{
+    if (!IsRecentlyFiring(Now))
+    {
+        const double Offset = FMath::FRandRange(1.0, 4.0);
+        SignatureUntil = Now + 10 + (FMath::RandBool() ? Offset : -Offset);
+    }
+    else SignatureUntil += Now - LastCombatShotAt;
+    LastCombatShotAt = Now;
+    AmbushAt = TNumericLimits<double>::Max();
+}
+
+void ARiverfrontUnit::ForgetUnseenTarget(ARiverfrontUnit* Target, bool bSeen)
+{
+    if (bSeen || IsMortar()) return;
+    if (AttackTarget == Target) AttackTarget = nullptr;
+    if (AutoEngagementTarget.Get() == Target) AutoEngagementTarget.Reset();
+    if (SuppressTargetUnit.Get() == Target) SuppressTargetUnit.Reset();
+    if (FlankTargetUnit.Get() == Target) FlankTargetUnit.Reset();
+    if (PendingAT4TargetUnit.Get() == Target || AT4TargetUnit.Get() == Target) CancelAT4Order();
+}
+
+double ARiverfrontUnit::Signature(double Now, bool bProtected) const
+{
+    double Result = RiverfrontPostureRules(AttackPosture).Signature;
+    if (IsAdvancing()) Result *= AttackPosture == ERiverfrontAttackPosture::Stealth ? 1.12 : 1.55;
+    if (bProtected && IsAmbushing(Now)) Result *= 0.65;
+    if (!IsMoving()) Result *= 0.8 + 0.2 * Morale;
+    return Result * (1 - 0.45 * SuppressionPressure);
+}
+
+void ARiverfrontUnit::CycleDiscipline()
+{
+    Discipline = static_cast<ERiverfrontDiscipline>((static_cast<int>(Discipline) + 1) % 6);
+}
+
+const TCHAR* ARiverfrontUnit::DisciplineLabel() const
+{
+    static const TCHAR* Names[] = {TEXT("Free"), TEXT("Return"), TEXT("Hold"), TEXT("30m"), TEXT("75m"), TEXT("150m")};
+    return Names[static_cast<int>(Discipline)];
+}
+
+bool ARiverfrontUnit::AllowsFire(double Now, double Metres) const
+{
+    if (!IsInfantry()) return true;
+    if (Now < ReactAt) return false;
+    if (Now < ReturnUntil || Discipline == ERiverfrontDiscipline::Free) return true;
+    if (Discipline == ERiverfrontDiscipline::Return || Discipline == ERiverfrontDiscipline::Hold) return false;
+    if (IsSniperTeam())
+    {
+        return Metres <= (Discipline == ERiverfrontDiscipline::Close ? 120 : Discipline == ERiverfrontDiscipline::Medium ? 250 : 450);
+    }
+    return Metres <= (Discipline == ERiverfrontDiscipline::Close ? 30 : Discipline == ERiverfrontDiscipline::Medium ? 75 : 150);
+}
+
 const TCHAR* ARiverfrontUnit::AttackPostureLabel(ERiverfrontAttackPosture Posture)
 {
     switch (Posture)
     {
     case ERiverfrontAttackPosture::Defensive: return TEXT("DEFENSIVE");
     case ERiverfrontAttackPosture::Tactical: return TEXT("TACTICAL");
+    case ERiverfrontAttackPosture::Stealth: return TEXT("STEALTH");
+    case ERiverfrontAttackPosture::Aggressive: return TEXT("AGGRESSIVE");
     default: return TEXT("DEFENSIVE");
     }
 }
@@ -734,10 +978,17 @@ void ARiverfrontUnit::SetAttackPosture(ERiverfrontAttackPosture NewPosture, doub
         NextPostureEvalAt = FMath::Min(NextPostureEvalAt, Now);
         return;
     }
+    if (bBoundingOverwatch && !bForcedBound && NewPosture != ERiverfrontAttackPosture::Tactical)
+    {
+        const FVector2D Goal = BoundFinalDestination;
+        if (!OrderMove(Goal)) StopMoving();
+    }
     AttackPosture = NewPosture;
+    Discipline = RiverfrontPostureRules(NewPosture).Discipline;
+    AmbushAt = TNumericLimits<double>::Max();
     NextPostureEvalAt = Now;
     // Posture is independent from Action lifecycle: changing Defensive <-> Tactical NEVER cancels Fire & Maneuver or collapses a split flank!
-    if (NewPosture == ERiverfrontAttackPosture::Defensive)
+    if (NewPosture == ERiverfrontAttackPosture::Defensive || NewPosture == ERiverfrontAttackPosture::Stealth)
     {
         for (FRiverfrontSoldierVisual& S : Soldiers)
         {
@@ -772,6 +1023,14 @@ bool ARiverfrontUnit::OrderFireAndManeuver(double Now, ARiverfrontUnit* Preferre
     {
         OutReason = TEXT("Squad is currently bounding");
         return false;
+    }
+    if (!IsMoving() && QueuedWaypoints.IsEmpty() && PendingArrivalPosture.IsSet() && !bRenderingAid && !bDiggingFoxhole)
+    {
+        const ERiverfrontAttackPosture TargetPosture = *PendingArrivalPosture;
+        PendingArrivalPosture.Reset();
+        SetAttackPosture(TargetPosture, Now);
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_ARRIVAL_POSTURE unit=%s posture=%s"),
+            *Callsign, AttackPostureLabel(TargetPosture));
     }
     if (bDiggingFoxhole)
     {
@@ -839,6 +1098,9 @@ bool ARiverfrontUnit::OrderFireAndManeuver(double Now, ARiverfrontUnit* Preferre
         bSuppressingFire = true;
         SuppressTargetGround = ThreatUnit->GetGroundPosition();
         SuppressTargetUnit = ThreatUnit;
+        SuppressPattern = {};
+        bAutoReportFire = false;
+        SuppressContact = ThreatUnit;
         SuppressUntil = Now + 6.5;
         SuppressReloadUntil = SuppressUntil + 1.8;
         SuppressNextTickAt = Now;
@@ -1024,7 +1286,7 @@ bool ARiverfrontUnit::IsTeamCurrentlyMoving(ERiverfrontTeam Team) const
 {
     if (bBoundingOverwatch)
     {
-        return bBoundTeamMoving && Team == BoundingTeam;
+        return IsTeamMoving(Team);
     }
     if (bFlankTeamSplit)
     {
@@ -1035,8 +1297,23 @@ bool ARiverfrontUnit::IsTeamCurrentlyMoving(ERiverfrontTeam Team) const
 
 void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiverfrontUnit* ThreatUnit)
 {
+    if (IsGarrisoned()) return;
     if (!IsAlive() || !IsInfantry() || Side != ERiverfrontSide::Allied || bEmbarked || !Environment)
     {
+        return;
+    }
+    // Sniper teams hold tight 2-man hides and NEVER scatter into infantry SeekAngles / wreck-climb / flanking splits.
+    if (IsSniperTeam())
+    {
+        for (FRiverfrontSoldierVisual& S : Soldiers)
+        {
+            S.bHasAngleSlot = false;
+            S.AngleSlotElevM = 0.0;
+            if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ApproachMount)
+            {
+                S.ClimbPhase = FRiverfrontSoldierVisual::EClimbPhase::None;
+            }
+        }
         return;
     }
     if (bBoundingOverwatch || bDiggingFoxhole || (bCasualtyPerimeterActive && CommanderIntent == ERiverfrontCommanderIntent::Extract))
@@ -1048,7 +1325,7 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
         return;
     }
 
-    // Track last seen live threat so SeekAngles releases cleanly once the sector is clear
+    // Elevated perches dismount after contact ends. Ground positions belong to the hold order.
     const bool bHasLiveThreat = ThreatUnit && ThreatUnit->IsAlive() && !ThreatUnit->IsEmbarked();
     if (bHasLiveThreat)
     {
@@ -1060,9 +1337,13 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
     {
         for (FRiverfrontSoldierVisual& S : Soldiers)
         {
-            S.bHasAngleSlot = false;
-            S.AngleSlotElevM = 0.0;
-            S.bSlotSettled = false;
+            if (S.bHasAngleSlot || S.AngleSlotElevM > 0.0)
+            {
+                S.bHasAngleSlot = false;
+                S.AngleSlotElevM = 0.0;
+                S.bSlotSettled = false;
+                S.SlotStuckSec = 0.0;
+            }
             if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ApproachMount)
             {
                 S.ClimbPhase = FRiverfrontSoldierVisual::EClimbPhase::None;
@@ -1091,7 +1372,7 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_ENDED unit=%s reason=bravo_down"), *Callsign);
     }
 
-    // Helper: assign up to 5 soldiers to local tactical angles (elevated wreck deck, side edges, adjacent trees)
+    // Assign soldiers to local tactical angles (elevated wreck deck, side edges, adjacent trees)
     auto RunSeekAngles = [&](bool bAllowOnlyAlpha)
     {
         if (!bHasLiveThreat)
@@ -1100,6 +1381,7 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
             {
                 for (FRiverfrontSoldierVisual& S : Soldiers)
                 {
+                    if (!S.bHasAngleSlot || S.AngleSlotElevM <= 0.05) continue;
                     S.bHasAngleSlot = false;
                     S.AngleSlotElevM = 0.0;
                     if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ApproachMount)
@@ -1122,10 +1404,16 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
         TArray<int32> CandidatesToMove;
         int32 ActiveElevCount = 0;
         int32 ActiveAngleCount = 0;
+        const bool bSpread = !bAllowOnlyAlpha;
+        if (bSpread && IsPinned(Now)) return;
+        const bool bAggressive = AttackPosture == ERiverfrontAttackPosture::Aggressive;
+        const int32 Limit = bSpread ? Soldiers.Num() : 5;
+        const double Radius = bSpread ? (bAggressive ? 30.0 : 25.0) : 13.5;
+        int32 Movers = 0;
 
         for (int32 i = 0; i < Soldiers.Num(); ++i)
         {
-            const FRiverfrontSoldierVisual& S = Soldiers[i];
+            FRiverfrontSoldierVisual& S = Soldiers[i];
             if (S.IsDown() || S.bEvacuated || S.bCapturedByEnemy || S.bInMelee || (bRenderingAid && i == AidMedicIndex))
             {
                 continue;
@@ -1135,26 +1423,45 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
             {
                 continue;
             }
-            // Keep every assigned SeekAngles slot sticky while threat is alive (prevents 5.5s musical-chairs reshuffling!)
+            const FVector2D Position = GetSoldierWorldPos2D(i);
+            const bool bElevated = S.AngleSlotElevM > 0.05 || S.ClimbPhase != FRiverfrontSoldierVisual::EClimbPhase::None;
             if (S.bHasAngleSlot)
             {
                 Occupied.Add(S.AngleSlotWorld);
-                ++ActiveAngleCount;
-                if (S.AngleSlotElevM > 0.05 || S.ClimbPhase != FRiverfrontSoldierVisual::EClimbPhase::None) ++ActiveElevCount;
+                const bool bEnRoute = FVector2D::DistSquared(Position, S.AngleSlotWorld) > FMath::Square(1.25);
+                if (bEnRoute) ++Movers;
+                if (bElevated) ++ActiveElevCount;
+                // Hold a settled angle slot whenever the soldier already has a clear shot (zero needless musical chairs!).
+                if (!bSpread || bElevated || bEnRoute || Now < S.AngleSlotLockUntil
+                    || CanSoldierFireAt(i, *ThreatUnit))
+                {
+                    ++ActiveAngleCount;
+                    continue;
+                }
+                CandidatesToMove.Add(i);
                 continue;
             }
-            const bool bClearShot = CanSoldierFireAt(i, *ThreatUnit);
-            if (!bClearShot || !S.bFrontRank)
+            if (Now < S.AngleSlotLockUntil)
+            {
+                Occupied.Add(Position);
+                continue;
+            }
+
+            const bool bRear = S.CoverSlot.IsSet() && !S.bFrontRank;
+            const bool bClearHere = CanSoldierFireAt(i, *ThreatUnit);
+            const bool bInCoverHere = Environment->IsInDirectionalCover(Position, ThreatPos);
+            // If already clear and in cover, stay planted and shoot! Only move blocked, rear-rank, or exposed open soldiers.
+            const bool bNeedsAngle = bSpread ? (bRear || !bInCoverHere) : !S.bFrontRank;
+            const bool bMove = !bClearHere || bNeedsAngle;
+            if (bMove)
             {
                 CandidatesToMove.Add(i);
             }
-            else
-            {
-                Occupied.Add(GetSoldierWorldPos2D(i));
-            }
+            if (bSpread || !bMove) Occupied.Add(Position);
         }
 
-        if (CandidatesToMove.IsEmpty() || ActiveAngleCount >= 5)
+        const int32 Budget = bSpread ? (bAggressive ? 3 : 2) - Movers : Limit;
+        if (Budget <= 0 || CandidatesToMove.IsEmpty() || ActiveAngleCount >= Limit)
         {
             return;
         }
@@ -1165,6 +1472,9 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
             const bool ABlocked = !CanSoldierFireAt(A, *ThreatUnit);
             const bool BBlocked = !CanSoldierFireAt(B, *ThreatUnit);
             if (ABlocked != BBlocked) return ABlocked;
+            const bool ARear = Soldiers[A].CoverSlot.IsSet() && !Soldiers[A].bFrontRank;
+            const bool BRear = Soldiers[B].CoverSlot.IsSet() && !Soldiers[B].bFrontRank;
+            if (ARear != BRear) return ARear;
             const auto WA = GetSoldierSpec(A).Weapon;
             const auto WB = GetSoldierSpec(B).Weapon;
             const bool ASaw = (WA == ERiverfrontSquadWeapon::M249SAW);
@@ -1174,35 +1484,70 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
         });
 
         TArray<FRiverfrontAngleCandidate> Slots;
-        Environment->FindLocalAnglePositions(AnchorPos, ThreatPos, Occupied, Slots);
+        Environment->FindLocalAnglePositions(AnchorPos, ThreatPos, Occupied, Slots, Radius);
+        if (bSpread)
+        {
+            Slots.RemoveAll([&](const FRiverfrontAngleCandidate& Slot)
+            {
+                return !Slot.bElevatedWreck && !Environment->IsInDirectionalCover(Slot.Position, ThreatPos);
+            });
+        }
         int32 Assigned = 0;
         for (int32 SolIdx : CandidatesToMove)
         {
-            if (ActiveAngleCount >= 5)
+            if (ActiveAngleCount >= Limit || Assigned >= Budget)
             {
                 break;
             }
+            FRiverfrontSoldierVisual& S = Soldiers[SolIdx];
+            if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ClimbingUp
+                || S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::Perched
+                || S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::StepToDismount
+                || S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ClimbingDown)
+            {
+                continue;
+            }
+            const FVector2D CurPos = GetSoldierWorldPos2D(SolIdx);
+            // Pick the CLOSEST reachable slot that is verified to have an unobstructed 3D firing lane to ThreatPos!
+            int32 BestSlotIdx = INDEX_NONE;
+            double BestSlotScore = TNumericLimits<double>::Max();
             for (int32 c = 0; c < Slots.Num(); ++c)
             {
-                const FRiverfrontAngleCandidate& Slot = Slots[c];
-                // At most 1 elevated turret-cover perch per wreck to prevent louver crowding/clipping
-                if (Slot.bElevatedWreck && ActiveElevCount >= 1)
+                const FRiverfrontAngleCandidate& Cand = Slots[c];
+                if (Cand.bElevatedWreck && ActiveElevCount >= 1)
                 {
                     continue;
                 }
-                FRiverfrontSoldierVisual& S = Soldiers[SolIdx];
-                if (S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ClimbingUp
-                    || S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::Perched
-                    || S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::StepToDismount
-                    || S.ClimbPhase == FRiverfrontSoldierVisual::EClimbPhase::ClimbingDown)
+                if (bSpread && !Cand.bElevatedWreck && !Environment->CanTraverse(CurPos, Cand.Position, 0.18f))
                 {
                     continue;
                 }
+                // Verify real 3D firing clearance from this candidate slot before committing the soldier to run there
+                const double CandEye = Cand.bElevatedWreck ? (Cand.ElevationM + 1.55) : 1.55;
+                const FRiverfrontLOSTraceResult SlotTrace = Environment->TraceLineOfSight(
+                    Cand.Position, ThreatPos, CandEye, 1.55, /*bCheckSmoke=*/false, /*bCheckBarriers=*/!Cand.bElevatedWreck, false);
+                if (!SlotTrace.bClear)
+                {
+                    continue;
+                }
+                const double MoveDist = FVector2D::Distance(CurPos, Cand.Position);
+                const double CoverBonus = Environment->IsInDirectionalCover(Cand.Position, ThreatPos) ? 0.0 : 5.5;
+                const double ElevBonus = Cand.bElevatedWreck ? -2.0 : 0.0;
+                const double Score = MoveDist + CoverBonus + ElevBonus;
+                if (Score < BestSlotScore)
+                {
+                    BestSlotScore = Score;
+                    BestSlotIdx = c;
+                }
+            }
+            if (BestSlotIdx != INDEX_NONE)
+            {
+                const FRiverfrontAngleCandidate Slot = Slots[BestSlotIdx];
                 S.bHasAngleSlot = true;
                 S.AngleSlotWorld = Slot.Position;
                 S.AngleSlotFace = Slot.FacingDir;
                 S.AngleSlotElevM = Slot.bElevatedWreck ? Slot.ElevationM : 0.0;
-                S.AngleSlotLockUntil = Now + 5.5;
+                S.AngleSlotLockUntil = Now + 11.5;
                 S.bSlotSettled = false;
                 S.SlotStuckSec = 0.0;
                 if (Slot.bElevatedWreck)
@@ -1215,14 +1560,13 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
                     S.ClimbTurretLeanSign = Slot.TurretLeanSign;
                     S.ClimbPhase = FRiverfrontSoldierVisual::EClimbPhase::ApproachMount;
                     ++ActiveElevCount;
-                    // Reserve the mount/dismount ground lane so NO Category B/C slot spawns directly beneath the climber!
                     for (int32 k = Slots.Num() - 1; k >= 0; --k)
                     {
-                        if (k != c && !Slots[k].bElevatedWreck
+                        if (k != BestSlotIdx && !Slots[k].bElevatedWreck
                             && FVector2D::DistSquared(Slots[k].Position, Slot.MountGroundPos) < FMath::Square(1.45))
                         {
                             Slots.RemoveAt(k);
-                            if (k < c) --c;
+                            if (k < BestSlotIdx) --BestSlotIdx;
                         }
                     }
                 }
@@ -1231,8 +1575,14 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
                 UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_ANGLE_ASSIGN unit=%s soldier=%d pos=(%.2f,%.2f) elev=%.2f elev_slot=%d mount=(%.2f,%.2f) deckZ=%.2f"),
                     *Callsign, SolIdx, Slot.Position.X, Slot.Position.Y, Slot.ElevationM, Slot.bElevatedWreck ? 1 : 0,
                     Slot.MountGroundPos.X, Slot.MountGroundPos.Y, Slot.DeckWorldZ);
-                Slots.RemoveAt(c);
-                break;
+                Slots.RemoveAt(BestSlotIdx);
+                if (bSpread)
+                {
+                    Slots.RemoveAll([&](const FRiverfrontAngleCandidate& Other)
+                    {
+                        return FVector2D::DistSquared(Slot.Position, Other.Position) < FMath::Square(1.15);
+                    });
+                }
             }
         }
     };
@@ -1244,7 +1594,10 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
         {
             SuppressTargetGround = ThreatUnit->GetGroundPosition();
             SuppressTargetUnit = ThreatUnit;
-            if (AttackPosture == ERiverfrontAttackPosture::Tactical)
+            SuppressPattern = {};
+            bAutoReportFire = false;
+            SuppressContact = ThreatUnit;
+            if (AttackPosture == ERiverfrontAttackPosture::Tactical || AttackPosture == ERiverfrontAttackPosture::Aggressive)
             {
                 RunSeekAngles(true);
             }
@@ -1350,7 +1703,7 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
             UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_FLANK_COMPLETE unit=%s posture=%s split=1"),
                 *Callsign, AttackPostureLabel(AttackPosture));
         }
-        else if (AttackPosture == ERiverfrontAttackPosture::Tactical)
+        else if (AttackPosture == ERiverfrontAttackPosture::Tactical || AttackPosture == ERiverfrontAttackPosture::Aggressive)
         {
             RunSeekAngles(true);
         }
@@ -1362,7 +1715,7 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
     {
         GroundPosition = (TeamAnchors[0] + TeamAnchors[1]) * 0.5;
     }
-    if (AttackPosture == ERiverfrontAttackPosture::Defensive)
+    if (AttackPosture == ERiverfrontAttackPosture::Defensive || AttackPosture == ERiverfrontAttackPosture::Stealth)
     {
         ReleaseLocalAngles();
     }
@@ -1374,7 +1727,12 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
 
 bool ARiverfrontUnit::PlanMove(FVector2D Destination)
 {
+    if (IsGarrisoned()) return false;
     if (IsDShK())
+    {
+        return false;
+    }
+    if (IsMortar() && !IsMortarPacked())
     {
         return false;
     }
@@ -1398,11 +1756,74 @@ bool ARiverfrontUnit::PlanMove(FVector2D Destination)
     }
     Path = MoveTemp(NewPath);
     NextPoint = 0;
-    if (IsMortar())
-    {
-        MortarReadyAt = GetWorld()->GetTimeSeconds() + 0.85;
-    }
+    PendingArrivalPosture.Reset();
     return true;
+}
+
+void ARiverfrontUnit::UpdateMorale(double Now, float DeltaSeconds)
+{
+    if (Soldiers.IsEmpty()) return;
+    auto Available = [&](int32 Index)
+    {
+        return Soldiers.IsValidIndex(Index) && !Soldiers[Index].IsDown()
+            && !Soldiers[Index].bEvacuated && !Soldiers[Index].bCapturedByEnemy;
+    };
+    if (!Available(LastLeader))
+    {
+        int32 Successor = INDEX_NONE;
+        int32 BestPriority = 3;
+        for (int32 i = 0; i < Soldiers.Num(); ++i)
+        {
+            if (!Available(i)) continue;
+            const auto SoldierRole = GetSoldierSpec(i).Role;
+            const int32 Priority = SoldierRole == ERiverfrontSquadRole::SquadLeader ? 0 :
+                SoldierRole == ERiverfrontSquadRole::TeamLeader ? 1 : 2;
+            if (Priority < BestPriority)
+            {
+                Successor = i;
+                BestPriority = Priority;
+            }
+        }
+        if (LastLeader != INDEX_NONE && Successor != INDEX_NONE)
+        {
+            SuccessionUntil = Now + 5;
+            Morale = FMath::Max(0.0f, Morale - 0.15f);
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SUCCESSION squad=%s former=%d acting=%d"), *Callsign, LastLeader, Successor);
+        }
+        LastLeader = Successor;
+    }
+
+    if (Now >= NextSupportCheck && Environment)
+    {
+        NextSupportCheck = Now + 0.5;
+        bNearbySupport = Environment->GetRegisteredUnits().ContainsByPredicate([&](const TWeakObjectPtr<ARiverfrontUnit>& Ref)
+        {
+            const auto* Other = Ref.Get();
+            return Other && Other != this && Other->Side == Side && Other->IsInfantry()
+                && !Other->IsEmbarked() && !Other->IsPinned(Now) && !Other->IsWiped()
+                && FVector2D::DistSquared(GroundPosition, Other->GroundPosition) <= FMath::Square(45.0)
+                && Environment->HasClearShot(GroundPosition, Other->GroundPosition);
+        });
+    }
+
+    // Pressure clears first. Regrouping takes longer and cannot undo casualties.
+    if (SuppressionPressure >= 0.4f)
+    {
+        RegroupAt = Now + 5;
+        Morale -= DeltaSeconds * SuppressionPressure * (bNearbySupport ? 0.025f : 0.035f);
+    }
+    else if (Now >= RegroupAt && !IsChangingCommand(Now) && !IsSuppressed(Now) && SuppressionPressure <= 0.15f)
+    {
+        const float Recovery = IsAmbushing(Now) ? 0.018f : IsMoving() ? 0.006f : 0.012f;
+        Morale += DeltaSeconds * Recovery * (bNearbySupport ? 1.5f : 1.0f);
+    }
+    float Effective = 0;
+    for (int32 i = 0; i < Soldiers.Num(); ++i)
+    {
+        if (Available(i)) Effective += Soldiers[i].IsLimping() ? 0.5f : 1.0f;
+    }
+    const float Strength = Effective / Soldiers.Num();
+    Morale = FMath::Clamp(Morale, 0.0f, 0.35f + 0.65f * Strength);
 }
 
 void ARiverfrontUnit::Tick(float DeltaSeconds)
@@ -1446,12 +1867,20 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
         Remaining.RemoveAt(0);
         const bool bWasAttackMove = bAttackMoveActive;
         const FVector2D SavedAttackDest = AttackMoveDestination;
-        if (OrderMove(NextWp))
+        if (OrderPlayerMove(NextWp))
         {
             QueuedWaypoints = MoveTemp(Remaining);
             bAttackMoveActive = bWasAttackMove;
             AttackMoveDestination = SavedAttackDest;
         }
+    }
+    if (!IsMoving() && QueuedWaypoints.IsEmpty() && PendingArrivalPosture.IsSet() && !bRenderingAid && !bDiggingFoxhole)
+    {
+        const ERiverfrontAttackPosture TargetPosture = *PendingArrivalPosture;
+        PendingArrivalPosture.Reset();
+        SetAttackPosture(TargetPosture, Now);
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_ARRIVAL_POSTURE unit=%s posture=%s"),
+            *Callsign, AttackPostureLabel(TargetPosture));
     }
     if (bDiggingFoxhole)
     {
@@ -1486,6 +1915,10 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
     if (!Soldiers.IsEmpty())
     {
         TickInjuriesAndAid(Now, DeltaSeconds);
+        if (IsSniperTeam())
+        {
+            SyncSniperTeamEquipment(Now);
+        }
     }
     // Ground QRF Relief Vehicle (Humvee / Armor): auto-extracts stabilized/downed US casualties upon reaching the perimeter!
     if ((IsHumvee() || (IsVehicle() && !IsAircraft() && !IsTechnical())) && QRFTargetSquad.IsValid())
@@ -1513,21 +1946,39 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
             }
         }
     }
-    if (bBoundingOverwatch)
-    {
-        TickBoundingOverwatch(Now, DeltaSeconds);
-        if (!Soldiers.IsEmpty() && ShouldRunCosmeticAnimation(Now))
-        {
-            AnimateSquad(Now, DeltaSeconds, bBoundTeamMoving);
-        }
-        return;
-    }
     double SquadSpeed = 4.2;
     if (IsInfantry())
     {
-        if (SuppressionPressure > 0.0f && Now >= SuppressedUntil - 0.5)
+        UpdateMorale(Now, DeltaSeconds);
+        SquadSpeed *= 0.7 + 0.3 * Morale;
+        const double Pace = RiverfrontPostureRules(AttackPosture).Speed;
+        SquadSpeed *= IsSuppressed(Now) ? FMath::Min(Pace, 1.0) : Pace;
+        if (AttackPosture == ERiverfrontAttackPosture::Stealth && !IsMoving() && !IsSuppressed(Now)
+            && !IsRecentlyFiring(Now) && Environment)
         {
-            SuppressionPressure = FMath::Max(0.0f, SuppressionPressure - DeltaSeconds * 0.22f);
+            ERiverfrontConcealmentType TypeHere;
+            float Detection = 1, Aim = 1;
+            const bool bInConcealment = Environment->EvaluateConcealment(GroundPosition, TypeHere, Detection, Aim)
+                && TypeHere != ERiverfrontConcealmentType::SmokeScreen;
+            const bool bCovered = IsStackedOnBuildingWall() || Environment->IsInDirectionalCover(GroundPosition, GroundPosition + FVector2D(10, 0))
+                || Environment->IsInDirectionalCover(GroundPosition, GroundPosition - FVector2D(10, 0))
+                || Environment->IsInDirectionalCover(GroundPosition, GroundPosition + FVector2D(0, 10))
+                || Environment->IsInDirectionalCover(GroundPosition, GroundPosition - FVector2D(0, 10));
+            AmbushAt = bInConcealment || bCovered ? FMath::Min(AmbushAt, Now + 6) : TNumericLimits<double>::Max();
+        }
+        else AmbushAt = TNumericLimits<double>::Max();
+        if (SuppressionPressure > 0.0f && Now >= PressureDecayAt && Now >= SuppressedUntil - 0.5)
+        {
+            SuppressionPressure = FMath::Max(0.0f, SuppressionPressure - DeltaSeconds * (0.08f + 0.14f * Morale));
+        }
+        if (bBoundingOverwatch)
+        {
+            TickBoundingOverwatch(Now, DeltaSeconds);
+            if (!Soldiers.IsEmpty() && ShouldRunCosmeticAnimation(Now))
+            {
+                AnimateSquad(Now, DeltaSeconds, bBoundTeamMoving);
+            }
+            return;
         }
         int32 LimpCount = 0;
         for (const FRiverfrontSoldierVisual& S : Soldiers)
@@ -2011,10 +2462,7 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
     const bool bRunCosmeticAnim = ShouldRunCosmeticAnimation(Now);
     if (IsMortar())
     {
-        if (!Direction.IsNearlyZero())
-        {
-            MortarReadyAt = Now + 0.85;
-        }
+        UpdateMortarDeploy(Now, DeltaSeconds);
         if (bRunCosmeticAnim)
         {
             UpdateMortarVisual(Now);
@@ -2401,6 +2849,7 @@ void ARiverfrontUnit::StopMoving()
     Path.Reset();
     NextPoint = 0;
     QueuedWaypoints.Reset();
+    PendingArrivalPosture.Reset();
     bAttackMoveActive = false;
     bBoundingOverwatch = false;
     bBoundTeamMoving = false;
@@ -2990,6 +3439,48 @@ bool ARiverfrontUnit::HasFreeNonMeleeSoldiers() const
     return false;
 }
 
+bool ARiverfrontUnit::IsEnemySoldierSafeToTarget(int32 EnemyIdx, FVector2D ShooterPos, const ARiverfrontUnit& AttackerSquad) const
+{
+    if (!IsInfantry() || !Soldiers.IsValidIndex(EnemyIdx))
+    {
+        return false;
+    }
+    const FRiverfrontSoldierVisual& S = Soldiers[EnemyIdx];
+    if (S.IsDown() || S.bInMelee || S.bEvacuated || S.bCapturedByEnemy)
+    {
+        return false;
+    }
+    const FVector2D EnemyPos = GetSoldierWorldPos2D(EnemyIdx);
+    if (!WindowFaces(EnemyIdx, ShooterPos))
+    {
+        return false;
+    }
+    const FVector2D ShotVec = EnemyPos - ShooterPos;
+    const double ShotLenSq = ShotVec.SizeSquared();
+    for (int32 f = 0; f < AttackerSquad.GetSoldierCount(); ++f)
+    {
+        if (AttackerSquad.IsSoldierDown(f) || !AttackerSquad.IsSoldierInMelee(f))
+        {
+            continue;
+        }
+        const FVector2D FPos = AttackerSquad.GetSoldierWorldPos2D(f);
+        if (FVector2D::DistSquared(EnemyPos, FPos) < FMath::Square(2.0))
+        {
+            return false;
+        }
+        if (ShotLenSq > 0.25 && FVector2D::DistSquared(ShooterPos, FPos) > 0.35)
+        {
+            const double T = FMath::Clamp(FVector2D::DotProduct(FPos - ShooterPos, ShotVec) / ShotLenSq, 0.0, 1.0);
+            const FVector2D Closest = ShooterPos + ShotVec * T;
+            if (FVector2D::DistSquared(FPos, Closest) < FMath::Square(1.35))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 int32 ARiverfrontUnit::FindSafeFireTargetSoldier(FVector2D ShooterPos, const ARiverfrontUnit& AttackerSquad) const
 {
     if (!IsInfantry())
@@ -3000,45 +3491,11 @@ int32 ARiverfrontUnit::FindSafeFireTargetSoldier(FVector2D ShooterPos, const ARi
     double BestDistSq = TNumericLimits<double>::Max();
     for (int32 i = 0; i < Soldiers.Num(); ++i)
     {
-        const FRiverfrontSoldierVisual& S = Soldiers[i];
-        if (S.IsDown() || S.bInMelee)
-        {
-            continue; // NEVER fire rifles at an enemy locked in hand-to-hand melee with friendlies!
-        }
-        const FVector2D EnemyPos = GetSoldierWorldPos2D(i);
-        // Check friendly-fire danger-close cone ONLY around friendly soldiers actively locked in hand-to-hand melee
-        // (never block rear-rank squadmates from shooting past their own kneeling/standing formation teammates!).
-        bool bFriendlyDangerClose = false;
-        const FVector2D ShotVec = EnemyPos - ShooterPos;
-        const double ShotLenSq = ShotVec.SizeSquared();
-        for (int32 f = 0; f < AttackerSquad.GetSoldierCount(); ++f)
-        {
-            if (AttackerSquad.IsSoldierDown(f) || !AttackerSquad.IsSoldierInMelee(f))
-            {
-                continue;
-            }
-            const FVector2D FPos = AttackerSquad.GetSoldierWorldPos2D(f);
-            if (FVector2D::DistSquared(EnemyPos, FPos) < FMath::Square(2.0))
-            {
-                bFriendlyDangerClose = true;
-                break;
-            }
-            if (ShotLenSq > 0.25 && FVector2D::DistSquared(ShooterPos, FPos) > 0.35)
-            {
-                const double T = FMath::Clamp(FVector2D::DotProduct(FPos - ShooterPos, ShotVec) / ShotLenSq, 0.0, 1.0);
-                const FVector2D Closest = ShooterPos + ShotVec * T;
-                if (FVector2D::DistSquared(FPos, Closest) < FMath::Square(1.35))
-                {
-                    bFriendlyDangerClose = true;
-                    break;
-                }
-            }
-        }
-        if (bFriendlyDangerClose)
+        if (!IsEnemySoldierSafeToTarget(i, ShooterPos, AttackerSquad))
         {
             continue;
         }
-        const double D2 = FVector2D::DistSquared(ShooterPos, EnemyPos);
+        const double D2 = FVector2D::DistSquared(ShooterPos, GetSoldierWorldPos2D(i));
         if (D2 < BestDistSq)
         {
             BestDistSq = D2;
@@ -3248,9 +3705,21 @@ bool ARiverfrontUnit::CanDirectFire(const ARiverfrontUnit& Target) const
 
 bool ARiverfrontUnit::CanFireFrom(FVector2D From, const ARiverfrontUnit& Target) const
 {
-    if (bEmbarked || Target.bEmbarked)
+    if (bEmbarked || Target.bEmbarked || Target.IsWiped() || (IsHumvee() && !Riverfront40mmInRange(From, Target.GroundPosition)))
     {
         return false;
+    }
+    if (IsSniperTeam())
+    {
+        if (!HasLivingSniperShooter())
+        {
+            // While marksman is down, surviving spotter can still engage with M4A1/AK-47 at very close range
+            const double DistM = FVector2D::Distance(From, Target.GroundPosition) * RiverfrontTacticalMetresPerUnit;
+            if (!HasLivingSpotter() || !RiverfrontSpotterCanProvideCloseFire(DistM))
+            {
+                return false;
+            }
+        }
     }
     // Prototype target classes: the DShK & DShK Technical are the dedicated aircraft threats.
     if (Target.IsApache() && !IsDShK() && !IsTechnical())
@@ -3272,6 +3741,7 @@ bool ARiverfrontUnit::CanFireFrom(FVector2D From, const ARiverfrontUnit& Target)
         {
             return FMath::Max(12.0, U.GetActorLocation().Z / Centimeters - Environment->SurfaceZ(Pos));
         }
+        if (U.IsGarrisoned()) return U.HouseFloorZ - Environment->SurfaceZ(Pos) + 1.55;
         return U.IsVehicle() ? 2.2 : 1.65;
     };
     const double SrcEye = EyeOffsetM(*this, From);
@@ -3279,7 +3749,7 @@ bool ARiverfrontUnit::CanFireFrom(FVector2D From, const ARiverfrontUnit& Target)
 
     if ((IsDShK() || IsTechnical()) && Target.IsAircraft())
     {
-        // Unstabilized iron-sighted 12.7 mm DShK AA effective range against fast-moving aircraft is <= 95 units (190 m tactical)
+        // Unstabilized iron-sighted 12.7 mm DShK AA effective range against fast-moving aircraft is <= 95 m
         const double EffectiveAARange = FMath::Min(static_cast<double>(Combat.Range), 95.0);
         return FVector2D::DistSquared(From, Target.GroundPosition) <= FMath::Square(EffectiveAARange)
             && Environment->HasClearShot(From, Target.GroundPosition, SrcEye, TgtEye);
@@ -3290,8 +3760,42 @@ bool ARiverfrontUnit::CanFireFrom(FVector2D From, const ARiverfrontUnit& Target)
             && Environment->HasClearShot(From, Target.GroundPosition, SrcEye, TgtEye);
     }
     // Smoke degrades accuracy in ApplyCombatDamage rather than acting as a bulletproof wall — infantry CAN shoot through smoke!
-    return FVector2D::DistSquared(From, Target.GroundPosition) <= FMath::Square(Combat.Range)
-        && Environment->HasClearShot(From, Target.GroundPosition, SrcEye, TgtEye);
+    if (FVector2D::DistSquared(From, Target.GroundPosition) > FMath::Square(Combat.Range))
+    {
+        return false;
+    }
+    if (Environment->HasClearShot(From, Target.GroundPosition, SrcEye, TgtEye))
+    {
+        return true;
+    }
+    // Unify squad firing gate with individual soldier LOS: if the empty center anchor is behind a corner/wall
+    // while individual soldiers have stepped out with a clear firing lane, let those clear shooters engage!
+    if (IsInfantry() && !Soldiers.IsEmpty() && From.Equals(GroundPosition, 0.05))
+    {
+        const double TacticalDistM = FVector2D::Distance(From, Target.GroundPosition) * RiverfrontTacticalMetresPerUnit;
+        for (int32 i = 0; i < Soldiers.Num(); ++i)
+        {
+            if (Soldiers[i].IsDown() || Soldiers[i].bEvacuated || Soldiers[i].bCapturedByEnemy || Soldiers[i].bInMelee)
+            {
+                continue;
+            }
+            const ERiverfrontSquadWeapon W = GetSoldierActiveWeapon(i);
+            if (W == ERiverfrontSquadWeapon::RPG || W == ERiverfrontSquadWeapon::LeupoldScope || W == ERiverfrontSquadWeapon::Binoculars)
+            {
+                continue;
+            }
+            if (IsSniperTeam() && GetSoldierSpec(i).Role == ERiverfrontSquadRole::Spotter && !bSpotterPickedUpSniperRifle
+                && !RiverfrontSpotterCanProvideCloseFire(TacticalDistM))
+            {
+                continue;
+            }
+            if (CanSoldierFireAt(i, Target))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 void ARiverfrontUnit::AdvanceAttack(double Now)
@@ -3300,7 +3804,7 @@ void ARiverfrontUnit::AdvanceAttack(double Now)
     {
         return;
     }
-    if (!AttackTarget->IsAlive())
+    if (AttackTarget->IsWiped())
     {
         StopOrders();
         return;
@@ -3311,7 +3815,7 @@ void ARiverfrontUnit::AdvanceAttack(double Now)
         bAttackRouteBlocked = false;
         return;
     }
-    if (IsDShK())
+    if (IsDShK() || (IsHumvee() && !Riverfront40mmInRange(GroundPosition, AttackTarget->GroundPosition)))
     {
         bAttackRouteBlocked = true;
         return;
@@ -3337,9 +3841,17 @@ void ARiverfrontUnit::AdvanceAttack(double Now)
     bAttackRouteBlocked = true;
 }
 
+double ARiverfrontUnit::InfantryVolleyInterval(double Now, bool bClose) const
+{
+    if (IsPinned(Now)) return Combat.Interval / RiverfrontPinnedFireRateMult;
+    const double Cycle = RiverfrontPostureRules(AttackPosture).VolleyInterval;
+    const double Pace = IsSuppressed(Now) ? FMath::Max(Cycle, 1.0) : Cycle;
+    return Combat.Interval * ((bClose ? 0.58 : 1.0) * Pace + SuppressionPressure + (1.0 - Morale) * 0.45);
+}
+
 int32 ARiverfrontUnit::FireAt(const ARiverfrontUnit& Target, double Now)
 {
-    if (!CanDirectFire(Target))
+    if ((IsPairedBound() && bBoundTeamMoving) || !CanDirectFire(Target))
     {
         return 0;
     }
@@ -3382,17 +3894,11 @@ int32 ARiverfrontUnit::FireAt(const ARiverfrontUnit& Target, double Now)
         // Organic MK 19 inter-burst rhythm instead of rigid 4.2 s clockwork
         Combat.NextVolley = Now + FMath::FRandRange(3.4f, 5.9f);
     }
-    else if (IsInfantry() && IsPinned(Now))
+    else if (IsInfantry())
     {
-        // Pinned squads duck deep behind cover: -70% return-fire rate (3.3x longer volley cycle)
-        Combat.NextVolley = Now + Combat.Interval / static_cast<double>(RiverfrontPinnedFireRateMult);
+        Combat.NextVolley = Now + InfantryVolleyInterval(Now, FireTacticalDistM <= 20.0);
     }
-    else if (IsInfantry() && FireTacticalDistM <= 20.0)
-    {
-        // Close-quarters (< 15 m) rapid full-auto / fast semi-auto counter-fire exchange!
-        Combat.NextVolley = Now + Combat.Interval * 0.58;
-    }
-    LastCombatShotAt = Now;
+    RecordShot(Now);
     if (IsApache())
     {
         return Target.IsVehicle() ? 24 : 12;
@@ -3403,6 +3909,46 @@ int32 ARiverfrontUnit::FireAt(const ARiverfrontUnit& Target, double Now)
     }
     if (IsInfantry() && !Soldiers.IsEmpty())
     {
+        if (IsSniperTeam())
+        {
+            const bool bSpotterCloseNow = !bSpotterPickedUpSniperRifle && RiverfrontSpotterCanProvideCloseFire(FireTacticalDistM);
+            if (bSpotterCloseNow)
+            {
+                bSpotterCloseSupportActive = true;
+                SpotterCloseSupportUntil = Now + 2.6;
+            }
+            SyncSniperTeamEquipment(Now);
+            double SniperEff = 0.0;
+            for (int32 i = 0; i < Soldiers.Num(); ++i)
+            {
+                if (Soldiers[i].IsDown() || Soldiers[i].bEvacuated || Soldiers[i].bCapturedByEnemy
+                    || (bRenderingAid && i == AidMedicIndex) || Soldiers[i].bDraggingEnemyBody
+                    || IsSoldierBusyThrowing(i, Now) || IsSoldierBusyAT4(i, Now) || IsSoldierReloading(i, Now)
+                    || !CanSoldierFireAt(i, Target))
+                {
+                    continue;
+                }
+                const ERiverfrontSquadWeapon ActiveW = GetSoldierActiveWeapon(i);
+                const double HealthMult = Soldiers[i].IsLimping() ? 0.5 : 1.0;
+                if (ActiveW == ERiverfrontSquadWeapon::M40 || ActiveW == ERiverfrontSquadWeapon::SVD)
+                {
+                    SniperEff += 1.0 * HealthMult;
+                }
+                else if ((ActiveW == ERiverfrontSquadWeapon::M4A1 || ActiveW == ERiverfrontSquadWeapon::AK47)
+                    && RiverfrontSpotterCanProvideCloseFire(FireTacticalDistM))
+                {
+                    // Spotter close-defense M4A1/AK-47 supporting fire inside 55 m
+                    SniperEff += (HasLivingSniperShooter() ? 0.35 : 0.45) * HealthMult;
+                }
+            }
+            if (SniperEff <= 0.01)
+            {
+                return 0;
+            }
+            const double SuppressionFactor = 1.0 - 0.35 * SuppressionPressure;
+            const double PointBlankMult = (FireTacticalDistM <= 20.0) ? 1.55 : 1.0;
+            return FMath::Max(1, FMath::RoundToInt(Combat.Damage * SniperEff * SuppressionFactor * PointBlankMult));
+        }
         // Degrading Squad Combat Power: scale actual volley damage directly by effective surviving fireteam strength!
         double Effective = 0.0;
         for (int32 i = 0; i < Soldiers.Num(); ++i)
@@ -3420,11 +3966,11 @@ int32 ARiverfrontUnit::FireAt(const ARiverfrontUnit& Target, double Now)
             {
                 continue; // Fighter hauling a fallen body has weapon slung and cannot shoot!
             }
-            if (IsSoldierBusyThrowing(i, Now) || IsSoldierBusyAT4(i, Now))
+            if (IsSoldierBusyThrowing(i, Now) || IsSoldierBusyAT4(i, Now) || IsSoldierReloading(i, Now))
             {
                 continue; // Grenade/AT4 operator pauses rifle fire while deploying ordnance!
             }
-            if (bBoundingOverwatch && Spec.Team == BoundingTeam)
+            if (bBoundingOverwatch && IsTeamMoving(Spec.Team))
             {
                 continue; // Only the stationary covering fireteam shoots while bounding!
             }
@@ -3447,7 +3993,7 @@ int32 ARiverfrontUnit::FireAt(const ARiverfrontUnit& Target, double Now)
             return 0;
         }
         const double Ratio = Effective / double(Soldiers.Num());
-        const double SuppressionFactor = IsPinned(Now) ? 0.50 : (IsSuppressed(Now) ? 0.65 : 1.0);
+        const double SuppressionFactor = 1.0 - 0.35 * SuppressionPressure;
         // Point-blank fire at exposed unengaged enemies (<= 20 m tactical) is decisively lethal even if part of the squad is in melee!
         const double EffectiveRatio = (FireTacticalDistM <= 20.0) ? FMath::Max(Ratio, 0.60) : Ratio;
         const double PointBlankMult = (FireTacticalDistM <= 20.0) ? 1.95 : 1.0;
@@ -3540,7 +4086,7 @@ bool ARiverfrontUnit::HasReadyGrenadier(double Now, const ARiverfrontUnit* Targe
         if (Soldiers[Index].Health != ERiverfrontSoldierHealth::Healthy
             || Soldiers[Index].bInMelee
             || (bRenderingAid && Index == AidMedicIndex)
-            || IsSoldierBusyThrowing(Index, Now))
+            || IsSoldierBusyThrowing(Index, Now) || IsSoldierReloading(Index, Now))
         {
             continue;
         }
@@ -3549,11 +4095,16 @@ bool ARiverfrontUnit::HasReadyGrenadier(double Now, const ARiverfrontUnit* Targe
         {
             continue;
         }
+        if (Target && !WindowFaces(Index,Target->GroundPosition)) continue;
+        if (Target && Spec.Weapon != ERiverfrontSquadWeapon::RPG && !Riverfront40mmInRange(GetSoldierWorldPos2D(Index), Target->GroundPosition))
+        {
+            continue;
+        }
         if (Spec.Role == ERiverfrontSquadRole::Grenadier && Side == ERiverfrontSide::Allied && Now < M203TargetLockUntil)
         {
             continue;
         }
-        if (bBoundingOverwatch && Spec.Team == BoundingTeam)
+        if (bBoundingOverwatch && IsTeamMoving(Spec.Team))
         {
             continue;
         }
@@ -3637,7 +4188,7 @@ int32 ARiverfrontUnit::TakeReadyGrenadier(double Now, const ARiverfrontUnit* Tar
         if (Soldiers[Index].Health != ERiverfrontSoldierHealth::Healthy
             || Soldiers[Index].bInMelee
             || (bRenderingAid && Index == AidMedicIndex)
-            || IsSoldierBusyThrowing(Index, Now))
+            || IsSoldierBusyThrowing(Index, Now) || IsSoldierReloading(Index, Now))
         {
             continue;
         }
@@ -3646,11 +4197,16 @@ int32 ARiverfrontUnit::TakeReadyGrenadier(double Now, const ARiverfrontUnit* Tar
         {
             continue;
         }
+        if (Target && !WindowFaces(Index,Target->GroundPosition)) continue;
+        if (Target && Spec.Weapon != ERiverfrontSquadWeapon::RPG && !Riverfront40mmInRange(GetSoldierWorldPos2D(Index), Target->GroundPosition))
+        {
+            continue;
+        }
         if (Spec.Role == ERiverfrontSquadRole::Grenadier && Side == ERiverfrontSide::Allied && Now < M203TargetLockUntil)
         {
             continue;
         }
-        if (bBoundingOverwatch && Spec.Team == BoundingTeam)
+        if (bBoundingOverwatch && IsTeamMoving(Spec.Team))
         {
             continue;
         }
@@ -3738,11 +4294,429 @@ int32 ARiverfrontUnit::GetLivingSoldierCount() const
     return Alive;
 }
 
+bool ARiverfrontUnit::IsSoldierProne(int32 Index) const
+{
+    return Soldiers.IsValidIndex(Index) && Soldiers[Index].ProneBlend > 0.45 && !Soldiers[Index].bOnElevatedWreck;
+}
+
+double ARiverfrontUnit::GetSoldierEyeOffsetM(int32 Index) const
+{
+    if (!Soldiers.IsValidIndex(Index))
+    {
+        return 1.65;
+    }
+    const FRiverfrontSoldierVisual& S = Soldiers[Index];
+    if (IsGarrisoned())
+    {
+        return (Environment ? (HouseFloorZ - Environment->SurfaceZ(GetSoldierWorldPos2D(Index))) : (HouseFloor * 3.1))
+            + (HouseFloor == 2 ? 1.33 : 1.55);
+    }
+    if (S.bOnElevatedWreck || S.CurrentElevM > 0.25)
+    {
+        return S.CurrentElevM + 1.55;
+    }
+    if (S.SpotterSitBlend > 0.45)
+    {
+        return 0.85;
+    }
+    if (S.ProneBlend > 0.45)
+    {
+        return 0.45;
+    }
+    if (S.CoverBlend > 0.45)
+    {
+        return 1.15;
+    }
+    return 1.65;
+}
+
+bool ARiverfrontUnit::HasLivingSpotter() const
+{
+    if (bSpotterPickedUpSniperRifle)
+    {
+        return false; // Spotter has taken over the sniper rifle and is no longer spotting
+    }
+    for (int32 i = 0; i < Soldiers.Num(); ++i)
+    {
+        if (!Soldiers[i].IsDown() && !Soldiers[i].bEvacuated && !Soldiers[i].bCapturedByEnemy
+            && GetSoldierSpec(i).Role == ERiverfrontSquadRole::Spotter)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ARiverfrontUnit::HasLivingSniperShooter() const
+{
+    for (int32 i = 0; i < Soldiers.Num(); ++i)
+    {
+        if (Soldiers[i].IsDown() || Soldiers[i].bEvacuated || Soldiers[i].bCapturedByEnemy)
+        {
+            continue;
+        }
+        const ERiverfrontSquadRole SoldierRole = GetSoldierSpec(i).Role;
+        if (SoldierRole == ERiverfrontSquadRole::Marksman || (bSpotterPickedUpSniperRifle && SoldierRole == ERiverfrontSquadRole::Spotter))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+ERiverfrontSquadWeapon ARiverfrontUnit::GetSoldierActiveWeapon(int32 Index) const
+{
+    const FRiverfrontSoldierSpec& Spec = GetSoldierSpec(Index);
+    if (!IsSniperTeam() || Spec.Role != ERiverfrontSquadRole::Spotter)
+    {
+        return Spec.Weapon;
+    }
+    if (bSpotterPickedUpSniperRifle)
+    {
+        return Side == ERiverfrontSide::Opfor ? ERiverfrontSquadWeapon::SVD : ERiverfrontSquadWeapon::M40;
+    }
+    if (bSpotterCloseSupportActive)
+    {
+        return Side == ERiverfrontSide::Opfor ? ERiverfrontSquadWeapon::AK47 : ERiverfrontSquadWeapon::M4A1;
+    }
+    return Spec.Weapon;
+}
+
+void ARiverfrontUnit::ApplySniperBiomeCamo()
+{
+    if (!IsSniperTeam() || !Environment)
+    {
+        return;
+    }
+    const bool bArid = Environment->IsAridTerrainBiome();
+    const int8 BiomeCode = bArid ? 1 : 0;
+    if (AppliedSniperCamoBiome == BiomeCode)
+    {
+        return;
+    }
+    AppliedSniperCamoBiome = BiomeCode;
+
+    UMaterialInterface* BaseMat = Environment->GetSurface(bArid ? FName("GhillieBaseArid") : FName("GhillieBaseWoodland"));
+    UMaterialInterface* ScrimMat = Environment->GetSurface(bArid ? FName("GhillieScrimArid") : FName("GhillieScrimWoodland"));
+    UMaterialInterface* FoliageMat = Environment->GetSurface(bArid ? FName("GhillieFoliageArid") : FName("GhillieFoliageWoodland"));
+    UMaterialInterface* UniformMat = Environment->GetSurface(bArid ? FName("SniperUniformArid") : FName("SniperUniformWoodland"));
+
+    for (FRiverfrontSoldierVisual& Soldier : Soldiers)
+    {
+        if (Side == ERiverfrontSide::Allied && Soldier.SkinnedBody && UniformMat)
+        {
+            Soldier.SkinnedBody->SetMaterialByName(TEXT("Uniform"), UniformMat);
+        }
+        for (UStaticMeshComponent* GhillieComp : Soldier.GhillieMeshes)
+        {
+            if (!GhillieComp)
+            {
+                continue;
+            }
+            const int32 NumMats = GhillieComp->GetNumMaterials();
+            for (int32 SlotIdx = 0; SlotIdx < NumMats; ++SlotIdx)
+            {
+                const FName SlotName = GhillieComp->GetMaterialSlotNames().IsValidIndex(SlotIdx)
+                    ? GhillieComp->GetMaterialSlotNames()[SlotIdx] : NAME_None;
+                const FString NameStr = SlotName.ToString();
+                if (NameStr.Contains(TEXT("Foliage")) && FoliageMat)
+                {
+                    GhillieComp->SetMaterial(SlotIdx, FoliageMat);
+                }
+                else if (NameStr.Contains(TEXT("Scrim")) && ScrimMat)
+                {
+                    GhillieComp->SetMaterial(SlotIdx, ScrimMat);
+                }
+                else if (BaseMat)
+                {
+                    GhillieComp->SetMaterial(SlotIdx, BaseMat);
+                }
+            }
+        }
+    }
+}
+
+void ARiverfrontUnit::RequestSoldierAim(int32 SoldierIndex, double UntilTime)
+{
+    AlertUntil = FMath::Max(AlertUntil, UntilTime);
+    if (Soldiers.IsValidIndex(SoldierIndex))
+    {
+        Soldiers[SoldierIndex].PendingAimUntil = FMath::Max(Soldiers[SoldierIndex].PendingAimUntil, UntilTime);
+    }
+}
+
+void ARiverfrontUnit::RequestSquadAim(double UntilTime, const FVector2D* TargetGround)
+{
+    AlertUntil = FMath::Max(AlertUntil, UntilTime);
+    if (TargetGround && !IsVehicle())
+    {
+        const FVector2D Heading = *TargetGround - GroundPosition;
+        if (!Heading.IsNearlyZero())
+        {
+            AimYaw = FVector(Heading.X, Heading.Y, 0.0).Rotation().Yaw;
+        }
+    }
+    for (FRiverfrontSoldierVisual& Soldier : Soldiers)
+    {
+        if (!Soldier.IsDown() && !Soldier.bEvacuated && !Soldier.bCapturedByEnemy)
+        {
+            Soldier.PendingAimUntil = FMath::Max(Soldier.PendingAimUntil, UntilTime);
+        }
+    }
+}
+
+bool ARiverfrontUnit::IsSoldierWeaponRaisedToFire(int32 SoldierIndex, double Now) const
+{
+    if (!IsInfantry() || !Soldiers.IsValidIndex(SoldierIndex))
+    {
+        return true;
+    }
+    const FRiverfrontSoldierVisual& Soldier = Soldiers[SoldierIndex];
+    if (Soldier.IsDown() || Soldier.bEvacuated || Soldier.bCapturedByEnemy)
+    {
+        return false;
+    }
+    const ERiverfrontSquadWeapon ActiveW = GetSoldierActiveWeapon(SoldierIndex);
+    if (ActiveW == ERiverfrontSquadWeapon::RPG)
+    {
+        return true;
+    }
+    if (Soldier.WallIdleBlend > 0.15)
+    {
+        return false;
+    }
+    if (Soldier.CoverBlend > 0.25 && Soldier.CoverPeekBlend < 0.78)
+    {
+        return false;
+    }
+    const bool bSniperRifle = IsSniperTeam() && (ActiveW == ERiverfrontSquadWeapon::M40 || ActiveW == ERiverfrontSquadWeapon::SVD);
+    // Strict weapon-raised rule: a soldier NEVER fires unless their weapon is genuinely drawn/raised (shouldered, hip-fire, or blind-fire)!
+    const bool bWeaponRaised = (!IsSniperTeam() && (Soldier.HipFireBlend >= 0.78 || Soldier.OverheadBlindBlend >= 0.78))
+        || (Soldier.AimShoulderBlend >= (bSniperRifle ? 0.80 : 0.82));
+    if (!bWeaponRaised)
+    {
+        return false;
+    }
+    if (bSniperRifle)
+    {
+        // Snipers fire strictly from prone or a braced cover/garrison position off their bipod (never standing/moving)
+        if (IsMoving() || (!IsGarrisoned() && Soldier.CoverBlend < 0.50 && Soldier.ProneBlend < 0.72))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ARiverfrontUnit::HasAnySoldierWeaponRaised(double Now) const
+{
+    if (!IsInfantry() || Soldiers.IsEmpty())
+    {
+        return true;
+    }
+    for (int32 i = 0; i < Soldiers.Num(); ++i)
+    {
+        const ERiverfrontSquadWeapon W = GetSoldierActiveWeapon(i);
+        if (W == ERiverfrontSquadWeapon::RPG || W == ERiverfrontSquadWeapon::LeupoldScope || W == ERiverfrontSquadWeapon::Binoculars)
+        {
+            continue;
+        }
+        if (IsSoldierWeaponRaisedToFire(i, Now))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ARiverfrontUnit::SyncSniperTeamEquipment(double Now)
+{
+    if (!IsSniperTeam() || Soldiers.Num() < 2)
+    {
+        return;
+    }
+    ApplySniperBiomeCamo();
+    int32 MarksmanIdx = INDEX_NONE;
+    int32 SpotterIdx = INDEX_NONE;
+    for (int32 i = 0; i < Soldiers.Num(); ++i)
+    {
+        const ERiverfrontSquadRole SoldierRole = GetSoldierSpec(i).Role;
+        if (SoldierRole == ERiverfrontSquadRole::Marksman) MarksmanIdx = i;
+        else if (SoldierRole == ERiverfrontSquadRole::Spotter) SpotterIdx = i;
+    }
+    if (MarksmanIdx == INDEX_NONE || SpotterIdx == INDEX_NONE)
+    {
+        return;
+    }
+
+    FRiverfrontSoldierVisual& Marksman = Soldiers[MarksmanIdx];
+    FRiverfrontSoldierVisual& Spotter = Soldiers[SpotterIdx];
+    const bool bMarksmanDown = Marksman.IsDown() || Marksman.bEvacuated || Marksman.bCapturedByEnemy;
+    const bool bSpotterAlive = !Spotter.IsDown() && !Spotter.bEvacuated && !Spotter.bCapturedByEnemy;
+
+    if (bMarksmanDown && bSpotterAlive && !bSpotterPickedUpSniperRifle)
+    {
+        if (SniperRiflePickupStartedAt < -5.0 && !IsSoldierMedicBusy(SpotterIdx))
+        {
+            SniperRiflePickupStartedAt = Now;
+            SniperRiflePickupDoneAt = Now + RiverfrontSniperRiflePickupSec;
+        }
+        if (SniperRiflePickupStartedAt > -5.0 && Now >= SniperRiflePickupDoneAt)
+        {
+            bSpotterPickedUpSniperRifle = true;
+            bSpotterCloseSupportActive = false;
+            if (Marksman.Weapon)
+            {
+                Marksman.Weapon->SetVisibility(false, true);
+            }
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SNIPER_RIFLE_PICKUP unit=%s weapon=%s"),
+                *Callsign, Side == ERiverfrontSide::Opfor ? TEXT("SVD") : TEXT("M40"));
+        }
+    }
+    else if (!bSpotterPickedUpSniperRifle)
+    {
+        bool bCloseThreat = (Now < SpotterCloseSupportUntil);
+        if (!bCloseThreat)
+        {
+            if (const ARiverfrontUnit* Threat = GetEffectiveEngagementTarget())
+            {
+                if (Threat->IsAlive() && !Threat->IsWiped())
+                {
+                    const double DistM = FVector2D::Distance(GroundPosition, Threat->GetGroundPosition()) * RiverfrontTacticalMetresPerUnit;
+                    bCloseThreat = RiverfrontSpotterCanProvideCloseFire(DistM);
+                }
+            }
+        }
+        bSpotterCloseSupportActive = bSpotterAlive && bCloseThreat;
+    }
+
+    const ERiverfrontSquadWeapon ActiveW = GetSoldierActiveWeapon(SpotterIdx);
+    const bool bShowSniper = (ActiveW == ERiverfrontSquadWeapon::M40 || ActiveW == ERiverfrontSquadWeapon::SVD);
+    const bool bShowCarbine = (ActiveW == ERiverfrontSquadWeapon::M4A1 || ActiveW == ERiverfrontSquadWeapon::AK47);
+    const bool bShowOptics = !bShowSniper && !bShowCarbine;
+
+    if (Spotter.SpotterOpticsProp)
+    {
+        Spotter.SpotterOpticsProp->SetVisibility(bShowOptics, true);
+        Spotter.SpotterOpticsProp->SetHiddenInGame(!bShowOptics, true);
+    }
+    if (!bShowOptics && Spotter.ScopeTripodKneelProp)
+    {
+        Spotter.ScopeTripodKneelProp->SetVisibility(false, true);
+        Spotter.ScopeTripodKneelProp->SetHiddenInGame(true, true);
+    }
+    if (Spotter.SpotterCarbineProp)
+    {
+        Spotter.SpotterCarbineProp->SetVisibility(bShowCarbine, true);
+        Spotter.SpotterCarbineProp->SetHiddenInGame(!bShowCarbine, true);
+    }
+    if (Spotter.SpotterSniperRifleProp)
+    {
+        Spotter.SpotterSniperRifleProp->SetVisibility(bShowSniper, true);
+        Spotter.SpotterSniperRifleProp->SetHiddenInGame(!bShowSniper, true);
+    }
+    if (Spotter.SlungCarbineProp)
+    {
+        Spotter.SlungCarbineProp->SetVisibility(!bShowCarbine, true);
+        Spotter.SlungCarbineProp->SetHiddenInGame(bShowCarbine, true);
+    }
+    if (!bShowSniper)
+    {
+        // Strictly hide the recovered sniper rifle's bipods whenever optics or carbine are equipped
+        if (Spotter.BipodFoldedProp)
+        {
+            Spotter.BipodFoldedProp->SetVisibility(false, true);
+            Spotter.BipodFoldedProp->SetHiddenInGame(true, true);
+        }
+        if (Spotter.BipodDeployedProp)
+        {
+            Spotter.BipodDeployedProp->SetVisibility(false, true);
+            Spotter.BipodDeployedProp->SetHiddenInGame(true, true);
+        }
+    }
+
+    if (ActiveW == ERiverfrontSquadWeapon::M40)
+    {
+        Spotter.MuzzleOffset = FVector(70.0, 0.0, 1.2);
+        Spotter.SupportGrip = FVector(17.0, -2.0, -4.5);
+        Spotter.PrimaryGrip = FVector(-12.0, 0.0, -8.5);
+        Spotter.bVerticalGrip = false;
+    }
+    else if (ActiveW == ERiverfrontSquadWeapon::SVD)
+    {
+        Spotter.MuzzleOffset = FVector(72.8, 0.0, 0.0);
+        Spotter.SupportGrip = FVector(16.0, -2.0, -4.5);
+        Spotter.PrimaryGrip = FVector(-12.0, 0.0, -9.1);
+        Spotter.bVerticalGrip = false;
+    }
+    else if (ActiveW == ERiverfrontSquadWeapon::M4A1)
+    {
+        Spotter.MuzzleOffset = FVector(39.4, 0.0, 0.2);
+        Spotter.SupportGrip = FVector(12.3, -2.0, -6.6);
+        Spotter.PrimaryGrip = FVector(-12.0, 0.0, -9.1);
+        Spotter.bVerticalGrip = true;
+    }
+    else if (ActiveW == ERiverfrontSquadWeapon::AK47)
+    {
+        Spotter.MuzzleOffset = FVector(45.4, 0.0, 0.0);
+        Spotter.SupportGrip = FVector(15.0, -2.0, -4.0);
+        Spotter.PrimaryGrip = FVector(-12.0, 0.0, -9.1);
+        Spotter.bVerticalGrip = false;
+    }
+    else if (ActiveW == ERiverfrontSquadWeapon::LeupoldScope)
+    {
+        Spotter.MuzzleOffset = FVector(22.0, 0.0, 0.0);
+        Spotter.SupportGrip = FVector(9.0, -4.0, -2.0);
+        Spotter.PrimaryGrip = FVector(1.0, 4.0, -2.0);
+        Spotter.bVerticalGrip = false;
+    }
+    else
+    {
+        Spotter.MuzzleOffset = FVector(10.0, 0.0, 0.0);
+        Spotter.SupportGrip = FVector(4.0, -4.5, -1.5);
+        Spotter.PrimaryGrip = FVector(0.0, 4.5, -1.5);
+        Spotter.bVerticalGrip = false;
+    }
+}
+
 int32 ARiverfrontUnit::GetEffectiveFirepowerPercent() const
 {
     if (Soldiers.IsEmpty())
     {
         return IsAlive() ? 100 : 0;
+    }
+    if (IsSniperTeam())
+    {
+        int32 ActiveIdx = INDEX_NONE;
+        bool bUsingRecoveredRifle = false;
+        for (int32 i = 0; i < Soldiers.Num(); ++i)
+        {
+            if (Soldiers[i].IsDown() || Soldiers[i].bEvacuated || Soldiers[i].bCapturedByEnemy)
+            {
+                continue;
+            }
+            const ERiverfrontSquadRole SoldierRole = GetSoldierSpec(i).Role;
+            if (SoldierRole == ERiverfrontSquadRole::Marksman)
+            {
+                ActiveIdx = i;
+                bUsingRecoveredRifle = false;
+                break;
+            }
+            if (bSpotterPickedUpSniperRifle && SoldierRole == ERiverfrontSquadRole::Spotter)
+            {
+                ActiveIdx = i;
+                bUsingRecoveredRifle = true;
+            }
+        }
+        if (ActiveIdx != INDEX_NONE)
+        {
+            if (Soldiers[ActiveIdx].IsLimping())
+            {
+                return bUsingRecoveredRifle ? 45 : 50;
+            }
+            return (!bUsingRecoveredRifle && HasLivingSpotter()) ? 100 : 80;
+        }
+        return HasLivingSpotter() ? 25 : 0;
     }
     double Eff = 0.0;
     for (int32 i = 0; i < Soldiers.Num(); ++i)
@@ -3759,6 +4733,17 @@ FString ARiverfrontUnit::GetLostSpecialistsSummary() const
     if (!IsInfantry() || Soldiers.IsEmpty())
     {
         return FString();
+    }
+    if (IsSniperTeam())
+    {
+        if (bSpotterPickedUpSniperRifle)
+        {
+            return HasLivingSniperShooter() ? TEXT("SPOTTER ON RIFLE") : TEXT("NO SNIPER");
+        }
+        TArray<FString> Lost;
+        if (!HasLivingSniperShooter()) Lost.Add(HasLivingSpotter() ? TEXT("RECOVERING RIFLE") : TEXT("NO SNIPER"));
+        if (!HasLivingSpotter()) Lost.Add(TEXT("NO SPOTTER"));
+        return FString::Join(Lost, TEXT("  |  "));
     }
     bool bHasSAW = false, bSAWWorking = false;
     bool bHasM203 = false, bM203Working = false;
@@ -3799,6 +4784,13 @@ bool ARiverfrontUnit::TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Sour
     }
     const double Now = GetWorld()->GetTimeSeconds();
     LastDamagedAt = Now;
+    if (Source && IsOpponent(*Source) && IsInfantry())
+    {
+        if (HouseFloor == 2) RoofIncoming = (Source->GroundPosition-GroundPosition).GetSafeNormal();
+        if (Now >= ReturnUntil) ReactAt = Now + (IsMoving() ? 2.5 : 0.8);
+        ReturnUntil = Now + 10;
+        if (Discipline != ERiverfrontDiscipline::Free) Discipline = ERiverfrontDiscipline::Return;
+    }
     if (Source && Now >= AlertUntil)
     {
         const FVector2D Heading = Source->GroundPosition - GroundPosition;
@@ -3899,6 +4891,7 @@ bool ARiverfrontUnit::TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Sour
         auto MarkDownState = [&](FRiverfrontSoldierVisual& Victim, ERiverfrontSoldierHealth NewState)
         {
             const bool bWasAlreadyDown = Victim.IsDown();
+            if (HouseFloor == 2 && NewState != ERiverfrontSoldierHealth::Limping) RoofWatch = INDEX_NONE;
             const int32 VictimIdx = static_cast<int32>(&Victim - Soldiers.GetData());
             const FVector VocalBaseLoc = Victim.Root ? Victim.Root->GetComponentLocation() : GetActorLocation();
             Victim.Health = NewState;
@@ -3980,7 +4973,6 @@ bool ARiverfrontUnit::TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Sour
             int32 Guard = 0;
             while (CurrentEffective() > TargetEffective + 0.35 && Guard++ < 12)
             {
-                TArray<int32, TInlineAllocator<12>> HealthyRiflemen;
                 TArray<int32, TInlineAllocator<12>> HealthyAll;
                 TArray<int32, TInlineAllocator<12>> LimpingAll;
                 for (int32 i = 0; i < Soldiers.Num(); ++i)
@@ -3996,7 +4988,6 @@ bool ARiverfrontUnit::TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Sour
                     if (Soldiers[i].Health == ERiverfrontSoldierHealth::Healthy)
                     {
                         HealthyAll.Add(i);
-                        if (GetSoldierSpec(i).Role == ERiverfrontSquadRole::Rifleman) HealthyRiflemen.Add(i);
                     }
                     else if (Soldiers[i].IsLimping())
                     {
@@ -4012,10 +5003,8 @@ bool ARiverfrontUnit::TakeVolleyDamage(int32 Amount, const ARiverfrontUnit* Sour
                 }
                 else if (!HealthyAll.IsEmpty())
                 {
-                    // Slight preference to wound riflemen first, while still allowing specialists to be hit (making specialist loss real!)
-                    const TArray<int32, TInlineAllocator<12>>& Pool =
-                        (!HealthyRiflemen.IsEmpty() && FMath::FRand() < 0.65f) ? HealthyRiflemen : HealthyAll;
-                    const int32 Idx = Pool[FMath::RandHelper(Pool.Num())];
+                    // Eligibility already accounts for exposure. Equipment and roster order carry no weight.
+                    const int32 Idx = HealthyAll[FMath::RandHelper(HealthyAll.Num())];
                     const float Roll = FMath::FRand();
                     // Explosives are deadlier; rifle fire produces a vivid mix of Limping, Incapacitated, and Killed!
                     const ERiverfrontSoldierHealth Outcome = bExplosive
@@ -4097,6 +5086,7 @@ FVector ARiverfrontUnit::FireVisual(int32 SoldierIndex, const ARiverfrontUnit& T
     }
     FRiverfrontSoldierVisual& Soldier = Soldiers[SoldierIndex];
     Soldier.LastShotAt = Now;
+    if (!bGrenade) RecordSmallArmsShot(SoldierIndex, Now);
     const FVector ToTarget = Target.GetActorLocation() - Soldier.Root->GetComponentLocation();
     Soldier.Root->SetWorldRotation(FRotator(0, ToTarget.Rotation().Yaw, 0));
     const FVector Muzzle = Soldier.MuzzleOffset;
@@ -4113,6 +5103,21 @@ FVector ARiverfrontUnit::FireVisual(int32 SoldierIndex, const ARiverfrontUnit& T
     return Soldier.Weapon->GetComponentTransform().TransformPosition(Muzzle);
 }
 
+void ARiverfrontUnit::RecordSmallArmsShot(int32 Index, double Now)
+{
+    const auto Weapon = GetSoldierActiveWeapon(Index);
+    if (Weapon == ERiverfrontSquadWeapon::RPG) return;
+    const bool bBelt = Weapon == ERiverfrontSquadWeapon::M249SAW || Weapon == ERiverfrontSquadWeapon::PKM;
+    const int32 MagCap = bBelt ? 100
+        : (Weapon == ERiverfrontSquadWeapon::M40 ? 5
+            : (Weapon == ERiverfrontSquadWeapon::SVD ? 10 : 30));
+    FRiverfrontSoldierVisual& S = Soldiers[Index];
+    if (++S.RoundsFired < MagCap) return;
+    S.RoundsFired = 0;
+    S.ReloadStart = Now + 0.12;
+    S.ReloadEnd = S.ReloadStart + (bBelt ? 4.4 : 2.35);
+}
+
 FVector ARiverfrontUnit::FireVisualAtPoint(int32 SoldierIndex, FVector2D TargetGround, double Now)
 {
     if (!Soldiers.IsValidIndex(SoldierIndex) || !Soldiers[SoldierIndex].Root || !Soldiers[SoldierIndex].Weapon)
@@ -4121,6 +5126,7 @@ FVector ARiverfrontUnit::FireVisualAtPoint(int32 SoldierIndex, FVector2D TargetG
     }
     FRiverfrontSoldierVisual& Soldier = Soldiers[SoldierIndex];
     Soldier.LastShotAt = Now;
+    RecordSmallArmsShot(SoldierIndex, Now);
     const double TargetZ = Environment ? Environment->SurfaceZ(TargetGround) : (GetActorLocation().Z / Centimeters);
     const FVector TargetWorld(TargetGround.X * Centimeters, TargetGround.Y * Centimeters, (TargetZ + 1.0) * Centimeters);
     const FVector ToTarget = TargetWorld - Soldier.Root->GetComponentLocation();
@@ -4360,6 +5366,25 @@ bool ARiverfrontUnit::OrderThrowHandGrenade(FVector2D TargetGround, double Now, 
         OutReason = FString::Printf(TEXT("Frag cooldown: %.1fs remaining"), NextHandGrenadeAt - Now);
         return false;
     }
+    FVector Window, Inside;
+    if (Environment && Environment->FragWindow(GroundPosition, TargetGround, Window, Inside))
+    {
+        const double Range = FVector2D::Distance(GroundPosition,FVector2D(Window)/100);
+        if (Range < RiverfrontHandGrenadeMinRange || Range > RiverfrontHandGrenadeMaxRange)
+        {
+            OutReason = TEXT("Move into grenade range of the window");
+            return false;
+        }
+        if (!Environment->HasClearShot(GroundPosition, FVector2D(Window)/100, 1.6, Window.Z/100 - Environment->SurfaceZ(FVector2D(Window)/100)))
+        {
+            OutReason = TEXT("No clear throw to that window");
+            return false;
+        }
+        StopMoving();
+        bPendingHandGrenadeOrder = false;
+        ++OrderRevision;
+        return BeginHandGrenadeWindup(TargetGround, Now, ERiverfrontThrowKind::Frag);
+    }
     const int32 ThrowerIdx = SelectHandGrenadeThrower(TargetGround);
     if (ThrowerIdx == INDEX_NONE)
     {
@@ -4424,7 +5449,7 @@ bool ARiverfrontUnit::OrderThrowHandGrenade(FVector2D TargetGround, double Now, 
     return false;
 }
 
-bool ARiverfrontUnit::OrderThrowSmokeGrenade(FVector2D TargetGround, double Now, FString& OutReason)
+bool ARiverfrontUnit::OrderThrowSmokeGrenade(FVector2D TargetGround, double Now, FString& OutReason, bool bAutomatic)
 {
     OutReason.Reset();
     if (!IsAlive() || !IsInfantry() || bEmbarked)
@@ -4465,6 +5490,13 @@ bool ARiverfrontUnit::OrderThrowSmokeGrenade(FVector2D TargetGround, double Now,
     {
         OutReason = FString::Printf(TEXT("Target too close (%.0fm < %.0fm min smoke range)"), Dist, RiverfrontSmokeGrenadeMinRange);
         return false;
+    }
+    if (bAutomatic)
+    {
+        // A defensive throw must not replace a route, a queued attack or a player's grenade order.
+        if (Dist > RiverfrontSmokeGrenadeMaxRange || HasPendingHandGrenadeOrder() || HasPendingAT4Order()
+            || IsPreparingAT4() || Now < ReactAt) return false;
+        return BeginHandGrenadeWindup(TargetGround, Now, ERiverfrontThrowKind::Smoke);
     }
     if (Dist <= RiverfrontSmokeGrenadeMaxRange)
     {
@@ -4723,7 +5755,7 @@ bool ARiverfrontUnit::BeginAT4Windup(FVector2D TargetGround, ARiverfrontUnit* Ta
     return true;
 }
 
-bool ARiverfrontUnit::OrderFireAT4(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, FString& OutReason)
+bool ARiverfrontUnit::OrderFireAT4(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, FString& OutReason, TOptional<double> HouseZ)
 {
     OutReason.Reset();
     if (!IsAlive() || !IsInfantry() || Side != ERiverfrontSide::Allied || bEmbarked)
@@ -4766,6 +5798,7 @@ bool ARiverfrontUnit::OrderFireAT4(FVector2D TargetGround, ARiverfrontUnit* Targ
         bPendingAT4Order = false;
         PendingAT4TargetUnit.Reset();
         ++OrderRevision;
+        AT4HouseZ = HouseZ;
         return BeginAT4Windup(EffectiveTarget, TargetUnit, Now);
     }
 
@@ -4788,6 +5821,7 @@ bool ARiverfrontUnit::OrderFireAT4(FVector2D TargetGround, ARiverfrontUnit* Targ
             bBoundingOverwatch = false;
             bBoundTeamMoving = false;
             bPendingAT4Order = true;
+            AT4HouseZ = HouseZ;
             PendingAT4Target = EffectiveTarget;
             PendingAT4TargetUnit = TargetUnit;
             ++OrderRevision;
@@ -4868,7 +5902,7 @@ bool ARiverfrontUnit::AdvanceAT4(double Now, FVector& OutMuzzlePos, FVector& Out
     {
         bAT4Fired = true;
         AT4Count = FMath::Max(0, AT4Count - 1);
-        LastCombatShotAt = Now; // Massive AT4 backblast immediately breaks concealment (SPOTTED)!
+        RecordShot(Now);
         LastAT4BackblastAt = Now;
         AlertUntil = FMath::Max(AlertUntil, Now + 8.5);
 
@@ -4882,7 +5916,7 @@ bool ARiverfrontUnit::AdvanceAT4(double Now, FVector& OutMuzzlePos, FVector& Out
         else
         {
             const double GroundZ = Environment ? Environment->SurfaceZ(AT4TargetWorld) * Centimeters : 0.0;
-            OutTargetPos = FVector(AT4TargetWorld.X * Centimeters, AT4TargetWorld.Y * Centimeters, GroundZ + 85.0);
+            OutTargetPos = FVector(AT4TargetWorld.X * Centimeters, AT4TargetWorld.Y * Centimeters, AT4HouseZ.Get(GroundZ + 85.0));
         }
 
         if (Carrier.AT4TubeProp)
@@ -4982,20 +6016,27 @@ void ARiverfrontUnit::ApplyHeavySuppression(double Now, double Duration)
     AlertUntil = FMath::Max(AlertUntil, Now + EffDuration + 2.4);
 }
 
-void ARiverfrontUnit::AddSuppressionPressure(double Now, float Amount, double HoldDuration)
+void ARiverfrontUnit::AddSuppressionPressure(double Now, float Amount, double HoldDuration, double DecayDelay)
 {
     if (!IsAlive() || !IsInfantry() || Amount <= 0.0f)
     {
         return;
     }
+    if (Now >= ReturnUntil)
+    {
+        ReactAt = Now + (IsMoving() ? 2.5 : 0.8) + (Now < SuccessionUntil ? 1 : 0);
+    }
+    ReturnUntil = Now + 10;
+    if (Discipline != ERiverfrontDiscipline::Free) Discipline = ERiverfrontDiscipline::Return;
+    PressureDecayAt = FMath::Max(PressureDecayAt, Now + DecayDelay);
     const float EffAmount = IsChargingPosition() ? (Amount * 0.75f) : Amount;
     const double EffDuration = IsChargingPosition() ? (HoldDuration * 0.75) : HoldDuration;
     SuppressionPressure = FMath::Clamp(SuppressionPressure + EffAmount, 0.0f, 1.0f);
-    if (SuppressionPressure >= 0.85f)
+    if (SuppressionPressure >= 0.8f)
     {
         ApplyHeavySuppression(Now, EffDuration);
     }
-    else if (SuppressionPressure >= 0.35f)
+    else if (SuppressionPressure >= 0.4f)
     {
         ApplySuppression(Now, EffDuration);
     }
@@ -5017,7 +6058,41 @@ bool ARiverfrontUnit::CanSuppressiveFireNow(double Now) const
     return false;
 }
 
-bool ARiverfrontUnit::OrderSuppressiveFire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, FString& OutReason)
+void ARiverfrontUnit::RefreshSuppression(const ARiverfrontUnit& Target, const FRiverfrontIntelContact& Intel, double Now)
+{
+    if (!IsSuppressingFire(Now) || SuppressContact.Get() != &Target || !Intel.CanSuppress(Now)
+        || Intel.LastSeenAt <= SuppressPattern.ReportAt || IsFlankSplitActive()) return;
+    if (Intel.State == ERiverfrontContact::Spotted)
+    {
+        if (bAutoReportFire && CanDirectFire(Target))
+        {
+            CancelSuppressiveFire();
+            SuppressReloadUntil = Now;
+        }
+        else
+        {
+            SuppressPattern = {};
+            SuppressTargetGround = Intel.LastKnownPos;
+        }
+        return;
+    }
+    const FVector2D Delta = Intel.LastKnownPos - GroundPosition;
+    if (Delta.Size() > RiverfrontSuppressMaxRange) return;
+    SuppressTargetGround = Intel.LastKnownPos;
+    SuppressTargetUnit.Reset();
+    SuppressPattern.ReportAt = Intel.LastSeenAt;
+    SuppressPattern.bMoving = Intel.bMoving;
+    const FVector2D Across = FVector2D(-Delta.Y, Delta.X).GetSafeNormal();
+    const FVector2D Edge = Environment->SuppressionAxis(SuppressTargetGround, Across);
+    SuppressPattern.Axis = !Intel.ObservedDirection.IsNearlyZero() ? Intel.ObservedDirection :
+        !Edge.IsNearlyZero() ? Edge : Across;
+    SuppressPattern.Depth = !Edge.IsNearlyZero() ? 0.45 : Intel.bMoving ? 0.68 : 0.82;
+    // Outside rifle range, finish the current volley before choosing whether to close or hold.
+    if (bAutoReportFire && (!IsOpforInfantry() || Delta.Size() <= Combat.Range))
+        SetReportFireEnd(Intel.LastSeenAt + 10, &Target, true);
+}
+
+bool ARiverfrontUnit::OrderSuppressiveFire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, FString& OutReason, bool bAreaReport, TOptional<double> HouseZ)
 {
     if (!IsAlive() || !IsInfantry() || bEmbarked)
     {
@@ -5042,10 +6117,19 @@ bool ARiverfrontUnit::OrderSuppressiveFire(FVector2D TargetGround, ARiverfrontUn
     const double DistM = FVector2D::Distance(GroundPosition, TargetGround);
     if (DistM > RiverfrontSuppressMaxRange)
     {
-        OutReason = FString::Printf(TEXT("Out of suppressive fire range (%.0fm > %.0fm max)"), DistM, RiverfrontSuppressMaxRange);
+        OutReason = FString::Printf(TEXT("Out of suppressive fire range (%.0fm > %.0fm max)"), DistM * RiverfrontTacticalMetresPerUnit, RiverfrontSuppressMaxRange * RiverfrontTacticalMetresPerUnit);
         return false;
     }
-    if (Environment && !Environment->HasClearShot(GroundPosition, TargetGround))
+    // Orders against a wall aim at its near surface instead of requiring sight through the room.
+    if (!bAreaReport && Environment && !TargetUnit && Environment->HouseAt(TargetGround))
+    {
+        const FVector Start(GroundPosition,Environment->SurfaceZ(GroundPosition)+1.5);
+        const FVector End(TargetGround,HouseZ.IsSet() ? HouseZ.GetValue()/100. : Environment->SurfaceZ(TargetGround)+1.5);
+        const FVector Wall = Environment->HouseImpact(Start*100,End*100)/100;
+        if (Environment->HouseAt(FVector2D(Wall)) == Environment->HouseAt(TargetGround))
+            TargetGround = FVector2D(Wall) + (GroundPosition-FVector2D(Wall)).GetSafeNormal()*.3;
+    }
+    if (!bAreaReport && Environment && !Environment->HasClearShot(GroundPosition, TargetGround))
     {
         OutReason = TEXT("Solid building/obstacle blocks suppressive fire lane");
         return false;
@@ -5060,13 +6144,16 @@ bool ARiverfrontUnit::OrderSuppressiveFire(FVector2D TargetGround, ARiverfrontUn
     AttackTarget = (TargetUnit && TargetUnit->IsAlive() && IsOpponent(*TargetUnit)) ? TargetUnit : nullptr;
     bAttackRouteBlocked = false;
     bSuppressingFire = true;
+    SuppressHouseZ = TargetUnit && TargetUnit->IsGarrisoned() ? TOptional<double>(TargetUnit->CombatAimPoint().Z) : HouseZ;
     SuppressTargetGround = TargetGround;
     SuppressTargetUnit = AttackTarget;
+    SuppressPattern = {};
+    bAutoReportFire = false;
+    SuppressContact = TargetUnit;
     SuppressUntil = Now + RiverfrontSuppressDuration;
     SuppressReloadUntil = SuppressUntil + RiverfrontSuppressReloadPause;
     SuppressCooldownUntil = Now + RiverfrontSuppressCooldown;
     SuppressNextTickAt = Now;
-    LastCombatShotAt = Now;
     AlertUntil = FMath::Max(AlertUntil, SuppressReloadUntil + 1.5);
     const FVector2D Heading = TargetGround - GroundPosition;
     if (!Heading.IsNearlyZero())
@@ -5081,14 +6168,23 @@ bool ARiverfrontUnit::OrderSuppressiveFire(FVector2D TargetGround, ARiverfrontUn
 
 void ARiverfrontUnit::CancelSuppressiveFire()
 {
+    SuppressHouseZ.Reset();
     if (bSuppressingFire)
     {
         bSuppressingFire = false;
         SuppressTargetUnit.Reset();
+        SuppressContact.Reset();
         SuppressUntil = -10.0;
         SuppressNextTickAt = -10.0;
         // Preserve SuppressCooldownUntil so cancelling does not reset the ability cooldown
     }
+}
+
+void ARiverfrontUnit::StopSuppressionOnWipe(double Now)
+{
+    CancelSuppressiveFire();
+    SuppressReloadUntil = Now;
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SUPPRESS_WIPE squad=%s"), *Callsign);
 }
 
 bool ARiverfrontUnit::AdvanceSuppressiveFire(double Now, FVector2D& OutTargetGround, ARiverfrontUnit*& OutTargetUnit)
@@ -5097,6 +6193,11 @@ bool ARiverfrontUnit::AdvanceSuppressiveFire(double Now, FVector2D& OutTargetGro
     OutTargetUnit = nullptr;
     if (!bSuppressingFire)
     {
+        return false;
+    }
+    if (SuppressContactLost())
+    {
+        StopSuppressionOnWipe(Now);
         return false;
     }
     if (!IsAlive() || !IsInfantry() || bEmbarked || IsMoving())
@@ -5108,6 +6209,17 @@ bool ARiverfrontUnit::AdvanceSuppressiveFire(double Now, FVector2D& OutTargetGro
     {
         bSuppressingFire = false;
         SuppressTargetUnit.Reset();
+        // Only soldiers who fired in the final burst top off during the existing lull.
+        for (FRiverfrontSoldierVisual& S : Soldiers)
+        {
+            if (!S.IsDown() && S.RoundsFired > 0 && S.LastShotAt >= SuppressUntil - 3.0
+                && S.ReloadEnd < Now && SuppressReloadUntil - Now > 1.0)
+            {
+                S.ReloadStart = Now;
+                S.ReloadEnd = SuppressReloadUntil;
+                S.RoundsFired = 0;
+            }
+        }
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SUPPRESS_RELOAD squad=%s reload_dur=%.1fs"),
             *Callsign, RiverfrontSuppressReloadPause);
         return false;
@@ -5117,7 +6229,7 @@ bool ARiverfrontUnit::AdvanceSuppressiveFire(double Now, FVector2D& OutTargetGro
         if (Tracked->IsAlive() && !Tracked->IsEmbarked())
         {
             const double TrackDist = FVector2D::Distance(GroundPosition, Tracked->GetGroundPosition());
-            if (TrackDist <= RiverfrontSuppressMaxRange + 4.0)
+            if (TrackDist <= RiverfrontSuppressMaxRange)
             {
                 SuppressTargetGround = Tracked->GetGroundPosition();
             }
@@ -5128,18 +6240,23 @@ bool ARiverfrontUnit::AdvanceSuppressiveFire(double Now, FVector2D& OutTargetGro
         }
     }
     AlertUntil = FMath::Max(AlertUntil, Now + 3.0);
-    LastCombatShotAt = Now;
     const FVector2D Heading = SuppressTargetGround - GroundPosition;
     if (!Heading.IsNearlyZero())
     {
         AimYaw = FVector(Heading.X, Heading.Y, 0.0).Rotation().Yaw;
     }
 
-    if (Now < SuppressNextTickAt)
+    if (bAutoReportFire)
     {
-        return false;
+        // Share the aimed-fire clock across loss and reacquisition.
+        if (Now < Combat.NextVolley || IsPinned(Now)) return false;
+        Combat.NextVolley = Now + InfantryVolleyInterval(Now, false);
     }
-    SuppressNextTickAt = Now + RiverfrontSuppressTickInterval + FMath::FRandRange(-0.07f, 0.08f);
+    else
+    {
+        if (Now < SuppressNextTickAt) return false;
+        SuppressNextTickAt = Now + RiverfrontSuppressTickInterval + FMath::FRandRange(-0.07f, 0.08f);
+    }
     OutTargetGround = SuppressTargetGround;
     OutTargetUnit = SuppressTargetUnit.Get();
     return true;

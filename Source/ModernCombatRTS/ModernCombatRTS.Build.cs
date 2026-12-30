@@ -8,7 +8,8 @@ public class ModernCombatRTS : ModuleRules
         PrivateDependencyModuleNames.AddRange(new[] {
             "Core", "CoreUObject", "Engine", "InputCore", "AudioMixer",
             "ProceduralMeshComponent", "Landscape", "Foliage", "PCG",
-            "Water", "NavigationSystem", "PhysicsCore", "Json", "JsonUtilities"
+            "Water", "NavigationSystem", "PhysicsCore", "Json", "JsonUtilities",
+            "Sockets", "Networking"
         });
         if (Target.bBuildEditor)
         {

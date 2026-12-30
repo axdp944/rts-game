@@ -1,0 +1,299 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+
+// True decimal MGRS-style tactical grid:
+// - 4-digit grid ("EE NN", e.g. "14 12"): one 50m x 50m Major Grid Square [EE..EE+1) x [NN..NN+1).
+//   Infantry moving to a 4-digit grid resolve spoken terrain context ("treeline", "house", "wall",
+//   "high ground", etc.) or choose the optimal cover/tactical position inside that major square.
+// - 6-digit grid ("EEd NNd", e.g. "143 128"): one 5m x 5m Minor Grid Square (10x10 inside EE NN),
+//   targeting that exact pinpoint minor grid mark (ideal for mortars/artillery or exact positioning).
+
+inline constexpr int32 RiverfrontGridOriginMajorEasting = 10;  // SW corner = major line 10 (6-digit 100)
+inline constexpr int32 RiverfrontGridOriginMajorNorthing = 10; // SW corner = major line 10 (6-digit 100)
+inline constexpr double RiverfrontGridMajorSizeM = 50.0;       // 4-digit major square = 50m x 50m
+inline constexpr double RiverfrontGridMinorSizeM = 5.0;        // 6-digit minor square = 5m x 5m (10x10 per major)
+inline constexpr int32 RiverfrontVoiceRxPort = 17771;          // UE5 listens for parsed voice orders on 127.0.0.1:17771
+inline constexpr int32 RiverfrontVoiceTxPort = 17772;          // UE5 sends PTT_START / PTT_STOP / PING to 127.0.0.1:17772
+
+enum class ERiverfrontGridOverlayMode : uint8
+{
+    MajorOnly,
+    MajorAndMinor,
+    HoverOnly,
+    Off
+};
+
+enum class ERiverfrontGridFeature : uint8
+{
+    None,       // Optimal tactical position (cover, concealment, high ground) inside major square
+    Treeline,   // Woods / treeline / tree trunks
+    House,      // Building / house / compound
+    Wall,       // Stone/Jersey wall / sandbags / hesco
+    Rock,       // Boulders / rubble
+    Brush,      // Brush / tall grass / cornfield concealment
+    HighGround, // Ridge / hilltop / highest elevation
+    Foxhole,    // Foxhole / pit
+    Road,       // Paved road / compound path
+    Cover       // Any hard cover / wreck
+};
+
+enum class ERiverfrontVoiceAction : uint8
+{
+    Unknown,
+    Move,
+    TakeAndHold,
+    Assault,
+    Bound,
+    StealthMove,
+    Withdraw,
+    Suppress,
+    Halt,
+    HoldPosition,
+    Posture,
+    MortarArea,
+    MortarTargeted,
+    MortarDeploy,
+    MortarUndeploy,
+    Status // Heartbeat / mic / error feedback from daemon
+};
+
+struct FRiverfrontVoiceOrder
+{
+    ERiverfrontVoiceAction Action = ERiverfrontVoiceAction::Unknown;
+    ERiverfrontGridFeature Feature = ERiverfrontGridFeature::None;
+    FString Callsign;       // Empty = currently selected unit(s); "ALL" = all allied ground squads
+    FString GridRaw;        // Normalized 4-digit ("1412") or 6-digit ("143128") string
+    FString PostureName;    // Optional posture ("defensive", "tactical", "aggressive", "stealth")
+    FString Transcript;     // Raw STT transcript for HUD banner
+    FString ErrorMessage;   // Non-empty if daemon reported mic/STT error or unrecognized order
+    int32 PrecisionM = 0;   // 50 for 4-digit major square, 5 for 6-digit minor square
+    bool bHasGrid = false;
+};
+
+namespace RiverfrontGrid
+{
+inline FString WorldToGrid6(FVector2D WorldPos, const FBox2D& Bounds)
+{
+    const double Dx = FMath::Max(0.0, WorldPos.X - Bounds.Min.X);
+    const double Dy = FMath::Max(0.0, WorldPos.Y - Bounds.Min.Y);
+    const int32 EastMinor = FMath::Clamp(
+        RiverfrontGridOriginMajorEasting * 10 + FMath::FloorToInt(Dx / RiverfrontGridMinorSizeM), 0, 999);
+    const int32 NorthMinor = FMath::Clamp(
+        RiverfrontGridOriginMajorNorthing * 10 + FMath::FloorToInt(Dy / RiverfrontGridMinorSizeM), 0, 999);
+    return FString::Printf(TEXT("%03d %03d"), EastMinor, NorthMinor);
+}
+
+inline FString WorldToGrid4(FVector2D WorldPos, const FBox2D& Bounds)
+{
+    const double Dx = FMath::Max(0.0, WorldPos.X - Bounds.Min.X);
+    const double Dy = FMath::Max(0.0, WorldPos.Y - Bounds.Min.Y);
+    const int32 EastMajor = FMath::Clamp(
+        RiverfrontGridOriginMajorEasting + FMath::FloorToInt(Dx / RiverfrontGridMajorSizeM), 0, 99);
+    const int32 NorthMajor = FMath::Clamp(
+        RiverfrontGridOriginMajorNorthing + FMath::FloorToInt(Dy / RiverfrontGridMajorSizeM), 0, 99);
+    return FString::Printf(TEXT("%02d %02d"), EastMajor, NorthMajor);
+}
+
+inline FString FormatGridDisplay(const FString& RawDigits)
+{
+    FString Digits;
+    for (TCHAR Ch : RawDigits)
+    {
+        if (FChar::IsDigit(Ch)) Digits.AppendChar(Ch);
+    }
+    if (Digits.Len() == 4)
+    {
+        return FString::Printf(TEXT("AB %s %s"), *Digits.Left(2), *Digits.Right(2));
+    }
+    if (Digits.Len() == 6)
+    {
+        return FString::Printf(TEXT("AB %s %s"), *Digits.Left(3), *Digits.Right(3));
+    }
+    return RawDigits;
+}
+
+inline const TCHAR* FeatureLabel(ERiverfrontGridFeature Feature)
+{
+    switch (Feature)
+    {
+    case ERiverfrontGridFeature::Treeline:   return TEXT("TREELINE");
+    case ERiverfrontGridFeature::House:      return TEXT("HOUSE");
+    case ERiverfrontGridFeature::Wall:       return TEXT("WALL");
+    case ERiverfrontGridFeature::Rock:       return TEXT("ROCKS");
+    case ERiverfrontGridFeature::Brush:      return TEXT("BRUSH");
+    case ERiverfrontGridFeature::HighGround: return TEXT("HIGH GROUND");
+    case ERiverfrontGridFeature::Foxhole:    return TEXT("FOXHOLE");
+    case ERiverfrontGridFeature::Road:       return TEXT("ROAD");
+    case ERiverfrontGridFeature::Cover:      return TEXT("COVER");
+    default:                                 return TEXT("OPTIMAL COVER");
+    }
+}
+
+inline ERiverfrontGridFeature ParseGridFeatureName(const FString& Name)
+{
+    const FString Lower = Name.TrimStartAndEnd().ToLower();
+    if (Lower == TEXT("treeline") || Lower == TEXT("trees") || Lower == TEXT("woods")) return ERiverfrontGridFeature::Treeline;
+    if (Lower == TEXT("house") || Lower == TEXT("building") || Lower == TEXT("compound")) return ERiverfrontGridFeature::House;
+    if (Lower == TEXT("wall") || Lower == TEXT("sandbags")) return ERiverfrontGridFeature::Wall;
+    if (Lower == TEXT("rock") || Lower == TEXT("rocks") || Lower == TEXT("boulder")) return ERiverfrontGridFeature::Rock;
+    if (Lower == TEXT("brush") || Lower == TEXT("grass") || Lower == TEXT("concealment")) return ERiverfrontGridFeature::Brush;
+    if (Lower == TEXT("high_ground") || Lower == TEXT("hill") || Lower == TEXT("ridge")) return ERiverfrontGridFeature::HighGround;
+    if (Lower == TEXT("foxhole") || Lower == TEXT("trench")) return ERiverfrontGridFeature::Foxhole;
+    if (Lower == TEXT("road") || Lower == TEXT("street")) return ERiverfrontGridFeature::Road;
+    if (Lower == TEXT("cover")) return ERiverfrontGridFeature::Cover;
+    return ERiverfrontGridFeature::None;
+}
+
+inline bool GridToBoundsAndCenter(const FString& RawGrid, const FBox2D& PlayableBounds,
+    FBox2D& OutCellBounds, FVector2D& OutCenter, int32& OutPrecisionM)
+{
+    FString Cleaned = RawGrid.TrimStartAndEnd().ToUpper();
+    if (Cleaned.StartsWith(TEXT("GRID")))
+    {
+        Cleaned.RightChopInline(4);
+        Cleaned.TrimStartAndEndInline();
+    }
+    // Strip optional 2-letter MGRS 100 km square designator (e.g. "AB 14 12" or "AB143128")
+    if (Cleaned.Len() >= 2 && FChar::IsAlpha(Cleaned[0]) && FChar::IsAlpha(Cleaned[1]))
+    {
+        Cleaned.RightChopInline(2);
+    }
+    FString Digits;
+    for (TCHAR Ch : Cleaned)
+    {
+        if (FChar::IsDigit(Ch))
+        {
+            Digits.AppendChar(Ch);
+        }
+        else if (Ch != TEXT(' ') && Ch != TEXT('-') && Ch != TEXT(',') && Ch != TEXT('.'))
+        {
+            return false;
+        }
+    }
+
+    FVector2D CellMin = FVector2D::ZeroVector;
+    double CellSizeM = 0.0;
+    if (Digits.Len() == 4)
+    {
+        const int32 E2 = FCString::Atoi(*Digits.Left(2));
+        const int32 N2 = FCString::Atoi(*Digits.Right(2));
+        CellMin.X = PlayableBounds.Min.X + static_cast<double>(E2 - RiverfrontGridOriginMajorEasting) * RiverfrontGridMajorSizeM;
+        CellMin.Y = PlayableBounds.Min.Y + static_cast<double>(N2 - RiverfrontGridOriginMajorNorthing) * RiverfrontGridMajorSizeM;
+        CellSizeM = RiverfrontGridMajorSizeM;
+        OutPrecisionM = static_cast<int32>(RiverfrontGridMajorSizeM);
+    }
+    else if (Digits.Len() == 6)
+    {
+        const int32 E3 = FCString::Atoi(*Digits.Left(3));
+        const int32 N3 = FCString::Atoi(*Digits.Right(3));
+        CellMin.X = PlayableBounds.Min.X + static_cast<double>(E3 - RiverfrontGridOriginMajorEasting * 10) * RiverfrontGridMinorSizeM;
+        CellMin.Y = PlayableBounds.Min.Y + static_cast<double>(N3 - RiverfrontGridOriginMajorNorthing * 10) * RiverfrontGridMinorSizeM;
+        CellSizeM = RiverfrontGridMinorSizeM;
+        OutPrecisionM = static_cast<int32>(RiverfrontGridMinorSizeM);
+    }
+    else
+    {
+        return false;
+    }
+
+    const FBox2D RawCell(CellMin, CellMin + FVector2D(CellSizeM, CellSizeM));
+    if (!PlayableBounds.Intersect(RawCell))
+    {
+        return false;
+    }
+    // Clip partial edge cells cleanly inside PlayableBounds (with 1.5m inset margin)
+    const FBox2D Clipped(
+        FVector2D(FMath::Max(RawCell.Min.X, PlayableBounds.Min.X + 1.0), FMath::Max(RawCell.Min.Y, PlayableBounds.Min.Y + 1.0)),
+        FVector2D(FMath::Min(RawCell.Max.X, PlayableBounds.Max.X - 1.0), FMath::Min(RawCell.Max.Y, PlayableBounds.Max.Y - 1.0)));
+    if (Clipped.Min.X > Clipped.Max.X || Clipped.Min.Y > Clipped.Max.Y)
+    {
+        return false;
+    }
+    OutCellBounds = Clipped;
+    OutCenter = Clipped.GetCenter();
+    return true;
+}
+
+inline bool GridToWorld(const FString& RawGrid, const FBox2D& Bounds, FVector2D& OutWorldPos, int32& OutPrecisionM)
+{
+    FBox2D UnusedCell;
+    return GridToBoundsAndCenter(RawGrid, Bounds, UnusedCell, OutWorldPos, OutPrecisionM);
+}
+
+inline FBox2D SnapBoxToMinorGrid(FVector2D PointA, FVector2D PointB, const FBox2D& PlayableBounds)
+{
+    const FVector2D RawMin(FMath::Min(PointA.X, PointB.X), FMath::Min(PointA.Y, PointB.Y));
+    const FVector2D RawMax(FMath::Max(PointA.X, PointB.X), FMath::Max(PointA.Y, PointB.Y));
+    const int32 MinIx = FMath::Max(0, FMath::FloorToInt((RawMin.X - PlayableBounds.Min.X) / RiverfrontGridMinorSizeM));
+    const int32 MinIy = FMath::Max(0, FMath::FloorToInt((RawMin.Y - PlayableBounds.Min.Y) / RiverfrontGridMinorSizeM));
+    const int32 MaxIx = FMath::Max(MinIx + 1, FMath::FloorToInt((RawMax.X - PlayableBounds.Min.X) / RiverfrontGridMinorSizeM) + 1);
+    const int32 MaxIy = FMath::Max(MinIy + 1, FMath::FloorToInt((RawMax.Y - PlayableBounds.Min.Y) / RiverfrontGridMinorSizeM) + 1);
+    const FVector2D SnappedMin(
+        FMath::Clamp(PlayableBounds.Min.X + MinIx * RiverfrontGridMinorSizeM, PlayableBounds.Min.X, PlayableBounds.Max.X - RiverfrontGridMinorSizeM),
+        FMath::Clamp(PlayableBounds.Min.Y + MinIy * RiverfrontGridMinorSizeM, PlayableBounds.Min.Y, PlayableBounds.Max.Y - RiverfrontGridMinorSizeM));
+    const FVector2D SnappedMax(
+        FMath::Clamp(PlayableBounds.Min.X + MaxIx * RiverfrontGridMinorSizeM, SnappedMin.X + RiverfrontGridMinorSizeM, PlayableBounds.Max.X),
+        FMath::Clamp(PlayableBounds.Min.Y + MaxIy * RiverfrontGridMinorSizeM, SnappedMin.Y + RiverfrontGridMinorSizeM, PlayableBounds.Max.Y));
+    return FBox2D(SnappedMin, SnappedMax);
+}
+
+inline ERiverfrontVoiceAction ParseVoiceActionName(const FString& Name)
+{
+    const FString Lower = Name.TrimStartAndEnd().ToLower();
+    if (Lower == TEXT("move")) return ERiverfrontVoiceAction::Move;
+    if (Lower == TEXT("take_and_hold")) return ERiverfrontVoiceAction::TakeAndHold;
+    if (Lower == TEXT("assault")) return ERiverfrontVoiceAction::Assault;
+    if (Lower == TEXT("bound")) return ERiverfrontVoiceAction::Bound;
+    if (Lower == TEXT("stealth_move")) return ERiverfrontVoiceAction::StealthMove;
+    if (Lower == TEXT("withdraw")) return ERiverfrontVoiceAction::Withdraw;
+    if (Lower == TEXT("suppress")) return ERiverfrontVoiceAction::Suppress;
+    if (Lower == TEXT("halt")) return ERiverfrontVoiceAction::Halt;
+    if (Lower == TEXT("hold_position")) return ERiverfrontVoiceAction::HoldPosition;
+    if (Lower == TEXT("posture")) return ERiverfrontVoiceAction::Posture;
+    if (Lower == TEXT("mortar_area")) return ERiverfrontVoiceAction::MortarArea;
+    if (Lower == TEXT("mortar_targeted")) return ERiverfrontVoiceAction::MortarTargeted;
+    if (Lower == TEXT("mortar_deploy")) return ERiverfrontVoiceAction::MortarDeploy;
+    if (Lower == TEXT("mortar_undeploy")) return ERiverfrontVoiceAction::MortarUndeploy;
+    if (Lower == TEXT("status")) return ERiverfrontVoiceAction::Status;
+    return ERiverfrontVoiceAction::Unknown;
+}
+
+inline bool ParseVoiceCommandJson(const FString& JsonText, FRiverfrontVoiceOrder& OutOrder)
+{
+    OutOrder = {};
+    TSharedPtr<FJsonObject> Root;
+    const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonText);
+    if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+    {
+        return false;
+    }
+    FString ActionStr;
+    Root->TryGetStringField(TEXT("action"), ActionStr);
+    OutOrder.Action = ParseVoiceActionName(ActionStr);
+    Root->TryGetStringField(TEXT("callsign"), OutOrder.Callsign);
+    OutOrder.Callsign.TrimStartAndEndInline();
+    if (Root->TryGetStringField(TEXT("grid"), OutOrder.GridRaw))
+    {
+        OutOrder.GridRaw.TrimStartAndEndInline();
+        OutOrder.bHasGrid = !OutOrder.GridRaw.IsEmpty();
+    }
+    FString FeatureStr;
+    if (Root->TryGetStringField(TEXT("feature"), FeatureStr))
+    {
+        OutOrder.Feature = ParseGridFeatureName(FeatureStr);
+    }
+    Root->TryGetStringField(TEXT("posture"), OutOrder.PostureName);
+    Root->TryGetStringField(TEXT("transcript"), OutOrder.Transcript);
+    Root->TryGetStringField(TEXT("error"), OutOrder.ErrorMessage);
+    int32 Prec = 0;
+    if (Root->TryGetNumberField(TEXT("precision_m"), Prec))
+    {
+        OutOrder.PrecisionM = Prec;
+    }
+    return OutOrder.Action != ERiverfrontVoiceAction::Unknown || !OutOrder.ErrorMessage.IsEmpty();
+}
+}

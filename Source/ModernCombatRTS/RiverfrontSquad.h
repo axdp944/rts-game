@@ -3,11 +3,12 @@
 #include "CoreMinimal.h"
 
 class USceneComponent;
+class UStaticMeshComponent;
 class UPoseableMeshComponent;
 
 enum class ERiverfrontTeam : uint8 { Alpha, Bravo };
-enum class ERiverfrontSquadRole : uint8 { SquadLeader, TeamLeader, Rifleman, AutomaticRifleman, Grenadier, Marksman, Launcher };
-enum class ERiverfrontSquadWeapon : uint8 { M4A1, M249SAW, M16A1WithM203, AK47, PKM, SVD, RPG };
+enum class ERiverfrontSquadRole : uint8 { SquadLeader, TeamLeader, Rifleman, AutomaticRifleman, Grenadier, Marksman, Launcher, Spotter };
+enum class ERiverfrontSquadWeapon : uint8 { M4A1, M249SAW, M16A1WithM203, AK47, PKM, SVD, RPG, M40, LeupoldScope, Binoculars };
 enum class ERiverfrontIdlePose : uint8 { Scan, Wander, Pack, Kneel, Rest };
 enum class ERiverfrontSoldierHealth : uint8 { Healthy, Limping, Incapacitated, Killed };
 enum class ERiverfrontInjuryType : uint8 { None, LimbTourniquet, ChestSeal, FieldBandage };
@@ -93,6 +94,17 @@ inline constexpr FRiverfrontSoldierSpec RiverfrontMortarRoster[] = {
     {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, -1.08, .95},
 };
 
+// Dedicated 2-man Sniper Teams (tight hide spacing: Sniper on rifle, Spotter on optics beside him)
+inline constexpr FRiverfrontSoldierSpec RiverfrontUSSniperRoster[] = {
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Marksman, ERiverfrontSquadWeapon::M40, ERiverfrontIdlePose::Kneel, 0.55, -0.75},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Spotter,  ERiverfrontSquadWeapon::LeupoldScope, ERiverfrontIdlePose::Kneel, 0.25, 0.80},
+};
+
+inline constexpr FRiverfrontSoldierSpec RiverfrontOpforSniperRoster[] = {
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Marksman, ERiverfrontSquadWeapon::SVD, ERiverfrontIdlePose::Kneel, 0.55, -0.75},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Spotter,  ERiverfrontSquadWeapon::Binoculars, ERiverfrontIdlePose::Kneel, 0.25, 0.80},
+};
+
 // The actor owns these components through AddInstanceComponent.
 struct FRiverfrontSoldierVisual
 {
@@ -104,6 +116,22 @@ struct FRiverfrontSoldierVisual
     USceneComponent* Weapon = nullptr;
     USceneComponent* LoadedRocket = nullptr;
     USceneComponent* ReloadRocket = nullptr;
+    // Sniper spotter multi-mode loadout (optics in hand, slung M4A1/AK-47 on back, close-defense rifle, or recovered M40/SVD)
+    USceneComponent* SpotterOpticsProp = nullptr;
+    USceneComponent* SpotterCarbineProp = nullptr;
+    USceneComponent* SpotterSniperRifleProp = nullptr;
+    USceneComponent* SlungCarbineProp = nullptr;
+    // Sniper deployable bipod & biome-matched ghillie foliage meshes
+    USceneComponent* BipodFoldedProp = nullptr;
+    USceneComponent* BipodDeployedProp = nullptr;
+    USceneComponent* ScopeTripodProneProp = nullptr;
+    USceneComponent* ScopeTripodKneelProp = nullptr;
+    // Carried M224 mortar components shown while undeployed/traveling & during 20s deploy/undeploy assembly
+    USceneComponent* MortarCarryPrimaryProp = nullptr;
+    USceneComponent* MortarCarrySecondaryProp = nullptr;
+    TArray<UStaticMeshComponent*, TInlineAllocator<4>> GhillieMeshes;
+    double PendingAimUntil = -10.0;
+    double SpotterSitBlend = 0.0;
     // Applied casualty dressings, blood stains/pools, & medic handheld TCCC supplies
     USceneComponent* TourniquetProp = nullptr;
     USceneComponent* ChestSealProp = nullptr;
@@ -204,6 +232,8 @@ struct FRiverfrontSoldierVisual
         StepToDismount,
         ClimbingDown,
     };
+    FVector2D WindowPosition = FVector2D::ZeroVector;
+    FVector2D WindowNormal = FVector2D::ZeroVector;
     bool bHasAngleSlot = false;
     FVector2D AngleSlotWorld = FVector2D::ZeroVector;
     FVector2D AngleSlotFace = FVector2D::ZeroVector;
@@ -226,7 +256,11 @@ struct FRiverfrontSoldierVisual
     double SlotStuckSec = 0.0;
     bool bSlotSettled = false;
     FVector2D SettledGoalRef = FVector2D::ZeroVector;
+    FVector2D SettledPosRef = FVector2D::ZeroVector;
     double LastShotAt = -10.0;
+    int32 RoundsFired = 0;
+    double ReloadStart = -10.0;
+    double ReloadEnd = -10.0;
     double LastGrenadeAt = -10.0;
     double GrenadeReadyAt = -1.0;
     double Phase = 0.0;

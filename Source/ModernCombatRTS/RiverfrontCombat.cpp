@@ -115,6 +115,30 @@ float RiverfrontArmorDamageMultiplier(bool bIsHeavyArmor, bool bIsLightArmor, ER
     return bIsHeavyArmor ? HeavyTable[ClassIdx][ArcIdx] : LightTable[ClassIdx][ArcIdx];
 }
 
+float RiverfrontSniperRangeHitChance(bool bIsAlliedSniper, bool bHasLivingSpotter, double TacticalDistM)
+{
+    const float SpotterMult = bHasLivingSpotter ? 1.0f : 0.78f;
+    if (bIsAlliedSniper)
+    {
+        // US M40A5 + Leupold spotting scope: very high precision across long standoff ranges
+        const float T = FMath::Clamp(static_cast<float>((TacticalDistM - 150.0) / 300.0), 0.0f, 1.0f);
+        return FMath::Lerp(0.94f, 0.80f, T) * SpotterMult;
+    }
+    // Taliban SVD Dragunov + binoculars: significantly reduced precision vs. US sniper team
+    const float T = FMath::Clamp(static_cast<float>((TacticalDistM - 150.0) / 250.0), 0.0f, 1.0f);
+    return FMath::Lerp(0.38f, 0.18f, T) * SpotterMult;
+}
+
+float RiverfrontSniperSuppressionAmount(bool bIsAlliedSniper, bool bHit)
+{
+    if (bIsAlliedSniper)
+    {
+        return bHit ? 0.12f : 0.07f;
+    }
+    // Taliban SVD harassment delivers high suppression pressure on US squads (even on near-misses)
+    return bHit ? 0.38f : 0.30f;
+}
+
 FRiverfrontFrameTimeStats RiverfrontComputeFrameTimeStats(const TArray<double>& SamplesMs)
 {
     FRiverfrontFrameTimeStats Out;

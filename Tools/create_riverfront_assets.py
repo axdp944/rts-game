@@ -237,8 +237,4 @@ import_textures()
 surfaces()
 palette()
 water()
-level = "/Game/Maps/Riverfront"
-if not EDITOR.does_asset_exist(level):
-    if not unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).new_level(level):
-        raise RuntimeError(f"Could not create {level}")
 unreal.log("RIVERFRONT_ASSETS_READY")

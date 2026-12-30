@@ -25,6 +25,7 @@ FString SupportAsset(const TCHAR* Name)
 
 FVector ARiverfrontUnit::CombatAimPoint() const
 {
+    if (IsGarrisoned()) return FVector(GroundPosition,HouseFloorZ+1.25)*100.;
     if (IsApache() && SupportBody)
     {
         return SupportBody->GetComponentTransform().TransformPosition(FVector(0, 0, 220));

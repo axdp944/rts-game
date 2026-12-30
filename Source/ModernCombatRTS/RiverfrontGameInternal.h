@@ -21,24 +21,6 @@ struct FRiverfrontBoardOption
 
 inline constexpr FRiverfrontBoardOption BoardMenuOptions[] = {
     {
-        TEXT("RIVERFRONT"),
-        TEXT("ASSAULT"),
-        TEXT("Combined-arms river crossing — infantry squads, armor, mortar section, and air support."),
-        TEXT("/Game/Maps/Riverfront")
-    },
-    {
-        TEXT("AFGHAN VALLEY"),
-        TEXT("VILLAGE"),
-        TEXT("Mud-brick compound & valley road — close-quarters cover, technicals, and flanking lanes."),
-        TEXT("/Game/Maps/AfghanVillage")
-    },
-    {
-        TEXT("SANDBOX"),
-        TEXT("PROVING GROUND"),
-        TEXT("Open tactical grid — spawn any unit, place cover or concealment, and toggle AI."),
-        TEXT("/Game/Maps/Sandbox")
-    },
-    {
         TEXT("NATURAL VALLEY"),
         TEXT("UE5 TERRAIN"),
         TEXT("1 km eroded mountain valley — Nanite landscape, SLW river, biome swap, craters & unit spawner."),
@@ -97,11 +79,11 @@ inline FBox2D BoardMenuExitBounds(double ViewWidth, double ViewHeight)
     return FBox2D(FVector2D(X, Y), FVector2D(X + ExitW, Y + ExitH));
 }
 
-inline FBox2D MortarModeBounds(double ViewWidth, double ViewHeight, int32 Index)
+inline FBox2D MortarActionBounds(double ViewWidth, double ViewHeight, int32 Index)
 {
     const double S = ComputeHudScale(ViewWidth, ViewHeight);
-    const double X = (29.0 + 88.0 * Index) * S;
-    return FBox2D(FVector2D(X, ViewHeight - 104.0 * S), FVector2D(X + 82.0 * S, ViewHeight - 82.0 * S));
+    const double X = (29.0 + 130.0 * Index) * S;
+    return FBox2D(FVector2D(X, ViewHeight - 104.0 * S), FVector2D(X + 124.0 * S, ViewHeight - 82.0 * S));
 }
 
 inline FBox2D BoundButtonBounds(double ViewWidth, double ViewHeight)
@@ -157,9 +139,9 @@ inline FBox2D PostureSectionBounds(double ViewWidth, double ViewHeight, double L
 inline FBox2D PostureButtonBounds(double ViewWidth, double ViewHeight, double LogicalPanelOffset, int32 Index)
 {
     const double S = ComputeHudScale(ViewWidth, ViewHeight);
-    const double X = (22.0 + Index * 94.0) * S;
+    const double X = (22.0 + Index * 47.0) * S;
     const double Y = ViewHeight - (135.0 + LogicalPanelOffset) * S + 15.0 * S;
-    return FBox2D(FVector2D(X, Y), FVector2D(X + 90.0 * S, Y + 21.0 * S));
+    return FBox2D(FVector2D(X, Y), FVector2D(X + 44.0 * S, Y + 21.0 * S));
 }
 
 inline FBox2D ActionSectionBounds(double ViewWidth, double ViewHeight, double LogicalPanelOffset)

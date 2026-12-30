@@ -1,6 +1,7 @@
 #include "RiverfrontGame.h"
 
 #include "Engine/Canvas.h"
+#include "Algo/AnyOf.h"
 #include "Engine/World.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "RiverfrontEnvironment.h"
@@ -29,6 +30,7 @@ struct FSandboxUnitOption
 
 constexpr FSandboxUnitOption AlliedSpawnOptions[] = {
     {TEXT("US Infantry"), ERiverfrontUnitType::Infantry},
+    {TEXT("US Sniper"), ERiverfrontUnitType::SniperTeam},
     {TEXT("Armor"), ERiverfrontUnitType::Armor},
     {TEXT("Humvee"), ERiverfrontUnitType::Humvee},
     {TEXT("Mortar"), ERiverfrontUnitType::Mortar},
@@ -38,6 +40,7 @@ constexpr FSandboxUnitOption AlliedSpawnOptions[] = {
 
 constexpr FSandboxUnitOption OpforSpawnOptions[] = {
     {TEXT("OPFOR Squad"), ERiverfrontUnitType::Infantry},
+    {TEXT("OPFOR Sniper"), ERiverfrontUnitType::SniperTeam},
     {TEXT("OPFOR Armor"), ERiverfrontUnitType::Armor},
     {TEXT("DShK AA"), ERiverfrontUnitType::DShK},
     {TEXT("Technical"), ERiverfrontUnitType::Technical},
@@ -80,6 +83,7 @@ constexpr FSandboxCoverOption CoverOptions[] = {
     {TEXT("Hilux"), ERiverfrontCoverType::HiluxWreck},
     {TEXT("T-72"), ERiverfrontCoverType::T72Wreck},
     {TEXT("BMP-2"), ERiverfrontCoverType::BMP2Wreck},
+    {TEXT("House"), ERiverfrontCoverType::AfghanHouse},
 };
 
 constexpr FSandboxConcealOption ConcealOptions[] = {
@@ -92,7 +96,7 @@ constexpr FSandboxConcealOption ConcealOptions[] = {
 
 FBox2D SandboxPanelBounds()
 {
-    return FBox2D(FVector2D(17.0, 68.0), FVector2D(229.0, 434.0));
+    return FBox2D(FVector2D(17.0, 68.0), FVector2D(229.0, 458.0));
 }
 
 FBox2D Size80Bounds() { return FBox2D(FVector2D(23.0, 74.0), FVector2D(120.0, 95.0)); }
@@ -114,7 +118,7 @@ FBox2D CoverButtonBounds(int32 Index)
     const int32 Col = Index % 2;
     const int32 Row = Index / 2;
     const double X = 23.0 + Col * 103.0;
-    const double Y = 223.0 + Row * 23.0;
+    const double Y = 247.0 + Row * 23.0;
     return FBox2D(FVector2D(X, Y), FVector2D(X + 97.0, Y + 20.0));
 }
 
@@ -123,14 +127,14 @@ FBox2D ConcealButtonBounds(int32 Index)
     const int32 Col = Index % 2;
     const int32 Row = Index / 2;
     const double X = 23.0 + Col * 103.0;
-    const double Y = 331.0 + Row * 23.0;
+    const double Y = 355.0 + Row * 23.0;
     return FBox2D(FVector2D(X, Y), FVector2D(X + 97.0, Y + 20.0));
 }
 
 FBox2D ActionButtonBounds(int32 Index)
 {
     const double X = 23.0 + Index * 68.0;
-    return FBox2D(FVector2D(X, 405.0), FVector2D(X + 64.0, 426.0));
+    return FBox2D(FVector2D(X, 429.0), FVector2D(X + 64.0, 450.0));
 }
 }
 
@@ -151,7 +155,9 @@ bool ARiverfrontController::IsSandboxUIHovered() const
         return false;
     }
     FVector2D Mouse;
-    return GetMousePosition(Mouse.X, Mouse.Y) && SandboxPanelBounds().IsInsideOrOn(Mouse);
+    int32 Width = 0, Height = 0;
+    GetViewportSize(Width, Height);
+    return (Height >= 720 || IsInputKeyDown(EKeys::F3)) && GetMousePosition(Mouse.X, Mouse.Y) && SandboxPanelBounds().IsInsideOrOn(Mouse);
 }
 
 void ARiverfrontController::SetUpSandboxRoster()
@@ -172,6 +178,224 @@ void ARiverfrontController::SetUpSandboxRoster()
     bEncounterEnded = false;
     SandboxSpawnCounter = 0;
 
+    if (Environment->IsVisibilityQA())
+    {
+        FString Scenario = TEXT("Open");
+        FParse::Value(FCommandLine::Get(), TEXT("VisibilityCase="), Scenario);
+        double Distance = Scenario == TEXT("Compound") ? 24.0 : 120.0;
+        FParse::Value(FCommandLine::Get(), TEXT("VisibilityMetres="), Distance);
+        const FVector2D Half(FMath::Clamp(Distance, 2.0, 400.0) / (2 * RiverfrontTacticalMetresPerUnit), 0);
+        bool bFound = false;
+        for (int Y = -180; Y <= 180 && !bFound; Y += 6)
+        {
+            for (int X = -110; X <= 110; X += 10)
+            {
+                const FVector2D Center(X, Y);
+                if (!Environment->GetPlayableBounds().IsInside(Center - Half) || !Environment->GetPlayableBounds().IsInside(Center + Half)
+                    || Environment->SurfaceZ(Center - Half) < 1 || Environment->SurfaceZ(Center + Half) < 1
+                    || Environment->SurfaceZ(Center) < 1)
+                {
+                    continue;
+                }
+                if (Scenario.StartsWith(TEXT("House")) && !Environment->AddHouse(Center + Half)) continue;
+                if (Scenario.StartsWith(TEXT("House")) || Environment->HasClearShot(Center - Half, Center + Half) != (Scenario == TEXT("Ridge")))
+                {
+                    Focus = Center;
+                    bFound = true;
+                    break;
+                }
+            }
+        }
+        if (!bFound)
+        {
+            UE_LOG(LogTemp, Error, TEXT("VisibilityQA no suitable lane for %s"), *Scenario);
+            return;
+        }
+        const FVector2D A = Focus - Half, B = Focus + Half;
+        if (Scenario == TEXT("Compound") || Scenario == TEXT("Air"))
+        {
+            Environment->BuildVisibilityCompound(Focus);
+        }
+        if (Scenario.StartsWith(TEXT("Cross")) || Scenario == TEXT("Treeline") || Scenario == TEXT("Ambush") || Scenario == TEXT("Located") || Scenario == TEXT("Wipe"))
+        {
+            Environment->AddSandboxConcealment(B, true, ERiverfrontConcealmentType::WoodlandCopse);
+        }
+        if (Scenario == TEXT("Smoke"))
+        {
+            Environment->AddSandboxConcealment(Focus, true, ERiverfrontConcealmentType::SmokeScreen);
+        }
+        if (Scenario == TEXT("Cover"))
+        {
+            Environment->AddSandboxCoverWall(B - FVector2D(1, 0), true);
+        }
+        Selected = SpawnSandboxUnit(Scenario == TEXT("Air") ? ERiverfrontUnitType::Apache : ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, A);
+        if (Selected && (Scenario == TEXT("Leadership") || Scenario == TEXT("Orders")))
+        {
+            SetSingleSelection(Selected);
+            Selected->ApplyHeavySuppression(0, Scenario == TEXT("Orders") ? 16 : 12);
+            if (Scenario == TEXT("Leadership"))
+            {
+                ARiverfrontUnit* Supported = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, B);
+                if (Supported) Supported->ApplyHeavySuppression(0, 12);
+                SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, B - FVector2D(18, 0));
+            }
+            UE_LOG(LogTemp, Display, TEXT("Visibility QA / %s / %.1f m clear=1"), *Scenario, Distance);
+            return;
+        }
+        if (Selected && Scenario.StartsWith(TEXT("Bound")))
+        {
+            SetSingleSelection(Selected);
+            if (Scenario == TEXT("BoundDash"))
+            {
+                Environment->AddSandboxCoverWall(A + FVector2D(12, 6.8), true);
+                Selected->SetCoverThreatHint(FVector2D(40, 0));
+            }
+            if (Scenario == TEXT("BoundCover")) Environment->AddSandboxCoverWall(A + FVector2D(23, 6.8), true);
+            if (Scenario == TEXT("BoundPairCover")) Environment->AddSandboxCoverWall(A + FVector2D(28, 4.2), true);
+            if (Scenario.StartsWith(TEXT("BoundPair")) || Scenario == TEXT("BoundInterrupt") || Scenario == TEXT("BoundSupport"))
+            {
+                ARiverfrontUnit* Second = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, A + FVector2D(0, 10.5));
+                SetMultiSelection({Selected.Get(), Second});
+                if (Second && Scenario == TEXT("BoundSupport")) Second->AddSuppressionPressure(0, 0.85f, 3);
+            }
+            if (Scenario == TEXT("BoundForced"))
+            {
+                Selected->SetAttackPosture(ERiverfrontAttackPosture::Defensive, 0);
+                IssueBoundMove(B);
+            }
+            else
+            {
+                if (Scenario == TEXT("BoundWithdraw"))
+                {
+                    Selected->SetCoverThreatHint(FVector2D(-40, 0));
+                    Selected->AddSuppressionPressure(0, 0.95f, 6);
+                }
+                IssueMove(B + FVector2D(0, SelectedUnits.Num() == 2 ? 5.25 : 0), Scenario == TEXT("BoundDirect"));
+            }
+            UE_LOG(LogTemp, Display, TEXT("Visibility QA / %s / %.1f m clear=1"), *Scenario, Distance);
+            return;
+        }
+        if (Scenario == TEXT("HouseCombat"))
+        {
+            // Check direct roof placement and faction exclusion before staging the firefight.
+            if (auto* Blue = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, B))
+            {
+                TSet<FVector2D> Stations;
+                for (int I=0; I<Blue->GetSoldierCount(); ++I) Stations.Add(Blue->GetSoldierWorldPos2D(I));
+                auto* Mixed = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, B);
+                UE_LOG(LogTemp,Display,TEXT("HOUSE_ALLIED roof=%d stations=%d mixedRejected=%d"),
+                    Blue->GetHouseFloor()==2,Stations.Num(),!Mixed);
+                if (Mixed) DeleteUnit(Mixed);
+                DeleteUnit(Blue);
+            }
+        }
+        ARiverfrontUnit* Red = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, B);
+        if (Red && Selected && Scenario.StartsWith(TEXT("House")))
+        {
+            auto* Upper = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, B);
+            auto* Roof = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, B);
+            auto* Extra = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, B);
+            UE_LOG(LogTemp, Display, TEXT("HOUSE_CAPACITY floors=%d,%d,%d fourthRejected=%d blocked=%d"),
+                Red->GetHouseFloor(),Upper ? Upper->GetHouseFloor() : -1,Roof ? Roof->GetHouseFloor() : -1,!Extra,!Environment->CanMoveTo(B,.2f));
+            Focus = B;
+            bSandboxAIEnabled = Scenario == TEXT("HouseCombat");
+            if (!bSandboxAIEnabled)
+            {
+                // Issue the scripted order before automatic return fire can use the frag.
+                FString Why;
+                const bool Ordered = Selected->OrderThrowHandGrenade(B,GetWorld()->GetTimeSeconds(),Why);
+                UE_LOG(LogTemp,Display,TEXT("HOUSE_ORDER frag=%d %s"),Ordered,*Why);
+            }
+        }
+        if (Red && Selected && (Scenario == TEXT("RangeClose") || Scenario == TEXT("RangeCover")))
+        {
+            if (Scenario == TEXT("RangeCover")) Environment->AddSandboxCoverWall(B - FVector2D(1, 0), true);
+            // Feed firing signatures without letting an Allied volley end the range trial.
+            Selected->DeferVolleyCooldown(0, 40);
+            Selected->DeferM203Launch(0, 40);
+            Red->SetNextAITickAt(2.5);
+            bSandboxAIEnabled = true;
+        }
+        if (Red && Selected && (Scenario == TEXT("CASWoods") || Scenario == TEXT("CASSmoke")))
+        {
+            for (int X = -3; X <= 3; ++X)
+                for (int Y = -3; Y <= 3; ++Y)
+                    Environment->AddSandboxConcealment(B + FVector2D(X * 5.6, Y * 6.8), true, ERiverfrontConcealmentType::WoodlandCopse);
+            const FVector2D Second = B + FVector2D(0, 7);
+            SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, Second);
+            if (Scenario == TEXT("CASSmoke"))
+            {
+                Environment->AddSandboxConcealment(B, true, ERiverfrontConcealmentType::SmokeScreen);
+                Environment->AddSandboxConcealment(Second, true, ERiverfrontConcealmentType::SmokeScreen);
+            }
+            DesignateCASZone(B);
+        }
+        if (Selected && Scenario.StartsWith(TEXT("Spread")))
+        {
+            Environment->AddSandboxCover(A + FVector2D(1, 0), true, ERiverfrontCoverType::SandbagEmplacement, 1);
+            Selected->AddSuppressionPressure(0, 0.05f, 1);
+            for (double Y : {-28., -23., -9., 9., 23., 28.})
+                Environment->AddSandboxCover(A + FVector2D(-1, Y), true, ERiverfrontCoverType::RubblePile);
+            Selected->SetCoverThreatHint(B);
+        }
+        if (Selected && (Scenario.StartsWith(TEXT("Posture")) || Scenario.StartsWith(TEXT("Cross")) || Scenario.StartsWith(TEXT("Spread"))))
+        {
+            for (auto Mode : {ERiverfrontAttackPosture::Defensive, ERiverfrontAttackPosture::Tactical,
+                ERiverfrontAttackPosture::Stealth, ERiverfrontAttackPosture::Aggressive})
+            {
+                if (Scenario.EndsWith(ARiverfrontUnit::AttackPostureLabel(Mode)))
+                    Selected->SetAttackPosture(Mode, GetWorld()->GetTimeSeconds());
+            }
+        }
+        if (Selected && Red && Scenario.StartsWith(TEXT("Cross")))
+        {
+            Red->SetAttackPosture(ERiverfrontAttackPosture::Stealth, 0);
+            Red->CycleDiscipline();
+            Red->CycleDiscipline();
+            if (Scenario.StartsWith(TEXT("CrossSupport")))
+                SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, A + FVector2D(0, 24));
+            bSandboxAIEnabled = true;
+        }
+        if (Selected && Scenario == TEXT("ScreenMove"))
+        {
+            Selected->SetAttackPosture(ERiverfrontAttackPosture::Defensive, 0);
+            Selected->OrderPlayerMove(A - FVector2D(32, 0));
+        }
+        if (Red && (Scenario == TEXT("Ambush") || Scenario == TEXT("Located") || Scenario == TEXT("Wipe")))
+        {
+            Red->SetAttackPosture(ERiverfrontAttackPosture::Stealth, GetWorld()->GetTimeSeconds());
+            Red->CycleDiscipline();
+            Red->CycleDiscipline();
+        }
+        if (Scenario == TEXT("Roof"))
+        {
+            Environment->BuildVisibilityCompound(B);
+            const bool bBlocked = !Environment->HasClearShot(B, B, 24.0, 1.65);
+            UE_LOG(LogTemp, Display, TEXT("VisibilityQA roof blocked=%d"), bBlocked);
+        }
+        if (Scenario == TEXT("Reports"))
+        {
+            SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, B + FVector2D(0, B.Y < 0 ? 190 : -190));
+        }
+        Zoom = 0.95;
+        Notice = FString::Printf(TEXT("Visibility QA / %s / %.1f m"), *Scenario, Half.X * 2 * RiverfrontTacticalMetresPerUnit);
+        UE_LOG(LogTemp, Display, TEXT("%s clear=%d"), *Notice, Environment->HasClearShot(A, B));
+        return;
+    }
+
+    if (IsNaturalValleyMode() && FParse::Param(FCommandLine::Get(), TEXT("ValleyPatrol")))
+    {
+        Selected = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-124, 20));
+        auto* Wing = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-124, -6));
+        auto* Ambush = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(42, 28));
+        SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(52, -18));
+        Ambush->SetAttackPosture(ERiverfrontAttackPosture::Stealth, 0);
+        Selected->OrderPlayerMove(FVector2D(15, 20));
+        if (!Wing->OrderPlayerMove(FVector2D(-54, -55)))
+            Wing->OrderPlayerMove(FVector2D(-100, -48));
+        bSandboxAIEnabled = true;
+        return;
+    }
     if (IsNaturalValleyMode())
     {
         ARiverfrontUnit* Blue = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-24.0, 20.0));
@@ -181,7 +405,7 @@ void ARiverfrontController::SetUpSandboxRoster()
         bLowAngle = false;
         Zoom = 0.72;
         CameraYawOffset = 0.0;
-        Notice = TEXT("Natural Valley ready — spawn units, drop cover/concealment, swap Temperate/Arid biome, or toggle AI");
+        Notice.Reset();
         return;
     }
 
@@ -202,6 +426,17 @@ ARiverfrontUnit* ARiverfrontController::SpawnSandboxUnit(ERiverfrontUnitType Typ
     {
         return nullptr;
     }
+    auto* House = Environment->HouseAt(Position);
+    const bool RoofOnly = Side == ERiverfrontSide::Allied || IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift);
+    const int Floor = House ? House->FreeFloor(RoofOnly) : INDEX_NONE;
+    if (House && ((Type != ERiverfrontUnitType::Infantry && Type != ERiverfrontUnitType::SniperTeam) || Floor == INDEX_NONE ||
+        Algo::AnyOf(House->Occupants,[Side](const auto& U)
+        { return U.IsValid() && !U->IsWiped() && U->GetSide() != Side; })))
+    {
+        Notice = TEXT("No friendly infantry position available in this house");
+        return nullptr;
+    }
+    if (House) Position = House->Center;
     ++SandboxSpawnCounter;
     const TCHAR* Prefix = TEXT("UNIT");
     if (Side == ERiverfrontSide::Allied)
@@ -209,6 +444,7 @@ ARiverfrontUnit* ARiverfrontController::SpawnSandboxUnit(ERiverfrontUnitType Typ
         switch (Type)
         {
         case ERiverfrontUnitType::Infantry: Prefix = TEXT("ALPHA"); break;
+        case ERiverfrontUnitType::SniperTeam: Prefix = TEXT("LONGBOW"); break;
         case ERiverfrontUnitType::Armor: Prefix = TEXT("ROVER"); break;
         case ERiverfrontUnitType::Humvee: Prefix = TEXT("JACKAL"); break;
         case ERiverfrontUnitType::Mortar: Prefix = TEXT("MORTAR"); break;
@@ -222,6 +458,7 @@ ARiverfrontUnit* ARiverfrontController::SpawnSandboxUnit(ERiverfrontUnitType Typ
         switch (Type)
         {
         case ERiverfrontUnitType::Infantry: Prefix = TEXT("CINDER"); break;
+        case ERiverfrontUnitType::SniperTeam: Prefix = TEXT("SHADE"); break;
         case ERiverfrontUnitType::Armor: Prefix = TEXT("LANCER"); break;
         case ERiverfrontUnitType::DShK: Prefix = TEXT("DSHK"); break;
         case ERiverfrontUnitType::Technical: Prefix = TEXT("TECHNICAL"); break;
@@ -231,12 +468,19 @@ ARiverfrontUnit* ARiverfrontController::SpawnSandboxUnit(ERiverfrontUnitType Typ
     const FString Callsign = FString::Printf(TEXT("%s %d"), Prefix, SandboxSpawnCounter);
     ARiverfrontUnit* Unit = GetWorld()->SpawnActor<ARiverfrontUnit>();
     Unit->Initialize(Environment, Callsign, Position, Type, Side);
+    if (House)
+    {
+        House->Occupants[Floor] = Unit;
+        Unit->OccupyHouse(House->Center, House->Base, Floor);
+    }
     Units.Add(Unit);
-    if (Unit->IsMortar() && !MortarSection)
+    if (Unit->IsMortar() && (!MortarSection || !MortarSection->IsAlive()))
     {
         MortarSection = Unit;
+        MortarAmmo = RiverfrontMortarDefaultAmmo;
     }
     Notice = FString::Printf(TEXT("Spawned %s at (%.0f, %.0f)"), *Callsign, Position.X, Position.Y);
+    if (House) Notice = FString::Printf(TEXT("%s occupies %s"),*Callsign,Floor == 2 ? TEXT("roof") : Floor == 1 ? TEXT("upper floor") : TEXT("ground floor"));
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SANDBOX_SPAWN unit=%s side=%s x=%.1f y=%.1f"),
         *Callsign, Side == ERiverfrontSide::Allied ? TEXT("ALLIED") : TEXT("OPFOR"), Position.X, Position.Y);
     return Unit;
@@ -336,7 +580,9 @@ void ARiverfrontController::RotateSandboxPropOrientation()
 
 void ARiverfrontController::CancelSandboxPlacement()
 {
-    if (bSandboxPlacing || bSandboxPlacingWall || bSandboxPlacingConcealment || bBoundOrderMode || bFragOrderMode || bSmokeOrderMode || bSuppressOrderMode || bAT4OrderMode || bCASZoneOrderMode || bAttackMoveOrderMode)
+    if (bSandboxPlacing || bSandboxPlacingWall || bSandboxPlacingConcealment || bBoundOrderMode || bFragOrderMode
+        || bSmokeOrderMode || bSuppressOrderMode || bAT4OrderMode || bMortarAreaOrderMode || bMortarTargetedOrderMode
+        || bCASZoneOrderMode || bAttackMoveOrderMode || bHasPinnedHoverGridBox)
     {
         bSandboxPlacing = false;
         bSandboxPlacingWall = false;
@@ -346,6 +592,9 @@ void ARiverfrontController::CancelSandboxPlacement()
         bSmokeOrderMode = false;
         bSuppressOrderMode = false;
         bAT4OrderMode = false;
+        bMortarAreaOrderMode = false;
+        bHasPinnedHoverGridBox = false;
+        bMortarTargetedOrderMode = false;
         bCASZoneOrderMode = false;
         bAttackMoveOrderMode = false;
         Notice.Reset();
@@ -355,6 +604,9 @@ void ARiverfrontController::CancelSandboxPlacement()
 void ARiverfrontController::ClearAllSandboxUnits()
 {
     CancelMortarMission();
+    MortarAmmo = RiverfrontMortarDefaultAmmo;
+    bMortarAreaOrderMode = false;
+    bMortarTargetedOrderMode = false;
     CASMission = FRiverfrontCASMission();
     QRFMission = FRiverfrontQRFMission();
     bCASZoneOrderMode = false;
@@ -411,7 +663,7 @@ void ARiverfrontController::SetSandboxArenaSize(double NewSizeMetres)
 
 bool ARiverfrontController::HandleSandboxClick(FVector2D Mouse, int32 ViewWidth, int32 ViewHeight)
 {
-    if (!SandboxPanelBounds().IsInsideOrOn(Mouse))
+    if ((ViewHeight < 720 && !IsInputKeyDown(EKeys::F3)) || !SandboxPanelBounds().IsInsideOrOn(Mouse))
     {
         return false;
     }
@@ -497,7 +749,7 @@ bool ARiverfrontController::HandleSandboxClick(FVector2D Mouse, int32 ViewWidth,
         }
     }
 
-    // 7 Cover types + N-S/E-W orientation toggle (index 7)
+    // Cover placement and facing
     for (int32 i = 0; i < UE_ARRAY_COUNT(CoverOptions); ++i)
     {
         if (CoverButtonBounds(i).IsInsideOrOn(Mouse))
@@ -523,7 +775,7 @@ bool ARiverfrontController::HandleSandboxClick(FVector2D Mouse, int32 ViewWidth,
             return true;
         }
     }
-    if (CoverButtonBounds(7).IsInsideOrOn(Mouse))
+    if (FBox2D(FVector2D(126,226), FVector2D(223,246)).IsInsideOrOn(Mouse))
     {
         RotateSandboxPropOrientation();
         return true;
@@ -587,6 +839,11 @@ bool ARiverfrontController::HandleSandboxClick(FVector2D Mouse, int32 ViewWidth,
 
 void ARiverfrontHUD::DrawSandboxControls(const ARiverfrontController& Controller)
 {
+    if (Canvas->ClipY < 720 && !Controller.IsInputKeyDown(EKeys::F3))
+    {
+        Text(TEXT("Hold F3 for placement tools"), {17, 64}, SandboxPale, 0.88f);
+        return;
+    }
     const FBox2D Panel = SandboxPanelBounds();
     DrawRect(SandboxSlate, Panel.Min.X, Panel.Min.Y, Panel.GetSize().X, Panel.GetSize().Y);
     DrawRect(SandboxCyan, Panel.Min.X, Panel.Min.Y, 2.0f, Panel.GetSize().Y);
@@ -639,18 +896,18 @@ void ARiverfrontHUD::DrawSandboxControls(const ARiverfrontController& Controller
     }
 
     const FLinearColor ConcealGreen(0.46f, 0.86f, 0.48f, 1.0f);
-    Text(Controller.IsSandboxPlacingWall() ? TEXT("CLICK GROUND: PLACE COVER") : TEXT("COVER (7 TYPES)"),
-        {24.0, 209.0}, Controller.IsSandboxPlacingWall() ? SandboxWarm : SandboxMuted, 0.84f);
+    Text(Controller.IsSandboxPlacingWall() ? TEXT("PLACE COVER") : TEXT("COVER"),
+        {24.0, 233.0}, Controller.IsSandboxPlacingWall() ? SandboxWarm : SandboxMuted, 0.84f);
     for (int32 i = 0; i < UE_ARRAY_COUNT(CoverOptions); ++i)
     {
         const bool bArmed = Controller.IsSandboxPlacingWall() && Controller.GetSandboxCoverType() == CoverOptions[i].Type;
         DrawBtn(CoverButtonBounds(i), CoverOptions[i].Label, bArmed, SandboxCyan, SandboxPale);
     }
-    DrawBtn(CoverButtonBounds(7), FString::Printf(TEXT("Face: %s"), Controller.GetSandboxWallOrientationLabel()),
+    DrawBtn(FBox2D(FVector2D(126,226), FVector2D(223,246)), FString::Printf(TEXT("Face: %s"), Controller.GetSandboxWallOrientationLabel()),
         false, SandboxCyan, SandboxPale);
 
     Text(Controller.IsSandboxPlacingConcealment() ? TEXT("CLICK GROUND: CONCEAL") : TEXT("CONCEALMENT (5 TYPES)"),
-        {24.0, 317.0}, Controller.IsSandboxPlacingConcealment() ? ConcealGreen : SandboxMuted, 0.84f);
+        {24.0, 341.0}, Controller.IsSandboxPlacingConcealment() ? ConcealGreen : SandboxMuted, 0.84f);
     for (int32 i = 0; i < UE_ARRAY_COUNT(ConcealOptions); ++i)
     {
         const bool bArmed = Controller.IsSandboxPlacingConcealment() && Controller.GetSandboxConcealmentType() == ConcealOptions[i].Type;
@@ -676,6 +933,7 @@ void ARiverfrontHUD::DrawSandboxControls(const ARiverfrontController& Controller
             {
                 switch (Controller.GetSandboxCoverType())
                 {
+                case ERiverfrontCoverType::AfghanHouse: Len = Thick = 12.4; break;
                 case ERiverfrontCoverType::JerseyWall: Len = 6.4; Thick = 0.78; break;
                 case ERiverfrontCoverType::SandbagEmplacement: Len = 5.4; Thick = 1.40; break;
                 case ERiverfrontCoverType::HescoBastion: Len = 6.0; Thick = 1.18; break;

@@ -654,12 +654,37 @@ def sym_opfor_technical(x: float, y: float) -> float:
     return _union(body, _sub(tires, hubs)) * 0.86
 
 
+def sym_us_sniper_team(x: float, y: float) -> float:
+    """Crisp centered mil-dot tactical sniper scope reticle cleanly framed inside US shield."""
+    cy = 0.51
+    ring = abs(sd_circle(x, y, 0.50, cy, 0.175)) - 0.020
+    tick_t = sd_segment(x, y, 0.50, cy - 0.235, 0.50, cy - 0.095, 0.017)
+    tick_b = sd_segment(x, y, 0.50, cy + 0.095, 0.50, cy + 0.235, 0.017)
+    tick_l = sd_segment(x, y, 0.265, cy, 0.405, cy, 0.017)
+    tick_r = sd_segment(x, y, 0.595, cy, 0.735, cy, 0.017)
+    dot = sd_circle(x, y, 0.50, cy, 0.028)
+    return _union(ring, tick_t, tick_b, tick_l, tick_r, dot)
+
+
+def sym_opfor_sniper_team(x: float, y: float) -> float:
+    """Bold PSO-1 Dragunov chevron reticle cleanly centered inside OPFOR diamond."""
+    cy = 0.51
+    ring = abs(sd_circle(x, y, 0.50, cy, 0.165)) - 0.020
+    tick_l = sd_segment(x, y, 0.275, cy, 0.405, cy, 0.017)
+    tick_r = sd_segment(x, y, 0.595, cy, 0.725, cy, 0.017)
+    tick_b = sd_segment(x, y, 0.50, cy + 0.085, 0.50, cy + 0.220, 0.017)
+    chev_l = sd_segment(x, y, 0.445, cy + 0.042, 0.50, cy - 0.018, 0.018)
+    chev_r = sd_segment(x, y, 0.555, cy + 0.042, 0.50, cy - 0.018, 0.018)
+    return _union(ring, tick_l, tick_r, tick_b, chev_l, chev_r)
+
+
 # =============================================================================
 # Badge Renderer (Multi-layered metallic bevel, shadow, crest, icon)
 # =============================================================================
 
 ICON_SPECS: List[Tuple[str, str, Callable[[float, float], float]]] = [
     ("US_Infantry", "US", sym_us_infantry),
+    ("US_SniperTeam", "US", sym_us_sniper_team),
     ("US_Armor", "US", sym_us_armor),
     ("US_Humvee", "US", sym_us_humvee),
     ("US_Mortar", "US", sym_us_mortar),
@@ -667,6 +692,7 @@ ICON_SPECS: List[Tuple[str, str, Callable[[float, float], float]]] = [
     ("US_Casevac", "US_MED", sym_us_casevac),
     ("US_Apache", "US", sym_us_apache),
     ("OPFOR_Infantry", "OPFOR", sym_opfor_infantry),
+    ("OPFOR_SniperTeam", "OPFOR", sym_opfor_sniper_team),
     ("OPFOR_Armor", "OPFOR", sym_opfor_armor),
     ("OPFOR_DShK", "OPFOR", sym_opfor_dshk),
     ("OPFOR_Technical", "OPFOR", sym_opfor_technical),

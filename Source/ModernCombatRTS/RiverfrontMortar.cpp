@@ -2,362 +2,614 @@
 
 #include "AudioMixerBlueprintLibrary.h"
 #include "Engine/World.h"
-#include "Sound/SoundAttenuation.h"
 #include "Kismet/GameplayStatics.h"
 #include "RiverfrontEnvironment.h"
 #include "RiverfrontUnit.h"
+#include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 
 namespace
 {
-// These are map balance settings and animation timings for Riverfront.
-constexpr double Metre = 100.0;
-constexpr double SpotterReach = 48.0;
-constexpr double MortarMapReach = 89.0;
-constexpr double RequestDelay = 1.10;
-constexpr double FollowDistance = 5.7;
+constexpr double MortarCentimetresPerMetre = 100.0;
+constexpr double MortarInitialLaySec = 1.10;
+constexpr double MortarRelayCooldownSec = 3.0;
+constexpr int32 MortarRoundDamage = 34;
 }
 
-void ARiverfrontController::MortarGeneral() { SelectMortarMode(ERiverfrontMortarMode::General); }
-void ARiverfrontController::MortarDirect() { SelectMortarMode(ERiverfrontMortarMode::Direct); }
-void ARiverfrontController::MortarAttached() { SelectMortarMode(ERiverfrontMortarMode::Attached); }
-
-void ARiverfrontController::SelectMortarMode(ERiverfrontMortarMode Mode)
+ARiverfrontUnit* ARiverfrontController::ResolveActiveMortar(const ARiverfrontUnit* Preferred) const
 {
-    if (bOperational || bEncounterEnded || !MortarSection || Selected != MortarSection || !Selected->IsAlive() || Mode == MortarMode)
+    if (Preferred && Preferred->IsAlive() && Preferred->IsMortar())
     {
-        return;
+        return const_cast<ARiverfrontUnit*>(Preferred);
     }
-    const bool bNowAttached = Mode == ERiverfrontMortarMode::Attached;
-    if (!bNowAttached && MortarSection->IsMortarSplit() &&
-        !MortarSection->OrderMove(MortarSection->GetMortarRallyPoint()))
+    if (Selected && Selected->IsAlive() && Selected->IsMortar())
     {
-        Notice = TEXT("No route back to the reserve. Move the team closer and try again.");
-        return;
+        return Selected.Get();
     }
-    MortarMode = Mode;
-    CancelMortarMission();
-    if (bNowAttached)
+    if (MortarSection && MortarSection->IsAlive() && MortarSection->IsMortar())
     {
-        MortarSection->StopOrders();
-        MortarSection->SetMortarAttached(true);
+        return MortarSection.Get();
     }
-    if (Mode == ERiverfrontMortarMode::General)
-    {
-        MortarSupportSquad.Reset();
-    }
-    NextMortarFollowAt = 0.0;
-    Notice.Reset();
-    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_MODE mode=%d"), static_cast<int32>(Mode));
-}
-
-bool ARiverfrontController::AssignMortarSupport(ARiverfrontUnit& Squad)
-{
-    if (MortarMode == ERiverfrontMortarMode::General || !Squad.IsInfantry() ||
-        !Squad.IsAlive() || Squad.GetSide() != MortarSection->GetSide())
-    {
-        return false;
-    }
-    CancelMortarMission();
-    MortarSupportSquad = &Squad;
-    if (MortarMode == ERiverfrontMortarMode::Attached)
-    {
-        MortarSection->StopOrders();
-    }
-    NextMortarFollowAt = 0.0;
-    Notice.Reset();
-    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_ASSIGN squad=%s"), *Squad.GetCallsign());
-    return true;
-}
-
-ARiverfrontUnit* ARiverfrontController::FindMortarObserver(FVector2D Point, const ARiverfrontUnit* Requester) const
-{
-    ARiverfrontUnit* Best = nullptr;
-    double MaxDistance = FMath::Square(SpotterReach);
     for (ARiverfrontUnit* Unit : Units)
     {
-        if ((Requester && Unit != Requester) || !Unit->IsInfantry() || !Unit->IsAlive() || Unit->GetSide() != MortarSection->GetSide() ||
-            (MortarMode != ERiverfrontMortarMode::General && Unit != MortarSupportSquad.Get()))
+        if (Unit && Unit->IsAlive() && Unit->IsMortar() && Unit->GetSide() == ERiverfrontSide::Allied)
         {
-            continue;
-        }
-        const double Distance = FVector2D::DistSquared(Unit->GetGroundPosition(), Point);
-        if (Distance <= MaxDistance && Environment->HasClearShot(Unit->GetGroundPosition(), Point))
-        {
-            MaxDistance = Distance;
-            Best = Unit;
+            return Unit;
         }
     }
-    return Best;
+    return nullptr;
 }
 
-bool ARiverfrontController::HasFriendlyAtMortarPoint(FVector2D Point) const
+bool ARiverfrontController::HasFriendlyInMortarZone(FVector2D Point, double Radius) const
 {
-    const bool bReserveNearby = MortarSection->IsMortarSplit() &&
-        FVector2D::DistSquared(MortarSection->GetMortarRallyPoint(), Point) <= FMath::Square(RiverfrontMortarMarkedRadius);
-    return bReserveNearby || Units.ContainsByPredicate([this, Point](const ARiverfrontUnit* Unit)
+    const ARiverfrontUnit* Mortar = ResolveActiveMortar();
+    const ERiverfrontSide Side = Mortar ? Mortar->GetSide() : ERiverfrontSide::Allied;
+    const double RadiusSq = FMath::Square(Radius);
+    return Units.ContainsByPredicate([Side, Point, RadiusSq](const ARiverfrontUnit* Unit)
     {
-        return Unit->IsAlive() && Unit->GetSide() == MortarSection->GetSide() &&
-            FVector2D::DistSquared(Unit->GetGroundPosition(), Point) <= FMath::Square(RiverfrontMortarMarkedRadius);
+        return Unit && Unit->IsAlive() && !Unit->IsEmbarked() && !Unit->IsAircraft()
+            && Unit->GetSide() == Side
+            && FVector2D::DistSquared(Unit->GetGroundPosition(), Point) <= RadiusSq;
     });
 }
 
-bool ARiverfrontController::RequestMortarFire(FVector2D Point, const ARiverfrontUnit* Requester)
+void ARiverfrontController::ToggleSelectedMortarDeploy()
 {
-    if (!MortarSection || !MortarSection->IsAlive() || bOperational || bEncounterEnded)
+    if (bOperational || bEncounterEnded || !Selected || !Selected->IsMortar())
     {
-        if (Requester)
-        {
-            Notice = TEXT("Mortar support is unavailable.");
-        }
-        return false;
+        return;
     }
-    const double Now = GetWorld()->GetTimeSeconds();
-    const ARiverfrontUnit* Supported = MortarSupportSquad.Get();
+    bMortarAreaOrderMode = false;
+    bMortarTargetedOrderMode = false;
+    CancelMortarMission();
+    FString DeployMsg;
+    if (Selected->ToggleMortarDeploy(GetWorld()->GetTimeSeconds(), DeployMsg))
+    {
+        Notice = DeployMsg;
+    }
+}
+
+void ARiverfrontController::ToggleMortarAreaOrderMode()
+{
+    if (bOperational || bEncounterEnded || !Selected || !Selected->IsMortar())
+    {
+        bMortarAreaOrderMode = false;
+        return;
+    }
+    if (bMortarAreaOrderMode)
+    {
+        bMortarAreaOrderMode = false;
+        Notice.Reset();
+        return;
+    }
+    if (!Selected->IsMortarDeployed())
+    {
+        Notice = Selected->GetMortarDeployState() == EMortarDeployState::Deploying
+            ? FString::Printf(TEXT("Mortars deploying (%.0fs left) — wait until tubes are ready."), Selected->GetMortarTransitionRemainingSec())
+            : TEXT("Mortars are packed — click [U] Deploy (20s) before calling fire.");
+        return;
+    }
     if (MortarAmmo <= 0)
     {
         Notice = TEXT("Mortar section is out of rounds.");
+        return;
     }
-    else if (MortarMission.Id != 0 || Now < MortarNextRequestAt || Now < MortarRadioTail ||
-        PendingGrenades.ContainsByPredicate([](const FRiverfrontPendingGrenade& Round)
-        {
-            return Round.Kind == ERiverfrontShotKind::Mortar;
-        }))
+    bSandboxPlacing = false;
+    bSandboxPlacingWall = false;
+    bSandboxPlacingConcealment = false;
+    bBoundOrderMode = false;
+    bFragOrderMode = false;
+    bSmokeOrderMode = false;
+    bSuppressOrderMode = false;
+    bAT4OrderMode = false;
+    bCASZoneOrderMode = false;
+    bMortarTargetedOrderMode = false;
+    bMortarAreaOrderMode = true;
+    Notice = FString::Printf(
+        TEXT("Mortar Area Fire (%.0f-%.0fm range, %.0fm dispersion, %d rds) — click target area or suspected location (RMB/Esc cancels)"),
+        RiverfrontMortarMinRange, RiverfrontMortarMaxRange, RiverfrontMortarAreaDispersion, RiverfrontMortarAreaRounds);
+}
+
+void ARiverfrontController::ToggleMortarTargetedOrderMode()
+{
+    if (bOperational || bEncounterEnded || !Selected || !Selected->IsMortar())
     {
-        Notice = TEXT("Mortar section is still cycling.");
+        bMortarTargetedOrderMode = false;
+        return;
     }
-    else if (MortarMode != ERiverfrontMortarMode::General && (!Supported || !Supported->IsAlive()))
+    if (bMortarTargetedOrderMode)
     {
-        Notice = TEXT("Right-click a friendly infantry squad to assign support.");
-    }
-    else if (MortarMode != ERiverfrontMortarMode::General && Requester && Requester != Supported)
-    {
-        Notice = FString::Printf(TEXT("Mortar support is assigned to %s."), *Supported->GetCallsign());
-    }
-    else if (MortarMode != ERiverfrontMortarMode::Attached && MortarSection->IsMortarSplit())
-    {
-        Notice = TEXT("Wait for the teams to regroup.");
-    }
-    else if (!MortarSection->IsMortarReady(Now) ||
-        (MortarMode == ERiverfrontMortarMode::Attached &&
-            FVector2D::DistSquared(MortarSection->GetGroundPosition(), Supported->GetGroundPosition()) > FMath::Square(FollowDistance)))
-    {
-        Notice = TEXT("Wait for the mortar team to set up.");
-    }
-    else if (!Environment->CanMoveTo(Point, 0.0f) ||
-        FVector2D::DistSquared(MortarSection->GetGroundPosition(), Point) > FMath::Square(MortarMapReach))
-    {
-        Notice = TEXT("Choose a ground point inside the section's game range.");
-    }
-    else if (HasFriendlyAtMortarPoint(Point))
-    {
-        Notice = TEXT("Fire request blocked. Friendly unit near the marker.");
-    }
-    else if (ARiverfrontUnit* Observer = FindMortarObserver(Point, Requester))
-    {
-        MortarMission = {Observer, Point, Now + RequestDelay,
-            FMath::Min(MortarAmmo, MortarMode == ERiverfrontMortarMode::Attached ? 1 : 2), 0, Requester != nullptr};
-        MortarMission.Id = ++NextMortarMissionId;
-        QueueMortarRadio(EMortarRadioEvent::Request, Observer, Now);
-        MortarMission.NextLaunchAt = FMath::Max(MortarMission.NextLaunchAt,
-            QueueMortarRadio(EMortarRadioEvent::Confirm, nullptr, Now));
+        bMortarTargetedOrderMode = false;
         Notice.Reset();
-        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_REQUEST mode=%d observer=%s rounds=%d"),
-            static_cast<int32>(MortarMode), *Observer->GetCallsign(), MortarMission.RoundsRemaining);
-        return true;
+        return;
     }
-    else
+    if (!Selected->IsMortarDeployed())
     {
-        Notice = TEXT("No eligible friendly squad can see that point.");
+        Notice = Selected->GetMortarDeployState() == EMortarDeployState::Deploying
+            ? FString::Printf(TEXT("Mortars deploying (%.0fs left) — wait until tubes are ready."), Selected->GetMortarTransitionRemainingSec())
+            : TEXT("Mortars are packed — click [U] Deploy (20s) before calling fire.");
+        return;
     }
-    return false;
+    if (MortarAmmo <= 0)
+    {
+        Notice = TEXT("Mortar section is out of rounds.");
+        return;
+    }
+    bSandboxPlacing = false;
+    bSandboxPlacingWall = false;
+    bSandboxPlacingConcealment = false;
+    bBoundOrderMode = false;
+    bFragOrderMode = false;
+    bSmokeOrderMode = false;
+    bSuppressOrderMode = false;
+    bAT4OrderMode = false;
+    bCASZoneOrderMode = false;
+    bMortarAreaOrderMode = false;
+    bMortarTargetedOrderMode = true;
+    Notice = FString::Printf(
+        TEXT("Mortar Targeted Area (%.0f-%.0fm range, %.0fm tight dispersion, %d rds) — click exact position (RMB/Esc cancels)"),
+        RiverfrontMortarMinRange, RiverfrontMortarMaxRange, RiverfrontMortarTargetedDispersion, RiverfrontMortarTargetedRounds);
+}
+
+bool ARiverfrontController::RequestMortarFire(FVector2D Point, ERiverfrontMortarFireKind FireKind,
+    ARiverfrontUnit* TargetUnit, const ARiverfrontUnit* Requester)
+{
+    bMortarAreaOrderMode = false;
+    bMortarTargetedOrderMode = false;
+    ARiverfrontUnit* Mortar = ResolveActiveMortar();
+    if (!Mortar || bOperational || bEncounterEnded || !Environment)
+    {
+        Notice = TEXT("Mortar support is unavailable.");
+        return false;
+    }
+    MortarSection = Mortar;
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (!Mortar->IsMortarDeployed())
+    {
+        if (Mortar->GetMortarDeployState() == EMortarDeployState::Deploying)
+        {
+            Notice = FString::Printf(TEXT("Mortar deploying (%.0fs left) — wait until tubes are set."), Mortar->GetMortarTransitionRemainingSec());
+        }
+        else if (Mortar->GetMortarDeployState() == EMortarDeployState::Undeploying)
+        {
+            Notice = FString::Printf(TEXT("Mortar undeploying (%.0fs left) — click [U] Deploy to re-establish pit."), Mortar->GetMortarTransitionRemainingSec());
+        }
+        else
+        {
+            Notice = TEXT("Mortar is packed for transport — click [U] Deploy (20s) to fire.");
+        }
+        return false;
+    }
+    if (MortarAmmo <= 0)
+    {
+        Notice = TEXT("Mortar section is out of rounds.");
+        return false;
+    }
+    if (MortarMission.Phase != EMortarMissionPhase::Idle || Now < MortarNextRequestAt)
+    {
+        Notice = TEXT("Mortar section is executing a fire mission — wait for tubes to clear.");
+        return false;
+    }
+    if (!Environment->GetPlayableBounds().IsInside(Point))
+    {
+        Notice = TEXT("Target point is outside the playable valley.");
+        return false;
+    }
+    const double DistM = FVector2D::Distance(Mortar->GetGroundPosition(), Point) * RiverfrontTacticalMetresPerUnit;
+    if (DistM < RiverfrontMortarMinRange)
+    {
+        Notice = FString::Printf(TEXT("Target too close for mortar arc (%.0fm < %.0fm min)."), DistM, RiverfrontMortarMinRange);
+        return false;
+    }
+    if (DistM > RiverfrontMortarMaxRange)
+    {
+        Notice = FString::Printf(TEXT("Target out of mortar range (%.0fm > %.0fm max)."), DistM, RiverfrontMortarMaxRange);
+        return false;
+    }
+
+    const bool bWideArea = (FireKind == ERiverfrontMortarFireKind::AreaFire);
+    const double DispersionM = bWideArea ? RiverfrontMortarAreaDispersion : RiverfrontMortarTargetedDispersion;
+    const int32 DesiredRounds = bWideArea ? RiverfrontMortarAreaRounds : RiverfrontMortarTargetedRounds;
+    const int32 SalvoRounds = FMath::Min(MortarAmmo, DesiredRounds);
+
+    // Select one of the 10 full 6-element Call-for-Fire dialogues (Viper 6 <-> Steel Rain)
+    const int32 DialogueIndex = SelectNextMortarDialogue();
+    ClearQueuedMortarRadio(Now);
+    QueueMortarRadioEvent(EMortarRadioEvent::ObsID, DialogueIndex, Now);
+    QueueMortarRadioEvent(EMortarRadioEvent::FdcID, DialogueIndex, Now);
+    QueueMortarRadioEvent(EMortarRadioEvent::ObsGrid, DialogueIndex, Now);
+    QueueMortarRadioEvent(EMortarRadioEvent::FdcGrid, DialogueIndex, Now);
+    QueueMortarRadioEvent(EMortarRadioEvent::ObsDesc, DialogueIndex, Now);
+    QueueMortarRadioEvent(EMortarRadioEvent::FdcDesc, DialogueIndex, Now);
+    QueueMortarRadioEvent(EMortarRadioEvent::FdcMTO, DialogueIndex, Now);
+    const double MtoDoneAt = QueueMortarRadioEvent(EMortarRadioEvent::ObsMTO, DialogueIndex, Now);
+
+    const int32 LeadTube = FMath::RandBool() ? 0 : 1;
+    const int32 TrailTube = 1 - LeadTube;
+
+    MortarMission = {};
+    MortarMission.TargetUnit = (FireKind == ERiverfrontMortarFireKind::Unit) ? TargetUnit : nullptr;
+    MortarMission.Point = Point;
+    MortarMission.FireKind = FireKind;
+    MortarMission.Phase = EMortarMissionPhase::CallForFire;
+    MortarMission.DispersionRadius = DispersionM;
+    MortarMission.DialogueIndex = DialogueIndex;
+    MortarMission.TubeNextFireAt[LeadTube] = MtoDoneAt + 0.25;
+    MortarMission.TubeNextFireAt[TrailTube] = MortarMission.TubeNextFireAt[LeadTube] + 999.0; // Holds until FFE after adjustment impact
+    MortarMission.LastAnyTubeFiredAt = Now - RiverfrontMortarMinTubeStagger;
+    MortarMission.RoundsRemaining = SalvoRounds;
+    MortarMission.RoundsTotal = SalvoRounds;
+    MortarMission.RoundsFired = 0;
+    MortarMission.Id = ++NextMortarMissionId;
+
+    const bool bDangerClose = HasFriendlyInMortarZone(Point, DispersionM + 2.0);
+    const TCHAR* KindLabel = (FireKind == ERiverfrontMortarFireKind::Unit) ? TEXT("UNIT BARRAGE")
+        : (bWideArea ? TEXT("AREA FIRE") : TEXT("TARGETED AREA"));
+    Notice = bDangerClose
+        ? FString::Printf(TEXT("DANGER CLOSE! Call for Fire (%s, %d rds, %.0fm spread, %.0fm range) — friendlies near zone!"),
+            KindLabel, SalvoRounds, DispersionM, DistM)
+        : FString::Printf(TEXT("Call for Fire initiated (%s, %d rds, %.0fm range) — Viper 6 transmitting coordinates to Steel Rain."),
+            KindLabel, SalvoRounds, DistM);
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_REQUEST kind=%d cff=M%02d rounds=%d dist=%.0fm spread=%.1fm x=%.1f y=%.1f"),
+        static_cast<int32>(FireKind), DialogueIndex + 1, SalvoRounds, DistM, DispersionM, Point.X, Point.Y);
+    return true;
 }
 
 void ARiverfrontController::CancelMortarMission()
 {
-    if (MortarMission.Id == 0)
+    if (MortarMission.Id == 0 && MortarMission.Phase == EMortarMissionPhase::Idle)
     {
         return;
     }
     const double Now = GetWorld()->GetTimeSeconds();
+    const int32 ActiveDialogue = MortarMission.DialogueIndex;
+    const bool bWasActive = (MortarMission.Phase != EMortarMissionPhase::Idle);
     ClearQueuedMortarRadio(Now);
-    QueueMortarRadio(EMortarRadioEvent::Cancel, nullptr, Now);
-    MortarMission.Id = 0;
-    MortarMission.RoundsRemaining = 0;
-    MortarMission.bAwaitingImpact = false;
+    if (bWasActive)
+    {
+        QueueMortarRadioEvent(EMortarRadioEvent::Cancel, ActiveDialogue, Now);
+    }
+    MortarMission = {};
 }
 
 void ARiverfrontController::UpdateMortarMission(double Now)
 {
-    if (!MortarSection || !MortarSection->IsAlive())
+    ARiverfrontUnit* Mortar = ResolveActiveMortar();
+    if (!Mortar)
     {
         CancelMortarMission();
         return;
     }
-    const ARiverfrontUnit* Supported = MortarSupportSquad.Get();
-    if (MortarMode != ERiverfrontMortarMode::Attached && MortarSection->IsMortarSplit() &&
-        !MortarSection->IsMoving() && FVector2D::DistSquared(MortarSection->GetGroundPosition(),
-            MortarSection->GetMortarRallyPoint()) <= FMath::Square(1.8))
+    MortarSection = Mortar;
+    if (MortarMission.Phase == EMortarMissionPhase::Idle)
     {
-        MortarSection->SetMortarAttached(false);
-        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_REGROUPED"));
+        return;
     }
-    if (MortarMode == ERiverfrontMortarMode::Attached && Supported && Supported->IsAlive() &&
-        Now >= NextMortarFollowAt && FVector2D::DistSquared(MortarSection->GetGroundPosition(), Supported->GetGroundPosition()) >
-            FMath::Square(FollowDistance))
+    if (!Mortar->IsMortarReady(Now))
     {
-        NextMortarFollowAt = Now + .65;
-        const FVector Forward = Supported->GetActorForwardVector();
-        const FVector2D Destination = Supported->GetGroundPosition() - FVector2D(Forward.X, Forward.Y) * 3.5;
-        if (!MortarSection->IsMoving() || FVector2D::DistSquared(MortarSection->GetDestination(), Destination) > FMath::Square(2.0))
+        CancelMortarMission();
+        return;
+    }
+
+    // Track updated unit position while target is visible / fresh
+    ARiverfrontUnit* TargetUnit = MortarMission.TargetUnit.Get();
+    if (TargetUnit && TargetUnit->IsAlive() && !TargetUnit->IsEmbarked())
+    {
+        const FRiverfrontIntelContact* Contact = EnemyIntel.Find(TargetUnit);
+        if (!bFogOfWarEnabled || !Contact || Contact->State == ERiverfrontContact::Spotted)
         {
-            CancelMortarMission();
-            if (!MortarSection->OrderMove(Destination) && !MortarSection->IsMoving())
+            MortarMission.Point = TargetUnit->GetGroundPosition();
+        }
+        else if (Contact->IsFresh(Now))
+        {
+            MortarMission.Point = Contact->LastKnownPos;
+        }
+    }
+
+    // Phase 1 -> 2: MTO complete, launch 1 spotting/adjustment round and announce "Shot"
+    if (MortarMission.Phase == EMortarMissionPhase::CallForFire)
+    {
+        const int32 LeadTube = (MortarMission.TubeNextFireAt[0] <= MortarMission.TubeNextFireAt[1]) ? 0 : 1;
+        if (Now < MortarMission.TubeNextFireAt[LeadTube])
+        {
+            return;
+        }
+        const bool bIsAdjustRound = (MortarMission.RoundsRemaining > 1);
+        const double AdjustMinSpread = bIsAdjustRound ? 6.0 : 0.0;
+        const double AdjustMaxSpread = bIsAdjustRound ? FMath::Max(MortarMission.DispersionRadius, 11.0) : MortarMission.DispersionRadius;
+        const double FlightSec = LaunchMortarRound(*Mortar, MortarMission.Point, AdjustMaxSpread, TargetUnit, LeadTube, Now, AdjustMinSpread);
+        Mortar->RecordMortarTubeShot(LeadTube, Now);
+        MortarMission.LastAnyTubeFiredAt = Now;
+        ++MortarMission.RoundsFired;
+        --MortarMission.RoundsRemaining;
+        MortarAmmo = FMath::Max(0, MortarAmmo - 1);
+        bOppositionAlerted = true;
+        MortarMission.AdjustmentImpactAt = Now + FlightSec;
+        MortarMission.Phase = bIsAdjustRound ? EMortarMissionPhase::AdjustmentInFlight : EMortarMissionPhase::AwaitingImpact;
+
+        QueueMortarRadioEvent(EMortarRadioEvent::FdcShot, MortarMission.DialogueIndex, Now + 0.05);
+        QueueMortarRadioEvent(EMortarRadioEvent::ObsShot, MortarMission.DialogueIndex, Now + 0.05);
+        if (!bIsAdjustRound)
+        {
+            MortarNextRequestAt = Now + MortarRelayCooldownSec;
+        }
+        return;
+    }
+
+    // Phase 2: Adjustment round in flight — call "Splash" shortly before impact
+    if (MortarMission.Phase == EMortarMissionPhase::AdjustmentInFlight)
+    {
+        if (!MortarMission.bAdjustSplashAnnounced && Now >= MortarMission.AdjustmentImpactAt - 2.6 && Now >= MortarRadioTail - 0.15)
+        {
+            MortarMission.bAdjustSplashAnnounced = true;
+            QueueMortarRadioEvent(EMortarRadioEvent::FdcSplash, MortarMission.DialogueIndex, Now);
+            QueueMortarRadioEvent(EMortarRadioEvent::ObsSplash, MortarMission.DialogueIndex, Now);
+        }
+        return;
+    }
+
+    // Phase 3 -> 4: Correction & FFE radio complete, transition into staggered 2-tube Fire for Effect
+    if (MortarMission.Phase == EMortarMissionPhase::AdjustingFFE)
+    {
+        if (Now < FMath::Min(MortarMission.TubeNextFireAt[0], MortarMission.TubeNextFireAt[1]))
+        {
+            return;
+        }
+        MortarMission.Phase = EMortarMissionPhase::FireForEffect;
+    }
+
+    // Call FFE "Splash" ahead of the first FFE salvo round impact (or single-round adjustment impact)
+    if (!MortarMission.bFFEShotAnnounced && MortarMission.Phase == EMortarMissionPhase::AwaitingImpact
+        && !MortarMission.bAdjustSplashAnnounced && Now >= MortarMission.AdjustmentImpactAt - 2.6 && Now >= MortarRadioTail - 0.15)
+    {
+        MortarMission.bAdjustSplashAnnounced = true;
+        QueueMortarRadioEvent(EMortarRadioEvent::FdcSplash, MortarMission.DialogueIndex, Now);
+        QueueMortarRadioEvent(EMortarRadioEvent::ObsSplash, MortarMission.DialogueIndex, Now);
+    }
+    if (MortarMission.bFFEShotAnnounced && !MortarMission.bFFESplashAnnounced
+        && Now >= MortarMission.FirstFFEImpactAt - 2.6 && Now >= MortarRadioTail - 0.15)
+    {
+        MortarMission.bFFESplashAnnounced = true;
+        QueueMortarRadioEvent(EMortarRadioEvent::FdcSplash, MortarMission.DialogueIndex, Now);
+        QueueMortarRadioEvent(EMortarRadioEvent::ObsSplash, MortarMission.DialogueIndex, Now);
+    }
+
+    if (MortarMission.Phase == EMortarMissionPhase::AwaitingImpact && MortarMission.RoundsRemaining <= 0)
+    {
+        const uint32 ActiveId = MortarMission.Id;
+        const bool bAnyStillInFlight = PendingGrenades.ContainsByPredicate([ActiveId](const FRiverfrontPendingGrenade& Round)
+        {
+            return Round.Kind == ERiverfrontShotKind::Mortar && Round.MortarMissionId == ActiveId;
+        });
+        if (!bAnyStillInFlight)
+        {
+            QueueMortarRadioEvent(EMortarRadioEvent::ObsEOM, MortarMission.DialogueIndex, Now + 0.35);
+            QueueMortarRadioEvent(EMortarRadioEvent::FdcEOM, MortarMission.DialogueIndex, Now + 0.35);
+            MortarMission.Id = 0;
+            MortarMission.Phase = EMortarMissionPhase::Idle;
+        }
+        return;
+    }
+
+    if (MortarMission.Phase != EMortarMissionPhase::FireForEffect || MortarMission.RoundsRemaining <= 0)
+    {
+        return;
+    }
+    if ((Now - MortarMission.LastAnyTubeFiredAt) < RiverfrontMortarMinTubeStagger)
+    {
+        return;
+    }
+
+    // Independent 2-tube staggered Fire for Effect cadence (4-8s per tube, >=1.35s tube separation)
+    int32 ReadyTube = INDEX_NONE;
+    for (int32 Tube = 0; Tube < 2; ++Tube)
+    {
+        if (Now >= MortarMission.TubeNextFireAt[Tube])
+        {
+            if (ReadyTube == INDEX_NONE || MortarMission.TubeNextFireAt[Tube] < MortarMission.TubeNextFireAt[ReadyTube])
             {
-                MortarSection->OrderMove(Supported->GetGroundPosition());
+                ReadyTube = Tube;
             }
         }
     }
-    if (MortarMission.RoundsRemaining <= 0 || MortarMission.bAwaitingImpact ||
-        Now < MortarMission.NextLaunchAt || Now < MortarRadioUntil)
+    if (ReadyTube == INDEX_NONE)
     {
         return;
     }
-    ARiverfrontUnit* Observer = MortarMission.bLockObserver && !MortarMission.Observer.IsValid()
-        ? nullptr : FindMortarObserver(MortarMission.Point, MortarMission.bLockObserver ? MortarMission.Observer.Get() : nullptr);
-    if (!MortarSection->IsMortarReady(Now) || !Observer || HasFriendlyAtMortarPoint(MortarMission.Point))
+
+    const int32 OtherTube = 1 - ReadyTube;
+    const double FlightSec = LaunchMortarRound(*Mortar, MortarMission.Point, MortarMission.DispersionRadius, TargetUnit, ReadyTube, Now);
+    Mortar->RecordMortarTubeShot(ReadyTube, Now);
+    MortarMission.LastAnyTubeFiredAt = Now;
+    MortarMission.TubeNextFireAt[ReadyTube] = ComputeNextMortarTubeFireTime(Now, MortarMission.TubeNextFireAt[OtherTube], FMath::FRand());
+    if (MortarMission.TubeNextFireAt[OtherTube] < Now + RiverfrontMortarMinTubeStagger)
     {
-        CancelMortarMission();
-        if (Selected == MortarSection)
-        {
-            Notice = TEXT("Fire request cancelled. Spotter, setup, or safety changed.");
-        }
-        return;
+        MortarMission.TubeNextFireAt[OtherTube] = Now + RiverfrontMortarMinTubeStagger + FMath::FRandRange(0.25f, 1.15f);
     }
-    MortarMission.Observer = Observer;
-    LaunchMortarRound(MortarMission.Point, MortarMission.TeamIndex++, Now);
+
+    ++MortarMission.RoundsFired;
     --MortarMission.RoundsRemaining;
-    --MortarAmmo;
-    MortarMission.bAwaitingImpact = true;
-    QueueMortarRadio(EMortarRadioEvent::Away, nullptr, Now + .08);
-    MortarNextRequestAt = Now + 2.2;
+    MortarAmmo = FMath::Max(0, MortarAmmo - 1);
     bOppositionAlerted = true;
+
+    if (!MortarMission.bFFEShotAnnounced)
+    {
+        MortarMission.bFFEShotAnnounced = true;
+        MortarMission.FirstFFEImpactAt = Now + FlightSec;
+        QueueMortarRadioEvent(EMortarRadioEvent::FdcShot, MortarMission.DialogueIndex, Now + 0.05);
+        QueueMortarRadioEvent(EMortarRadioEvent::ObsShot, MortarMission.DialogueIndex, Now + 0.05);
+    }
+
+    if (MortarMission.RoundsRemaining <= 0)
+    {
+        MortarMission.Phase = EMortarMissionPhase::AwaitingImpact;
+        MortarNextRequestAt = Now + MortarRelayCooldownSec;
+    }
 }
 
 void ARiverfrontController::OnMortarImpact(uint32 MissionId, const FVector& Impact, double Now)
 {
+    (void)Impact;
     if (MissionId == 0 || MortarMission.Id != MissionId)
     {
         return;
     }
-    MortarMission.bAwaitingImpact = false;
-    if (MortarMission.RoundsRemaining == 0)
+    // Spotting/adjustment round landed: transmit Element 5 correction & Fire for Effect!
+    if (MortarMission.Phase == EMortarMissionPhase::AdjustmentInFlight && MortarMission.RoundsRemaining > 0)
     {
-        QueueMortarRadio(EMortarRadioEvent::Finish, nullptr, Now + .18);
-        MortarMission.Id = 0;
+        MortarMission.Phase = EMortarMissionPhase::AdjustingFFE;
+        QueueMortarRadioEvent(EMortarRadioEvent::ObsAdjust, MortarMission.DialogueIndex, Now + 0.20);
+        const double FfeStartAt = QueueMortarRadioEvent(EMortarRadioEvent::FdcAdjust, MortarMission.DialogueIndex, Now + 0.20);
+        const int32 LeadTube = FMath::RandBool() ? 0 : 1;
+        const int32 TrailTube = 1 - LeadTube;
+        MortarMission.TubeNextFireAt[LeadTube] = FfeStartAt + 0.25;
+        MortarMission.TubeNextFireAt[TrailTube] = MortarMission.TubeNextFireAt[LeadTube] + FMath::FRandRange(1.85f, 3.45f);
         return;
     }
-    ARiverfrontUnit* Observer = MortarMission.Observer.Get();
-    const FVector2D GroundImpact(Impact.X / Metre, Impact.Y / Metre);
-    if (!Observer || !Observer->IsAlive() || !FindMortarObserver(GroundImpact, Observer))
+
+    const bool bAnyStillInFlight = PendingGrenades.ContainsByPredicate([MissionId](const FRiverfrontPendingGrenade& Round)
     {
-        if (Observer && Observer->IsAlive())
-        {
-            QueueMortarRadio(EMortarRadioEvent::Lost, Observer, Now + .24);
-        }
-        QueueMortarRadio(EMortarRadioEvent::Hold, nullptr, Now + .24);
+        return Round.Kind == ERiverfrontShotKind::Mortar && Round.MortarMissionId == MissionId;
+    });
+    if (MortarMission.RoundsRemaining <= 0 && !bAnyStillInFlight)
+    {
+        // Element 6: End of Mission + BDA readback
+        QueueMortarRadioEvent(EMortarRadioEvent::ObsEOM, MortarMission.DialogueIndex, Now + 0.35);
+        QueueMortarRadioEvent(EMortarRadioEvent::FdcEOM, MortarMission.DialogueIndex, Now + 0.35);
         MortarMission.Id = 0;
-        MortarMission.RoundsRemaining = 0;
-        Notice = TEXT("Mortar support holding. Observer lost sight of the impact.");
-        return;
+        MortarMission.Phase = EMortarMissionPhase::Idle;
     }
-    // This is a fictional accuracy bonus on another round at the same game marker.
-    // A teammate reacts beside the observer. Leave space for the radio reply.
-    USoundBase* Local = PlaySpatialTake(MortarLocalVoices, LastMortarVoice, Observer->GetActorLocation(), .62f, LocalVoiceAttenuation);
-    const double ReplyAt = Now + (Local ? FMath::Max(.24, Local->GetDuration() - .12) : .24);
-    MortarMission.bTightenNext = FVector2D::DistSquared(GroundImpact, MortarMission.Point) > FMath::Square(1.05);
-    QueueMortarRadio(MortarMission.bTightenNext ? EMortarRadioEvent::Adjust : EMortarRadioEvent::Keep, Observer, ReplyAt);
-    MortarMission.NextLaunchAt = QueueMortarRadio(MortarMission.bTightenNext ? EMortarRadioEvent::ConfirmAdjust :
-        EMortarRadioEvent::ConfirmKeep, nullptr, ReplyAt);
 }
 
-void ARiverfrontController::LaunchMortarRound(FVector2D Point, int32 TeamIndex, double Now)
+double ARiverfrontController::LaunchMortarRound(ARiverfrontUnit& Mortar, FVector2D CenterPoint, double DispersionRadius,
+    ARiverfrontUnit* TargetUnit, int32 TeamIndex, double Now, double MinSpreadM)
 {
     const double Angle = FMath::FRand() * 2.0 * UE_PI;
-    const float Spread = FMath::FRandRange(0.55f, RiverfrontMortarMaximumScatter) * (MortarMission.bTightenNext ? .46f : 1.0f);
-    Point += FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * Spread;
-    const FVector Launch = MortarSection->MortarLaunchPoint(TeamIndex);
-    const FVector Impact(Point.X * Metre, Point.Y * Metre, Environment->SurfaceZ(Point) * Metre + 4.0);
-    ShotEffects.Add({Launch, Impact, Now, MortarSection->GetSide(), ERiverfrontShotKind::Mortar});
-    PendingGrenades.Add({MortarSection.Get(), nullptr, Impact, Now + RiverfrontMortarFlight, 12,
+    const double RadialFrac = FMath::Sqrt(FMath::FRand());
+    const double Spread = FMath::Lerp(MinSpreadM, FMath::Max(MinSpreadM, DispersionRadius), RadialFrac);
+    FVector2D Point = CenterPoint + FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * Spread;
+    if (Environment)
+    {
+        const FBox2D Bounds = Environment->GetPlayableBounds();
+        Point.X = FMath::Clamp(Point.X, Bounds.Min.X + 1.0, Bounds.Max.X - 1.0);
+        Point.Y = FMath::Clamp(Point.Y, Bounds.Min.Y + 1.0, Bounds.Max.Y - 1.0);
+    }
+
+    const FVector Launch = Mortar.MortarLaunchPoint(TeamIndex);
+    const double DistM = FVector2D::Distance(Mortar.GetGroundPosition(), Point) * RiverfrontTacticalMetresPerUnit;
+    const double FlightSec = FMath::Clamp(4.8 + DistM / 140.0, 5.00, 8.20);
+    const FVector Impact = Environment->HouseImpact(
+        Launch, FVector(Point, Environment->SurfaceZ(Point) + 0.04) * MortarCentimetresPerMetre, true);
+    ShotEffects.Add({Launch, Impact, Now, Mortar.GetSide(), ERiverfrontShotKind::Mortar, FlightSec});
+    PendingGrenades.Add({&Mortar, TargetUnit, Impact, Now + FlightSec, MortarRoundDamage,
         ERiverfrontShotKind::Mortar, MortarMission.Id});
-    USoundBase* Cue = PlaySpatialTake(MortarLaunchSounds, LastMortarLaunch, Launch, .92f, WeaponAttenuation);
-    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_LAUNCH team=%d x=%.2f y=%.2f ammo=%d cue=%s"),
-        TeamIndex + 1, Point.X, Point.Y, MortarAmmo - 1, *GetNameSafe(Cue));
+    USoundBase* Cue = PlaySpatialTake(MortarLaunchSounds, LastMortarLaunch, Launch, 0.94f, WeaponAttenuation);
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_LAUNCH tube=%d dist=%.0fm flight=%.2fs spread=%.1fm x=%.2f y=%.2f ammo=%d cue=%s"),
+        (TeamIndex % 2) + 1, DistM, FlightSec, Spread, Point.X, Point.Y, FMath::Max(0, MortarAmmo - 1), *GetNameSafe(Cue));
+    return FlightSec;
 }
 
 FString ARiverfrontController::GetMortarDetail() const
 {
-    if (MortarMode == ERiverfrontMortarMode::General)
+    const ARiverfrontUnit* Mortar = ResolveActiveMortar();
+    const TCHAR* StateTag = TEXT("DEPLOYED");
+    if (Mortar)
     {
-        return TEXT("2 TEAMS  /  ANY SPOTTER");
+        switch (Mortar->GetMortarDeployState())
+        {
+        case EMortarDeployState::Undeploying: StateTag = TEXT("PACKING"); break;
+        case EMortarDeployState::Packed: StateTag = TEXT("PACKED (MOBILE)"); break;
+        case EMortarDeployState::Deploying: StateTag = TEXT("DEPLOYING"); break;
+        default: StateTag = TEXT("DEPLOYED"); break;
+        }
     }
-    const ARiverfrontUnit* Squad = MortarSupportSquad.Get();
-    return FString::Printf(TEXT("%s  /  %s"), MortarMode == ERiverfrontMortarMode::Attached ? TEXT("1 TEAM") : TEXT("2 TEAMS"),
-        Squad && Squad->IsAlive() ? *Squad->GetCallsign() : TEXT("RMB A FRIENDLY SQUAD"));
+    return FString::Printf(TEXT("%s   /   2 TUBES (4-8s)   /   %.0f-%.0fm"),
+        StateTag, RiverfrontMortarMinRange, RiverfrontMortarMaxRange);
 }
 
 FString ARiverfrontController::GetMortarStatus() const
 {
     const double Now = GetWorld()->GetTimeSeconds();
-    if (MortarMode != ERiverfrontMortarMode::Attached && MortarSection->IsMortarSplit())
+    const ARiverfrontUnit* Mortar = ResolveActiveMortar();
+    if (!Mortar)
     {
-        return MortarSection->IsMoving() ? TEXT("REGROUPING WITH RESERVE") : TEXT("MOVE TO RESERVE TO REGROUP");
+        return TEXT("MORTAR SECTION DESTROYED");
     }
-    if (!MortarSection->IsMortarReady(Now))
+    if (Mortar->GetMortarDeployState() == EMortarDeployState::Deploying)
     {
-        return MortarSection->IsMoving() ? TEXT("RELOCATING") : TEXT("SETTING UP");
+        return FString::Printf(TEXT("DEPLOYING TUBES — %.0fs REMAINING (%.0f%%)"),
+            Mortar->GetMortarTransitionRemainingSec(), Mortar->GetMortarDeployProgress() * 100.0);
     }
-    if (MortarMission.bAwaitingImpact)
+    if (Mortar->GetMortarDeployState() == EMortarDeployState::Undeploying)
     {
-        return TEXT("ROUND IN FLIGHT");
+        return FString::Printf(TEXT("UNDEPLOYING FOR TRANSPORT — %.0fs REMAINING"),
+            Mortar->GetMortarTransitionRemainingSec());
     }
-    if (MortarMission.RoundsRemaining > 0)
+    if (Mortar->IsMortarPacked())
     {
-        const ARiverfrontUnit* Observer = MortarMission.Observer.Get();
-        return FString::Printf(TEXT("%s  /  %d QUEUED"), Observer ? *Observer->GetCallsign() : TEXT("REQUEST"),
-            MortarMission.RoundsRemaining);
+        return Mortar->IsMoving()
+            ? TEXT("RELOCATING — CREW CARRYING MORTAR PIECES")
+            : TEXT("PACKED FOR TRANSPORT — CLICK [U] DEPLOY (20s) TO FIRE");
+    }
+    if (MortarMission.Phase == EMortarMissionPhase::CallForFire)
+    {
+        const double SecLeft = FMath::Max(0.0, FMath::Min(MortarMission.TubeNextFireAt[0], MortarMission.TubeNextFireAt[1]) - Now);
+        return FString::Printf(TEXT("CALL FOR FIRE — VIPER 6 / STEEL RAIN (%.0fs)"), SecLeft);
+    }
+    if (MortarMission.Phase == EMortarMissionPhase::AdjustmentInFlight)
+    {
+        return TEXT("ADJUSTMENT ROUND IN FLIGHT — OBSERVING SPLASH");
+    }
+    if (MortarMission.Phase == EMortarMissionPhase::AdjustingFFE)
+    {
+        return TEXT("ADJUSTING FIRE — PREPARING FIRE FOR EFFECT");
+    }
+    if (MortarMission.Phase == EMortarMissionPhase::FireForEffect && MortarMission.RoundsRemaining > 0)
+    {
+        const TCHAR* Kind = MortarMission.FireKind == ERiverfrontMortarFireKind::Unit ? TEXT("UNIT BARRAGE")
+            : (MortarMission.FireKind == ERiverfrontMortarFireKind::AreaFire ? TEXT("AREA FIRE") : TEXT("TARGETED AREA"));
+        return FString::Printf(TEXT("FIRE FOR EFFECT (%s)  /  %d ROUNDS REMAINING"), Kind, MortarMission.RoundsRemaining);
     }
     FVector AimPoint;
     if (GetMortarAimPoint(AimPoint))
     {
-        return TEXT("ROUNDS IN FLIGHT");
+        return TEXT("SPLASH INBOUND — ROUNDS IN FLIGHT");
     }
-    return MortarAmmo <= 0 ? TEXT("OUT OF ROUNDS") : (Now < MortarNextRequestAt ? TEXT("CYCLING") : TEXT("READY FOR FIRE REQUEST"));
+    return MortarAmmo <= 0 ? TEXT("OUT OF ROUNDS")
+        : (Now < MortarNextRequestAt ? TEXT("CYCLING TUBES") : TEXT("DEPLOYED — READY FOR FIRE MISSION"));
 }
 
-bool ARiverfrontController::GetMortarAimPoint(FVector& Point) const
+bool ARiverfrontController::GetMortarAimPoint(FVector& Point, double* OutRadius) const
 {
-    if (MortarMission.RoundsRemaining <= 0 && !PendingGrenades.ContainsByPredicate([](const FRiverfrontPendingGrenade& Round)
+    const bool bHasRoundsInFlight = PendingGrenades.ContainsByPredicate([](const FRiverfrontPendingGrenade& Round)
     {
         return Round.Kind == ERiverfrontShotKind::Mortar;
-    }))
+    });
+    if (MortarMission.Phase == EMortarMissionPhase::Idle && !bHasRoundsInFlight)
     {
         return false;
     }
     const FVector2D Ground = MortarMission.Point;
-    Point = FVector(Ground.X, Ground.Y, Environment->SurfaceZ(Ground) + .07) * Metre;
+    Point = FVector(Ground.X, Ground.Y, Environment ? (Environment->SurfaceZ(Ground) + 0.07) : 0.07) * MortarCentimetresPerMetre;
+    if (OutRadius)
+    {
+        *OutRadius = MortarMission.DispersionRadius > 0.1 ? MortarMission.DispersionRadius : RiverfrontMortarTargetedDispersion;
+    }
     return true;
 }
 
 void ARiverfrontController::RunMortarCapture()
 {
-    const double Now = GetWorld()->GetTimeSeconds();
+    ARiverfrontUnit* Mortar = ResolveActiveMortar();
+    if (!Mortar || Units.Num() <= 6)
+    {
+        return;
+    }
     if (CaptureStage == 0)
     {
-        Selected = MortarSection;
+        Selected = Mortar;
         FocusSelected();
-        Zoom = .043;
+        Zoom = 0.043;
         CaptureStage = 1;
     }
     else if (CaptureStage == 1 && CaptureTime >= 1.65)
@@ -365,120 +617,67 @@ void ARiverfrontController::RunMortarCapture()
         Capture(TEXT("mortar-section"));
         CaptureStage = 2;
     }
-    else if (CaptureStage == 2 && CaptureTime >= 1.95)
+    else if (CaptureStage == 2 && CaptureTime >= 2.10)
     {
-        SelectMortarMode(ERiverfrontMortarMode::Direct);
-        AssignMortarSupport(*Units[2]);
-        CaptureStage = 3;
-    }
-    else if (CaptureStage == 3 && CaptureTime >= 2.35)
-    {
-        RequestMortarFire(Units[6]->GetGroundPosition(), Units[1]);
-        Capture(TEXT("mortar-direct-support"));
-        CaptureStage = 4;
-    }
-    else if (CaptureStage == 4 && CaptureTime >= 2.65)
-    {
-        Selected = Units[2];
-        Focus = (MortarSection->GetGroundPosition() + Units[6]->GetGroundPosition()) * .5;
-        Zoom = .42;
+        Focus = (Mortar->GetGroundPosition() + Units[6]->GetGroundPosition()) * 0.5;
+        Zoom = 0.42;
         HighAngle();
-        if (RequestMortarFire(Units[6]->GetGroundPosition(), Selected.Get()))
-        {
-            CaptureStage = 5;
-        }
-    }
-    else if (CaptureStage == 5 && CaptureTime >= 3.10)
-    {
-        Selected = MortarSection;
-        Capture(TEXT("mortar-direct-request"));
-        CaptureStage = 6;
-    }
-    else if (CaptureStage == 6 && MortarMission.Id == 0 && Now >= MortarRadioTail)
-    {
-        SelectMortarMode(ERiverfrontMortarMode::Attached);
-        NextFrameCapture = CaptureTime;
-        CaptureStage = 7;
-    }
-    else if (CaptureStage == 7 && CaptureTime >= NextFrameCapture + 4.95)
-    {
-        Focus = (MortarSection->GetGroundPosition() + MortarSection->GetMortarRallyPoint()) * .5;
-        Zoom = .18;
-        LowAngle();
-        UpdateCamera(0.0f, true);
-        CaptureStage = 8;
-    }
-    else if (CaptureStage == 8 && CaptureTime >= NextFrameCapture + 5.45)
-    {
-        RequestMortarFire(Units[6]->GetGroundPosition(), Units[2]);
-        Capture(TEXT("mortar-attached"));
-        CaptureStage = 9;
-    }
-    else if (CaptureStage == 9 && MortarMission.Id == 0 && Now >= MortarRadioTail)
-    {
-        SelectMortarMode(ERiverfrontMortarMode::General);
-        Focus = (MortarSection->GetMortarRallyPoint() + Units[6]->GetGroundPosition()) * .5;
-        Zoom = .42;
-        HighAngle();
-        CaptureStage = 10;
-    }
-    else if (CaptureStage == 10 && !MortarSection->IsMortarSplit() &&
-        MortarSection->IsMortarReady(GetWorld()->GetTimeSeconds()))
-    {
-        if (RequestMortarFire(Units[6]->GetGroundPosition()))
+        if (RequestMortarFire(Units[6]->GetGroundPosition(), ERiverfrontMortarFireKind::Unit, Units[6]))
         {
             NextFrameCapture = CaptureTime;
-            CaptureStage = 11;
+            CaptureStage = 3;
         }
     }
-    else if (CaptureStage == 11 && CaptureTime >= NextFrameCapture + .50)
+    else if (CaptureStage == 3 && CaptureTime >= NextFrameCapture + 0.50)
     {
-        Capture(TEXT("mortar-general-request"));
-        CaptureStage = 12;
+        Capture(TEXT("mortar-unit-request"));
+        CaptureStage = 4;
     }
-    else if (CaptureStage == 12 && MortarMission.bAwaitingImpact)
+    else if (CaptureStage == 4 && PendingGrenades.ContainsByPredicate([](const FRiverfrontPendingGrenade& R) { return R.Kind == ERiverfrontShotKind::Mortar; }))
     {
         Capture(TEXT("mortar-in-flight"));
-        CaptureStage = 13;
+        CaptureStage = 5;
     }
-    else if (CaptureStage == 13 && MortarMission.TeamIndex == 2 && MortarMission.Id == 0)
+    else if (CaptureStage == 5 && MortarMission.Id == 0)
     {
         Capture(TEXT("mortar-impacts"));
-        CaptureStage = 14;
+        CaptureStage = 6;
     }
 }
 
 void ARiverfrontController::RunMortarRadioCapture()
 {
+    ARiverfrontUnit* Mortar = ResolveActiveMortar();
+    if (!Mortar || Units.Num() <= 6)
+    {
+        return;
+    }
     if (CaptureStage == 0)
     {
         if (FParse::Param(FCommandLine::Get(), TEXT("RiverfrontRecordMix")))
         {
             UAudioMixerBlueprintLibrary::StartRecordingOutput(this, 30.f);
         }
-        Selected = MortarSection;
-        Focus = FMath::Lerp(MortarSection->GetGroundPosition(), Units[6]->GetGroundPosition(), .58);
-        Zoom = .4;
+        Selected = Mortar;
+        Focus = FMath::Lerp(Mortar->GetGroundPosition(), Units[6]->GetGroundPosition(), 0.58);
+        Zoom = 0.4;
         HighAngle();
         CaptureStage = 1;
     }
     else if (CaptureStage == 1 && CaptureTime >= 1.5)
     {
-        if (RequestMortarFire(Units[6]->GetGroundPosition(), Units[2]))
+        if (RequestMortarFire(Units[6]->GetGroundPosition(), ERiverfrontMortarFireKind::AreaFire, nullptr, Units[2]))
         {
             CaptureStage = 2;
         }
     }
-    else if (CaptureStage == 2 && MortarMission.Id == 0 && GetWorld()->GetTimeSeconds() > MortarRadioTail + .6)
+    else if (CaptureStage == 2 && MortarMission.Id == 0 && GetWorld()->GetTimeSeconds() > MortarRadioTail + 0.6)
     {
         if (FParse::Param(FCommandLine::Get(), TEXT("RiverfrontRecordMix")))
         {
             UAudioMixerBlueprintLibrary::StopRecordingOutput(this, EAudioRecordingExportType::WavFile,
                 TEXT("mortar-mission-mix"), CaptureDirectory);
         }
-        if (RequestMortarFire(Units[6]->GetGroundPosition(), Units[2]))
-        {
-            CaptureStage = 3;
-        }
+        CaptureStage = 3;
     }
 }

@@ -4,6 +4,8 @@ The [local archive](../ReferenceArchive/Riverfront/) preserves the original refe
 
 For new models and revisions, see the [reference and revision notes workflow](../AGENTS.md#game-model-references-and-revision-notes).
 
+See the [two-storey Afghan house notes](model-notes/afghan-house.md) and [progressive damage review](../ReferenceArchive/Riverfront/Afghan-house/revision-04/stages.jpg).
+
 The Apache and Taliban DShK team now have [Riverfront game integration and unit decision notes](model-notes/apache-dshk-game-integration.md), with [Apache game captures](../ReferenceArchive/Riverfront/Apache/game-integration-01/README.md) and [DShK game captures](../ReferenceArchive/Riverfront/DShK-M1938/game-integration-01/README.md).
 
 The DShK team's [shadow readability revision](model-notes/dshk-shading.md) has a [matched before/after gallery](../ReferenceArchive/Riverfront/DShK-M1938/shading-review-02/README.md).

@@ -90,10 +90,34 @@
         }
       },
       "handsets_dsp": {
-        "Alpha": [360, 3250, 1760, 1.50, 0.009],
-        "Bravo": [510, 2850, 1330, 1.75, 0.013],
-        "Charlie": [430, 3100, 2020, 1.65, 0.011],
-        "Section": [290, 3550, 1530, 1.22, 0.005]
+        "Alpha": [
+          360,
+          3250,
+          1760,
+          1.5,
+          0.009
+        ],
+        "Bravo": [
+          510,
+          2850,
+          1330,
+          1.75,
+          0.013
+        ],
+        "Charlie": [
+          430,
+          3100,
+          2020,
+          1.65,
+          0.011
+        ],
+        "Section": [
+          290,
+          3550,
+          1530,
+          1.22,
+          0.005
+        ]
       }
     },
     "cqc_qwen_voices": {
@@ -109,6 +133,74 @@
         "VOICE_AFGHAN_A": "36-year-old Afghan Pashtun male mountain fighter speaking English with a thick, heavy Pashto-Afghan accent, harsh rolled Rs, guttural consonants, and a weathered raspy baritone. Screaming with fierce anger and battlefield fury outdoors during close combat. Dry close speech only: no music, no echo, no radio static, no sound effects.",
         "VOICE_AFGHAN_B": "27-year-old Afghan male insurgent speaking English with a strong, thick Afghan Dari-Pashto accent and a rough, strained, intense voice. Snarling and shouting furiously in a brutal close-quarters fight, desperate and vicious outdoor yelling. Dry close speech only: no music, no reverb, no static, no sound effects."
       }
+    },
+    "us_sniper_team": {
+      "provider": "gemini-tts",
+      "model": "gemini-3.8-flash-tts",
+      "sample_rate": 48000,
+      "voices": {
+        "shooter": {
+          "voice_id": "voice_tm24h7aausvc",
+          "display_name": "USMC Scout Sniper Shooter",
+          "gender": "male",
+          "language_code": "en-US",
+          "prompt": "A 31-year-old American male Marine scout sniper with a deep, calm, steady, slightly gravelly baritone voice, speaking quietly and deliberately in a hushed, controlled tone from a concealed sniper hide."
+        },
+        "spotter": {
+          "voice_id": "voice_44xkyhg0764q",
+          "display_name": "USMC Scout Sniper Spotter",
+          "gender": "male",
+          "language_code": "en-US",
+          "prompt": "A 27-year-old American male Marine scout sniper spotter with a crisp, focused, understated mid-baritone voice, speaking in a tight, measured, low-volume tactical cadence beside his shooter."
+        }
+      },
+      "notes": "Dedicated quiet USMC Scout Sniper (shooter + spotter) hide dialogue SW_SniperCall01..16 & SW_SniperReply01..16. Never call voices.create() when adding lines."
+    },
+    "us_sniper_spotter_qwen": {
+      "provider": "qwen3-tts-voicedesign",
+      "model": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+      "sample_rate": 48000,
+      "voices": {
+        "VOICE_SPOTTER": "23-year-old American male US Marine scout sniper spotter with a crisp, lighter mid-high tenor-baritone voice, sharp clear articulation, speaking quietly and analytically in a tight focused tactical cadence beside his sniper outdoors. Calm, disciplined, slightly faster tempo than a deep baritone shooter. Dry close speech only: no music, no echo, no reverb, no radio static, no sound effects."
+      },
+      "notes": "Distinct younger US Spotter voice for SW_SpotterRange01..12, SW_SpotterMiss01..10, and SW_SpotterHit01..06 (range, bearing, wind, and post-shot mil impact corrections)."
+    },
+    "us_mortar_cff_radio": {
+      "provider": "qwen3-tts-voicedesign",
+      "model": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+      "sample_rate": 48000,
+      "pacing_rules": "Natural, steady military radio cadence: brisk and matter-of-fact on callsigns and phrases, then slow down slightly and evenly on numbers so every single digit in grid coordinates, azimuths, and target numbers has a crisp slight pause after it (like reading comma-separated digits to a plotter). Leave one clean beat pause right before keying out 'over' or 'out'.",
+      "voices": {
+        "O1_Gravelly_Veteran_JTAC": {
+          "role": "observer",
+          "callsign": "Viper 6",
+          "seed": 8101,
+          "instruct": "34-year-old American male US Army JTAC forward observer with a deep, slightly gravelly, weathered baritone voice speaking calmly and deliberately into a handheld military radio outdoors. Battle-hardened composure. Natural, steady military radio cadence: brisk and matter-of-fact on callsigns and phrases, then slow down slightly and evenly on numbers so every single digit in grid coordinates, azimuths, and target numbers has a crisp slight pause after it (like reading comma-separated digits to a plotter). Leave one clean beat pause right before keying out 'over' or 'out'. Dry close speech only: no music, no echo, no sound effects."
+        },
+        "O4_Deep_Senior_NCO": {
+          "role": "observer",
+          "callsign": "Viper 6",
+          "seed": 8104,
+          "instruct": "38-year-old American male US Army senior NCO fire support sergeant with a deep, chesty, resonant baritone voice. Rock-steady authority calling coordinates over a tactical radio net, zero panic. Natural, steady military radio cadence: brisk and matter-of-fact on callsigns and phrases, then slow down slightly and evenly on numbers so every single digit in grid coordinates, azimuths, and target numbers has a crisp slight pause after it (like reading comma-separated digits to a plotter). Leave one clean beat pause right before keying out 'over' or 'out'. Dry close speech only: no music, no echo, no sound effects."
+        },
+        "F6_Deep_Command_FDC": {
+          "role": "fdc",
+          "callsign": "Steel Rain",
+          "seed": 8206,
+          "instruct": "41-year-old American male senior artillery and mortar FDC controller with a deep, warm, authoritative chest baritone. Measured, reassuring military command poise, clear low-end weight. Natural, steady military radio cadence: brisk and matter-of-fact on callsigns and phrases, then slow down slightly and evenly on numbers so every single digit in grid coordinates, azimuths, and target numbers has a crisp slight pause after it (like reading comma-separated digits to a plotter). Leave one clean beat pause right before keying out 'over' or 'out'. Dry close speech only: no music, no echo, no sound effects."
+        },
+        "O5_Southern_JTAC": {
+          "role": "fdc",
+          "callsign": "Steel Rain",
+          "seed": 8105,
+          "instruct": "31-year-old American male US military mortar FDC controller from the American South with a subtle, authentic Southern drawl and a dry, raspy mid-low baritone voice. Cool, flat, unbothered combat professionalism speaking into a tactical radio handset. Natural, steady military radio cadence: brisk and matter-of-fact on callsigns and phrases, then slow down slightly and evenly on numbers so every single digit in grid coordinates, azimuths, and target numbers has a crisp slight pause after it (like reading comma-separated digits to a plotter). Leave one clean beat pause right before keying out 'over' or 'out'. Dry close speech only: no music, no echo, no sound effects."
+        }
+      },
+      "handsets_dsp": {
+        "observer": [380, 3150, 1780, 1.55, 0.011],
+        "fdc": [300, 3450, 1500, 1.28, 0.006]
+      },
+      "notes": "User-approved 4 locked voices (FO/JTAC: O1 & O4; Mortar FDC: F6 & O5) for the 10 6-element Call-for-Fire radio dialogues (SW_CFF_M01..M10 + shared Shot/Splash/Cancel). Always enforce pacing_rules (comma-paused digits + pre-over/out beat)."
     }
   }
 }

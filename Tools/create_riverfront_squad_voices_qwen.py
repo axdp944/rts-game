@@ -32,6 +32,8 @@ VOICE_BRAVO = _SQUAD_VOICES["VOICE_BRAVO"]
 VOICE_CHARLIE = _SQUAD_VOICES["VOICE_CHARLIE"]
 
 LINES = [
+    ("SW_SquadRefusal", "Negative! We're pinned down! Need covering fire!", VOICE_ALPHA, 9421),
+    ("SW_SquadDetected", "They've spotted us! Take cover!", VOICE_ALPHA, 9422),
     ("SW_SquadCall01", "Suppressing! Keep your heads down!", VOICE_ALPHA, 9101),
     ("SW_SquadReply01", "Got 'em pinned! Moving up!", VOICE_BRAVO, 9102),
     ("SW_SquadCall02", "Contact front! Watch that left corner!", VOICE_BRAVO, 9103),

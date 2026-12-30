@@ -15,6 +15,7 @@
 - All unit voice settings (Gemini `voice_id`s, Qwen3-TTS profiles, radio/handset DSP parameters) are locked in [Tools/RiverfrontAudio/voice_profiles.json](Tools/RiverfrontAudio/voice_profiles.json).
 - Reuse an existing unit's exact locked settings unchanged. Never call `voices.create()` for an existing unit or silently fall back to another voice—fail loudly instead.
 - Record any newly created voiced character or unit in `Tools/RiverfrontAudio/voice_profiles.json` in the same change.
+- For tactical military radio dialogue (Call-for-Fire, grid coordinates, azimuths, target IDs), use a measured tempo with a slight comma-like pause after every individual spoken digit and a distinct beat pause just before keying out `over` or `out`.
 
 ## Shared project entry points
 

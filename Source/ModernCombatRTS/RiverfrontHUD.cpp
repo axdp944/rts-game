@@ -60,9 +60,7 @@ void ARiverfrontHUD::DrawBoardMenu(const ARiverfrontController& Controller)
         const FLinearColor Bg = bHovered
             ? FLinearColor(0.075f, 0.16f, 0.17f, 0.99f)
             : Slate;
-        const FLinearColor Accent = bHovered
-            ? Cyan
-            : (I >= 2 ? Warm : Muted);
+        const FLinearColor Accent = bHovered ? Cyan : Warm;
 
         DrawRect(Bg, Card.Min.X, Card.Min.Y, Card.GetSize().X, Card.GetSize().Y);
         DrawRect(Accent, Card.Min.X, Card.Min.Y, 3.5f * Sf, Card.GetSize().Y);
@@ -102,6 +100,7 @@ void ARiverfrontHUD::DrawHUD()
     {
         return;
     }
+    if (FParse::Param(FCommandLine::Get(), TEXT("HouseReview"))) return;
     if (Controller->IsCQCShowcaseCapture() || Controller->IsCASQRFProofCapture() || Controller->IsTerrainProofCapture())
     {
         // Pure HUD-free showcase: render world tracers/arcs only, zero UI panels/bars/text!
@@ -172,6 +171,7 @@ void ARiverfrontHUD::EnsureUnitIconsLoaded()
     bUnitIconsLoaded = true;
     static const TCHAR* IconKeys[] = {
         TEXT("US_Infantry"),
+        TEXT("US_SniperTeam"),
         TEXT("US_Armor"),
         TEXT("US_Humvee"),
         TEXT("US_Mortar"),
@@ -179,6 +179,7 @@ void ARiverfrontHUD::EnsureUnitIconsLoaded()
         TEXT("US_Casevac"),
         TEXT("US_Apache"),
         TEXT("OPFOR_Infantry"),
+        TEXT("OPFOR_SniperTeam"),
         TEXT("OPFOR_Armor"),
         TEXT("OPFOR_DShK"),
         TEXT("OPFOR_Technical"),
@@ -201,6 +202,9 @@ UTexture2D* ARiverfrontHUD::ResolveUnitIcon(const ARiverfrontUnit& Unit) const
     {
     case ERiverfrontUnitType::Infantry:
         Key = bOpfor ? FName(TEXT("OPFOR_Infantry")) : FName(TEXT("US_Infantry"));
+        break;
+    case ERiverfrontUnitType::SniperTeam:
+        Key = bOpfor ? FName(TEXT("OPFOR_SniperTeam")) : FName(TEXT("US_SniperTeam"));
         break;
     case ERiverfrontUnitType::Armor:
         Key = bOpfor ? FName(TEXT("OPFOR_Armor")) : FName(TEXT("US_Armor"));
@@ -308,6 +312,7 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
     const ARiverfrontUnit* SelectedUnit = Controller.GetSelected();
     const ARiverfrontUnit* AttackTarget = SelectedUnit ? SelectedUnit->GetAttackTarget() : nullptr;
 
+    DrawTacticalGridOverlay(Controller);
     DrawShotEffects(Controller);
     DrawTacticalUnitOverlays(Controller, SelectedUnit, AttackTarget, Allied, Opfor);
     DrawTacticalCommandChrome(Controller);
@@ -323,6 +328,7 @@ void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
     DrawTacticalSelectionPanel(Controller, SelectedUnit, bSquadSelected, PanelOffset, Height);
     DrawTacticalStatusAndCaptions(Controller, SelectedUnit, bSquadSelected, PanelOffset, Height, Allied, Opfor);
     DrawTacticalMinimap(Controller);
+    DrawVoiceCommandHUD(Controller);
 }
 
 void ARiverfrontHUD::DrawTacticalUnitOverlays(const ARiverfrontController& Controller,
@@ -330,9 +336,354 @@ void ARiverfrontHUD::DrawTacticalUnitOverlays(const ARiverfrontController& Contr
     const FLinearColor& Allied, const FLinearColor& Opfor)
 {
     constexpr float BarWidth = 34.0f;
+    const double HudNow = GetWorld()->GetTimeSeconds();
+
+    // Selected-unit laser LOS indicator to active engagement or ordered attack target:
+    // - Solid GREEN: clear LOS to exposed target
+    // - GREEN -> YELLOW: clear/shootable LOS, target partially protected by cover or concealment
+    // - GREEN -> RED: LOS or fire blocked at exact 3D point (building, terrain, wall, smoke, range, ROE)
+    // - Sniper Teams: dedicated Marksman firing laser + special dashed CYAN Spotter optics line (switches to firing laser when Spotter draws M4/AK <= 55 m or recovers rifle)
+    // - Infantry Squads: individual thin per-soldier laser lines from every living shooter (with single summary label on lead shooter)
+    if (const ARiverfrontEnvironment* Env = Controller.GetEnvironment())
+    {
+        auto DrawLaserSegment3D = [&](const FVector& FromCm, const FVector& ToCm,
+            const FLinearColor& CoreCol, const FLinearColor& GlowCol, float CoreWidth, bool bDashed)
+        {
+            const int32 Segs = bDashed ? 28 : 20;
+            FVector2D Prev = FVector2D::ZeroVector;
+            bool bPrev = false;
+            for (int32 s = 0; s <= Segs; ++s)
+            {
+                const FVector Pt = FMath::Lerp(FromCm, ToCm, static_cast<double>(s) / static_cast<double>(Segs));
+                FVector2D Sc;
+                const bool bVis = Controller.ProjectWorldLocationToScreen(Pt, Sc);
+                if (bVis && bPrev && (!bDashed || (s % 2 == 1)))
+                {
+                    if (GlowCol.A > 0.01f)
+                    {
+                        DrawLine(Prev.X, Prev.Y, Sc.X, Sc.Y, GlowCol, CoreWidth + 1.0f);
+                    }
+                    DrawLine(Prev.X, Prev.Y, Sc.X, Sc.Y, CoreCol, CoreWidth);
+                }
+                bPrev = bVis;
+                if (bVis) Prev = Sc;
+            }
+        };
+
+        const FLinearColor LaserGreen(0.18f, 0.96f, 0.40f, 0.90f);
+        const FLinearColor LaserGreenGlow(0.18f, 0.96f, 0.40f, 0.20f);
+        const FLinearColor LaserYellow(1.00f, 0.84f, 0.16f, 0.92f);
+        const FLinearColor LaserYellowGlow(1.00f, 0.84f, 0.16f, 0.22f);
+        const FLinearColor LaserRed(1.00f, 0.22f, 0.18f, 0.92f);
+        const FLinearColor LaserRedGlow(1.00f, 0.22f, 0.18f, 0.24f);
+        const FLinearColor LaserSpotter(0.24f, 0.88f, 1.00f, 0.82f);
+        const FLinearColor LaserSpotterGlow(0.24f, 0.88f, 1.00f, 0.18f);
+
+        auto DrawTracedLaser = [&](const FVector& StartCm, const FVector& EndCm, const FRiverfrontLOSTraceResult& Trace,
+            const FLinearColor& ClearCore, const FLinearColor& ClearGlow, float CoreWidth, bool bDashed,
+            bool bShowLabel, const FString& ClearText, const FString& PartialPrefix, const FString& BlockSuffix, double LabelFrac)
+        {
+            if (Trace.bClear)
+            {
+                if (Trace.bPartialCover)
+                {
+                    if (Trace.PartialFrac > 0.02)
+                    {
+                        DrawLaserSegment3D(StartCm, Trace.PartialWorldCm, ClearCore, ClearGlow, CoreWidth, bDashed);
+                    }
+                    DrawLaserSegment3D(Trace.PartialWorldCm, EndCm, LaserYellow, LaserYellowGlow, CoreWidth, bDashed);
+                    FVector2D EndSc;
+                    if (Controller.ProjectWorldLocationToScreen(EndCm, EndSc))
+                    {
+                        DrawLine(EndSc.X - 4.0f, EndSc.Y, EndSc.X + 4.0f, EndSc.Y, LaserYellow, 1.4f);
+                        DrawLine(EndSc.X, EndSc.Y - 4.0f, EndSc.X, EndSc.Y + 4.0f, LaserYellow, 1.4f);
+                    }
+                    if (bShowLabel)
+                    {
+                        FVector2D MidSc;
+                        if (Controller.ProjectWorldLocationToScreen(FMath::Lerp(StartCm, EndCm, LabelFrac), MidSc))
+                        {
+                            const FString Tag = (Trace.PartialReason && Trace.PartialReason[0] != TEXT('\0'))
+                                ? FString::Printf(TEXT("%s%s"), *PartialPrefix, Trace.PartialReason)
+                                : FString::Printf(TEXT("%sCOVER"), *PartialPrefix);
+                            Text(Tag, MidSc + FVector2D(0.0, -14.0), LaserYellow, 0.76f, true);
+                        }
+                    }
+                }
+                else
+                {
+                    DrawLaserSegment3D(StartCm, EndCm, ClearCore, ClearGlow, CoreWidth, bDashed);
+                    FVector2D EndSc;
+                    if (Controller.ProjectWorldLocationToScreen(EndCm, EndSc))
+                    {
+                        DrawLine(EndSc.X - 4.0f, EndSc.Y, EndSc.X + 4.0f, EndSc.Y, ClearCore, 1.4f);
+                        DrawLine(EndSc.X, EndSc.Y - 4.0f, EndSc.X, EndSc.Y + 4.0f, ClearCore, 1.4f);
+                    }
+                    if (bShowLabel && !ClearText.IsEmpty())
+                    {
+                        FVector2D MidSc;
+                        if (Controller.ProjectWorldLocationToScreen(FMath::Lerp(StartCm, EndCm, LabelFrac), MidSc))
+                        {
+                            Text(ClearText, MidSc + FVector2D(0.0, -14.0), ClearCore, 0.76f, true);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                if (Trace.BlockFrac > 0.01)
+                {
+                    DrawLaserSegment3D(StartCm, Trace.BlockWorldCm, ClearCore, ClearGlow, CoreWidth, bDashed);
+                }
+                DrawLaserSegment3D(Trace.BlockWorldCm, EndCm, LaserRed, LaserRedGlow, CoreWidth, bDashed);
+                FVector2D BlockSc;
+                if (Controller.ProjectWorldLocationToScreen(Trace.BlockWorldCm, BlockSc))
+                {
+                    DrawLine(BlockSc.X - 4.0f, BlockSc.Y - 4.0f, BlockSc.X + 4.0f, BlockSc.Y + 4.0f, LaserRed, 1.6f);
+                    DrawLine(BlockSc.X - 4.0f, BlockSc.Y + 4.0f, BlockSc.X + 4.0f, BlockSc.Y - 4.0f, LaserRed, 1.6f);
+                    if (bShowLabel && Trace.BlockReason && Trace.BlockReason[0] != TEXT('\0'))
+                    {
+                        Text(FString::Printf(TEXT("%s%s"), Trace.BlockReason, *BlockSuffix),
+                            BlockSc + FVector2D(0.0, -16.0), LaserRed, 0.76f, true);
+                    }
+                }
+            }
+        };
+
+        const bool bSingleSelection = Controller.GetSelectedUnits().Num() == 1;
+
+        for (const ARiverfrontUnit* Unit : Controller.GetSelectedUnits())
+        {
+            if (!Unit || !Unit->IsAlive() || Unit->IsEmbarked() || Unit->IsMortar())
+            {
+                continue;
+            }
+            const ARiverfrontUnit* EngTarget = Unit->GetAttackTarget()
+                ? Unit->GetAttackTarget()
+                : Unit->GetEffectiveEngagementTarget();
+            if (!EngTarget || !EngTarget->IsAlive() || EngTarget->IsWiped() || !Unit->IsOpponent(*EngTarget))
+            {
+                continue;
+            }
+            if (EngTarget->GetSide() == ERiverfrontSide::Opfor && !Controller.IsUnitSpottedForPlayer(*EngTarget))
+            {
+                continue;
+            }
+
+            const FVector2D DefaultDst2D = EngTarget->GetGroundPosition();
+            double DefaultDstEyeM = EngTarget->IsVehicle() ? 2.2 : 1.55;
+            if (EngTarget->IsAircraft())
+            {
+                DefaultDstEyeM = FMath::Max(12.0, EngTarget->GetActorLocation().Z / Metre - Env->SurfaceZ(DefaultDst2D));
+            }
+            else if (EngTarget->IsGarrisoned())
+            {
+                DefaultDstEyeM = EngTarget->GetHouseFloor() * 3.1 + 1.55;
+            }
+            const double MaxRangeUnits = static_cast<double>(Unit->GetCombat().Range);
+            const bool bUnitSpots = Controller.PersonallySpots(*Unit, *EngTarget);
+            const bool bMeleeHold = Unit->IsInfantry() && EngTarget->IsInfantry() && !EngTarget->HasFreeNonMeleeSoldiers();
+
+            auto ResolveTargetPointFor = [&](int32 SoldierIdx, FVector2D& OutDst2D, double& OutDstEyeM, FVector& OutEndCm)
+            {
+                OutDst2D = DefaultDst2D;
+                OutDstEyeM = DefaultDstEyeM;
+                if (SoldierIdx != INDEX_NONE && Unit->IsInfantry() && EngTarget->IsInfantry())
+                {
+                    const int32 TargetSol = Unit->SelectBestTargetSoldier(SoldierIdx, *EngTarget);
+                    if (TargetSol != INDEX_NONE)
+                    {
+                        OutDst2D = EngTarget->GetSoldierWorldPos2D(TargetSol);
+                        OutDstEyeM = FMath::Max(0.45, EngTarget->GetSoldierEyeOffsetM(TargetSol));
+                    }
+                }
+                OutEndCm = FVector(OutDst2D.X * Metre, OutDst2D.Y * Metre, (Env->SurfaceZ(OutDst2D) + OutDstEyeM) * Metre);
+            };
+
+            auto EvalShooterLaser = [&](FVector2D Src2D, double SrcEyeM, bool bProne, double RangeCapUnits, int32 SoldierIdx,
+                FVector2D TargetPt2D, double TargetEyeM, const FVector& TargetEndCm) -> FRiverfrontLOSTraceResult
+            {
+                const FVector StartCm(Src2D.X * Metre, Src2D.Y * Metre, (Env->SurfaceZ(Src2D) + SrcEyeM) * Metre);
+                const double DistU = FVector2D::Distance(Src2D, TargetPt2D);
+                const double DistM = DistU * RiverfrontTacticalMetresPerUnit;
+                FRiverfrontLOSTraceResult Tr = Env->TraceLineOfSight(
+                    Src2D, TargetPt2D, SrcEyeM, TargetEyeM, !bUnitSpots, Unit->IsInfantry(), bProne);
+                if (RangeCapUnits > 0.1 && DistU > RangeCapUnits)
+                {
+                    const double RFrac = FMath::Clamp(RangeCapUnits / DistU, 0.0, 1.0);
+                    if (Tr.bClear || RFrac < Tr.BlockFrac)
+                    {
+                        Tr.bClear = false;
+                        Tr.BlockFrac = RFrac;
+                        Tr.BlockWorldCm = FMath::Lerp(StartCm, TargetEndCm, RFrac);
+                        Tr.BlockReason = TEXT("OUT OF RANGE");
+                    }
+                }
+                if (Tr.bClear)
+                {
+                    if (!Unit->AllowsFire(HudNow, DistM))
+                    {
+                        Tr.bClear = false;
+                        Tr.BlockFrac = 0.08;
+                        Tr.BlockWorldCm = FMath::Lerp(StartCm, TargetEndCm, 0.08);
+                        Tr.BlockReason = TEXT("HOLDING FIRE (ROE)");
+                    }
+                    else if (bMeleeHold)
+                    {
+                        Tr.bClear = false;
+                        Tr.BlockFrac = 0.85;
+                        Tr.BlockWorldCm = FMath::Lerp(StartCm, TargetEndCm, 0.85);
+                        Tr.BlockReason = TEXT("MELEE HOLD");
+                    }
+                    else if (SoldierIdx != INDEX_NONE && !Unit->CanSoldierFireAt(SoldierIdx, *EngTarget))
+                    {
+                        Tr.bClear = false;
+                        Tr.BlockFrac = 0.25;
+                        Tr.BlockWorldCm = FMath::Lerp(StartCm, TargetEndCm, 0.25);
+                        Tr.BlockReason = TEXT("BLOCKED");
+                    }
+                }
+                return Tr;
+            };
+
+            if (Unit->IsSniperTeam())
+            {
+                // Dedicated Sniper Team visualization (targeting actual individual enemy soldier!):
+                // 1) Marksman (or Spotter if Marksman down & rifle recovered): solid Green/Yellow/Red firing laser
+                // 2) Living Spotter on optics: special dashed Cyan/Yellow/Red spotting line (switches to firing laser when drawing M4/AK <= 55 m)
+                for (int32 s = 0; s < Unit->GetSoldierCount(); ++s)
+                {
+                    if (Unit->IsSoldierDown(s)) continue;
+                    const FRiverfrontSoldierSpec& Spec = Unit->GetSoldierSpec(s);
+                    const ERiverfrontSquadWeapon ActiveW = Unit->GetSoldierActiveWeapon(s);
+                    const FVector2D SolPos = Unit->GetSoldierWorldPos2D(s);
+                    const double SolEye = Unit->GetSoldierEyeOffsetM(s);
+                    const FVector SolStartCm(SolPos.X * Metre, SolPos.Y * Metre, (Env->SurfaceZ(SolPos) + SolEye) * Metre);
+                    FVector2D SolDst2D;
+                    double SolDstEyeM = 1.55;
+                    FVector SolEndCm;
+                    ResolveTargetPointFor(s, SolDst2D, SolDstEyeM, SolEndCm);
+                    const double DistM = FVector2D::Distance(SolPos, SolDst2D) * RiverfrontTacticalMetresPerUnit;
+
+                    const bool bSpotterOptics = (Spec.Role == ERiverfrontSquadRole::Spotter)
+                        && (ActiveW == ERiverfrontSquadWeapon::LeupoldScope || ActiveW == ERiverfrontSquadWeapon::Binoculars);
+                    if (bSpotterOptics)
+                    {
+                        const FRiverfrontLOSTraceResult SpotTr = Env->TraceLineOfSight(
+                            SolPos, SolDst2D, FMath::Max(0.85, SolEye), SolDstEyeM, /*bCheckSmoke=*/true, /*bCheckBarriers=*/false, false);
+                        DrawTracedLaser(SolStartCm, SolEndCm, SpotTr, LaserSpotter, LaserSpotterGlow, 0.75f, true,
+                            bSingleSelection, TEXT("SPOTTER"), TEXT("SPOTTER: "), TEXT(" (SPOTTER)"), 0.34);
+                    }
+                    else
+                    {
+                        const bool bCloseDefense = (Spec.Role == ERiverfrontSquadRole::Spotter) && !Unit->HasSpotterPickedUpSniperRifle();
+                        const double RangeCap = bCloseDefense ? static_cast<double>(RiverfrontSpotterSupportRange) : MaxRangeUnits;
+                        const FRiverfrontLOSTraceResult FireTr = EvalShooterLaser(
+                            SolPos, SolEye, Unit->IsSoldierProne(s), RangeCap, s, SolDst2D, SolDstEyeM, SolEndCm);
+                        const FString ClearLbl = bCloseDefense
+                            ? FString::Printf(TEXT("SPOTTER M4 %.0fm"), DistM)
+                            : FString::Printf(TEXT("SNIPER %.0fm"), DistM);
+                        const FString PartialPre = bCloseDefense
+                            ? FString::Printf(TEXT("SPOTTER M4 %.0fm "), DistM)
+                            : FString::Printf(TEXT("SNIPER %.0fm "), DistM);
+                        const FString BlockSuf = FString::Printf(TEXT(" (%.0fm)"), DistM);
+                        DrawTracedLaser(SolStartCm, SolEndCm, FireTr, LaserGreen, LaserGreenGlow, 0.95f, false,
+                            bSingleSelection, ClearLbl, PartialPre, BlockSuf, 0.56);
+                    }
+                }
+            }
+            else if (Unit->IsInfantry())
+            {
+                struct FSolLaser
+                {
+                    int32 Index = INDEX_NONE;
+                    FVector StartCm = FVector::ZeroVector;
+                    FVector EndCm = FVector::ZeroVector;
+                    double DistM = 0.0;
+                    FRiverfrontLOSTraceResult Trace;
+                };
+                TArray<FSolLaser, TInlineAllocator<RiverfrontSquadSize>> EvalList;
+                int32 ClearCount = 0;
+                int32 BestClearIdx = INDEX_NONE;
+                double BestClearDist = 1e9;
+                int32 BestBlockedIdx = INDEX_NONE;
+                double BestBlockedDist = 1e9;
+
+                for (int32 s = 0; s < Unit->GetSoldierCount(); ++s)
+                {
+                    if (Unit->IsSoldierDown(s)) continue;
+                    const ERiverfrontSquadWeapon W = Unit->GetSoldierActiveWeapon(s);
+                    if (W == ERiverfrontSquadWeapon::RPG) continue;
+                    const FVector2D SolPos = Unit->GetSoldierWorldPos2D(s);
+                    const double SolEye = Unit->GetSoldierEyeOffsetM(s);
+                    const FVector SolStartCm(SolPos.X * Metre, SolPos.Y * Metre, (Env->SurfaceZ(SolPos) + SolEye) * Metre);
+                    FVector2D SolDst2D;
+                    double SolDstEyeM = 1.55;
+                    FVector SolEndCm;
+                    ResolveTargetPointFor(s, SolDst2D, SolDstEyeM, SolEndCm);
+                    const double DistM = FVector2D::Distance(SolPos, SolDst2D) * RiverfrontTacticalMetresPerUnit;
+                    const FRiverfrontLOSTraceResult Tr = EvalShooterLaser(
+                        SolPos, SolEye, Unit->IsSoldierProne(s), MaxRangeUnits, s, SolDst2D, SolDstEyeM, SolEndCm);
+                    const int32 ArrIdx = EvalList.Add({s, SolStartCm, SolEndCm, DistM, Tr});
+                    if (Tr.bClear)
+                    {
+                        ++ClearCount;
+                        if (DistM < BestClearDist)
+                        {
+                            BestClearDist = DistM;
+                            BestClearIdx = ArrIdx;
+                        }
+                    }
+                    else if (DistM < BestBlockedDist)
+                    {
+                        BestBlockedDist = DistM;
+                        BestBlockedIdx = ArrIdx;
+                    }
+                }
+
+                const int32 TotalShooters = EvalList.Num();
+                const int32 PrimaryIdx = (BestClearIdx != INDEX_NONE) ? BestClearIdx : BestBlockedIdx;
+                if (PrimaryIdx != INDEX_NONE)
+                {
+                    const FString CountStr = FString::Printf(TEXT(" (%d/%d)"), ClearCount, TotalShooters);
+                    // Draw each living infantry soldier's own thin laser LOS line to their individual enemy target soldier
+                    for (int32 k = 0; k < EvalList.Num(); ++k)
+                    {
+                        const auto& Item = EvalList[k];
+                        const bool bLead = (k == PrimaryIdx);
+                        DrawTracedLaser(Item.StartCm, Item.EndCm, Item.Trace,
+                            LaserGreen, bLead ? LaserGreenGlow : FLinearColor::Transparent,
+                            bLead ? 0.90f : 0.70f, false, bSingleSelection && bLead,
+                            FString::Printf(TEXT("LOS %.0fm%s"), Item.DistM, *CountStr),
+                            FString::Printf(TEXT("%.0fm%s "), Item.DistM, *CountStr),
+                            FString::Printf(TEXT(" (%.0fm)%s"), Item.DistM, *CountStr), 0.50);
+                    }
+                }
+            }
+            else
+            {
+                const FVector2D Src2D = Unit->GetGroundPosition();
+                double SrcEyeM = Unit->IsVehicle() ? 2.2 : 1.65;
+                if (Unit->IsAircraft())
+                {
+                    SrcEyeM = FMath::Max(12.0, Unit->GetActorLocation().Z / Metre - Env->SurfaceZ(Src2D));
+                }
+                const FVector StartCm(Src2D.X * Metre, Src2D.Y * Metre, (Env->SurfaceZ(Src2D) + SrcEyeM) * Metre);
+                const FVector DefaultEndCm(DefaultDst2D.X * Metre, DefaultDst2D.Y * Metre, (Env->SurfaceZ(DefaultDst2D) + DefaultDstEyeM) * Metre);
+                const double DistM = FVector2D::Distance(Src2D, DefaultDst2D) * RiverfrontTacticalMetresPerUnit;
+                const FRiverfrontLOSTraceResult Tr = EvalShooterLaser(
+                    Src2D, SrcEyeM, false, MaxRangeUnits, INDEX_NONE, DefaultDst2D, DefaultDstEyeM, DefaultEndCm);
+                DrawTracedLaser(StartCm, DefaultEndCm, Tr, LaserGreen, LaserGreenGlow, 0.95f, false,
+                    bSingleSelection,
+                    FString::Printf(TEXT("LOS %.0fm"), DistM),
+                    FString::Printf(TEXT("%.0fm "), DistM),
+                    FString::Printf(TEXT(" (%.0fm)"), DistM), 0.50);
+            }
+        }
+    }
     for (const ARiverfrontUnit* Unit : Controller.GetUnits())
     {
-        if (!Unit || Unit->IsDistanceCulled())
+        if (!Unit)
         {
             continue;
         }
@@ -340,21 +691,43 @@ void ARiverfrontHUD::DrawTacticalUnitOverlays(const ARiverfrontController& Contr
         {
             if (const FRiverfrontIntelContact* Contact = Controller.GetEnemyIntel().Find(Unit))
             {
-                const double Age = GetWorld()->GetTimeSeconds() - Contact->LastSeenAt;
-                if (Contact->LastSeenAt > -5.0 && Age <= 20.0)
+                const double Age = HudNow - Contact->LastSeenAt;
+                if (Contact->IsFresh(HudNow))
                 {
                     FVector2D GhostPt;
                     const FVector GhostWorld(Contact->LastKnownPos.X * Metre, Contact->LastKnownPos.Y * Metre,
                         Controller.GetSurfaceZ(Contact->LastKnownPos) * Metre + 180.0);
                     if (Controller.ProjectWorldLocationToScreen(GhostWorld, GhostPt))
                     {
-                        const float Fade = static_cast<float>(FMath::Clamp(1.0 - Age / 20.0, 0.25, 0.85));
-                        Text(TEXT("? LAST SEEN"), GhostPt, FLinearColor(0.98f, 0.72f, 0.24f, Fade), 0.90f, true);
+                        const float Fade = static_cast<float>(FMath::Clamp(1.0 - Age / 60.0, 0.25, 0.85));
+                        const TCHAR* Label = Contact->State == ERiverfrontContact::Located ? TEXT("FIRE") :
+                            Contact->State == ERiverfrontContact::Suspected ? TEXT("SOUND") :
+                            Contact->HasThermalMemory(HudNow) ? TEXT("THERMAL HOLD") : TEXT("LAST SEEN");
+                        const double Radius = Contact->Uncertainty(HudNow);
+                        const FLinearColor Tint(0.98f, 0.72f, 0.24f, Fade);
+                        Text(FString::Printf(TEXT("%s  %.0fs  +/- %.0fm"), Label, Age, Radius * RiverfrontTacticalMetresPerUnit),
+                            GhostPt, Tint, 0.84f, true);
+                        FVector2D Start = FVector2D::ZeroVector;
+                        bool bStart = false;
+                        for (int32 i = 0; i < 32; ++i)
+                        {
+                            const FVector2D P = Contact->LastKnownPos + FVector2D(Radius, 0).GetRotated(i * 11.25);
+                            FVector2D End;
+                            const bool bVisible = Controller.ProjectWorldLocationToScreen(
+                                FVector(P.X, P.Y, Controller.GetSurfaceZ(P) + 0.1) * Metre, End);
+                            if (i % 2 == 0)
+                            {
+                                bStart = bVisible;
+                                if (bVisible) Start = End;
+                            }
+                            else if (bStart && bVisible) DrawLine(Start.X, Start.Y, End.X, End.Y, Tint, 1.25f);
+                        }
                     }
                 }
             }
             continue;
         }
+        if (Unit->IsDistanceCulled()) continue;
         if (Controller.IsUnitSelected(Unit) && !Unit->GetQueuedWaypoints().IsEmpty())
         {
             FVector2D PrevPt;
@@ -375,15 +748,7 @@ void ARiverfrontHUD::DrawTacticalUnitOverlays(const ARiverfrontController& Contr
                 }
             }
         }
-        FVector2D Reserve;
-        if (Unit->IsAlive() && Unit->IsMortarSplit() &&
-            Controller.ProjectWorldLocationToScreen(Unit->MortarReserveMarker(), Reserve) &&
-            Reserve.X >= 45 && Reserve.Y >= 22 && Reserve.X <= Canvas->ClipX - 45 && Reserve.Y <= Canvas->ClipY - 22)
-        {
-            Text(TEXT("RESERVE TEAM"), Reserve, Allied, .9f, true);
-        }
         FVector2D Point;
-        const double HudNow = GetWorld()->GetTimeSeconds();
         if (!Unit->IsAlive())
         {
             if (Unit->IsInfantry() && Unit->GetSide() == ERiverfrontSide::Allied)
@@ -442,26 +807,71 @@ void ARiverfrontHUD::DrawTacticalUnitOverlays(const ARiverfrontController& Contr
                         ? FLinearColor(0.84f, 0.96f, 1.0f, 1.0f)
                         : FLinearColor(0.56f, 0.88f, 0.54f, 1.0f));
                 const FString ConcTag = bRevealed
-                    ? FString::Printf(TEXT("CONCEALED: %s (SPOTTED)"), ARiverfrontEnvironment::ConcealmentTypeLabel(ConcType))
+                    ? FString::Printf(TEXT("CONCEALED: %s (FIRING)"), ARiverfrontEnvironment::ConcealmentTypeLabel(ConcType))
                     : FString::Printf(TEXT("CONCEALED: %s"), ARiverfrontEnvironment::ConcealmentTypeLabel(ConcType));
                 Text(ConcTag, Point + FVector2D(0, StatusY), ConcealColor, 0.82f, true);
                 StatusY += 14.0;
             }
         }
-        if (Unit->IsInfantry() && Unit->IsPinned(HudNow))
+        if (Unit->GetSide() == ERiverfrontSide::Allied && Unit->IsInfantry())
+        {
+            const float Pressure = Unit->GetSuppressionPressure();
+            if (Pressure > 0 || Unit->GetMorale() < 0.6f || bSelectedUnit)
+            {
+                DrawRect(Slate, Point.X - 32, Point.Y + StatusY, 64, 4);
+                DrawRect(Pressure >= 0.8f ? Opfor : Warm, Point.X - 32, Point.Y + StatusY, 64 * Pressure, 4);
+                StatusY += 7;
+                if (Controller.IsUnitSelected(Unit))
+                {
+                    const TCHAR* Status = Unit->IsChangingCommand(HudNow) ? TEXT("  /  NEW LEADER") :
+                        Unit->HasNearbySupport() ? TEXT("  /  SUPPORTED") : TEXT("");
+                    Text(FString::Printf(TEXT("Pressure %.0f%%  Morale %.0f%%%s"), Pressure * 100, Unit->GetMorale() * 100, Status),
+                        Point + FVector2D(0, StatusY), Pale, 0.8f, true);
+                    StatusY += 14;
+                }
+            }
+        }
+        else if (const auto* Contact = Controller.GetEnemyIntel().Find(Unit); Contact && Contact->State == ERiverfrontContact::Spotted && Contact->bThermal)
+        {
+            Text(TEXT("THERMAL"), Point + FVector2D(0, StatusY), Warm, 0.86f, true);
+            for (int32 Index = 0; Index < Unit->GetSoldierCount(); ++Index)
+            {
+                FVector2D Heat;
+                if (!Unit->IsSoldierDown(Index) && Controller.ProjectWorldLocationToScreen(Unit->SoldierWorldMarker(Index), Heat))
+                {
+                    DrawRect(FLinearColor(1, 0.47f, 0.06f, 0.36f), Heat.X - 4, Heat.Y - 4, 8, 8);
+                    DrawRect(FLinearColor(1, 0.94f, 0.78f), Heat.X - 1.5, Heat.Y - 1.5, 3, 3);
+                }
+            }
+            StatusY += 14;
+        }
+        const bool bFriendlyInfantry = Unit->IsInfantry() && Unit->GetSide() == ERiverfrontSide::Allied;
+        if (bFriendlyInfantry && Unit->IsSuppressed(HudNow) && HudNow - Unit->GetSuppressionStartedAt() < 3)
+        {
+            Text(TEXT("POSSIBLY SPOTTED"), Point + FVector2D(0, StatusY), Warm, 0.82f, true);
+            StatusY += 14;
+        }
+        if (bFriendlyInfantry && Unit->IsPinned(HudNow))
         {
             Text(TEXT("PINNED!"), Point + FVector2D(0, StatusY), FLinearColor(1.0f, 0.28f, 0.18f, 1.0f), 0.94f, true);
             StatusY += 14.0;
         }
-        else if (Unit->IsInfantry() && Unit->IsSuppressed(HudNow))
+        else if (bFriendlyInfantry && Unit->IsSuppressed(HudNow))
         {
             Text(TEXT("SUPPRESSED"), Point + FVector2D(0, StatusY), Opfor, 0.86f, true);
             StatusY += 14.0;
         }
-        if (Unit->IsInfantry() && Unit->IsSuppressingFire(HudNow) && !Unit->IsFlankSplitActive())
+        else if (const auto* Report = Controller.GetEnemyIntel().Find(Unit);
+            Report && Report->Pressure != FRiverfrontIntelContact::EPressure::Unknown)
         {
-            Text(TEXT("SUPPRESSING!"), Point + FVector2D(0, -60), FLinearColor(1.0f, 0.78f, 0.24f, 1.0f), 0.94f, true);
-            // Draw active 5.5 m beaten-zone ground ring so players see the exact sector being saturated
+            Text(Report->Pressure == FRiverfrontIntelContact::EPressure::LikelyPinned ? TEXT("LIKELY PINNED") : TEXT("UNDER FIRE"),
+                Point + FVector2D(0, StatusY), Warm, 0.86f, true);
+            StatusY += 14;
+        }
+        if (bFriendlyInfantry && Unit->IsSuppressingFire(HudNow) && !Unit->IsFlankSplitActive())
+        {
+            Text(TEXT("SUPPRESSING!"), Point + FVector2D(0, -78), FLinearColor(1.0f, 0.78f, 0.24f, 1.0f), 0.94f, true);
+            const auto& Pattern = Unit->GetSuppressPattern();
             const FVector2D ZoneCenter = Unit->GetSuppressTargetGround();
             constexpr int32 ZoneSegs = 28;
             const float Pulse = 0.45f + 0.25f * static_cast<float>(FMath::Sin(HudNow * 8.0));
@@ -471,7 +881,7 @@ void ARiverfrontHUD::DrawTacticalUnitOverlays(const ARiverfrontController& Contr
             for (int32 zs = 0; zs <= ZoneSegs; ++zs)
             {
                 const double Ang = 2.0 * UE_PI * zs / ZoneSegs;
-                const FVector2D Pt2D = ZoneCenter + FVector2D(FMath::Cos(Ang) * RiverfrontSuppressRadius, FMath::Sin(Ang) * RiverfrontSuppressRadius);
+                const FVector2D Pt2D = ZoneCenter + Pattern.Edge(Ang, HudNow);
                 const FVector WorldPt(Pt2D.X * Metre, Pt2D.Y * Metre, Controller.GetSurfaceZ(Pt2D) * Metre + 6.0);
                 FVector2D Sc;
                 const bool bVis = Controller.ProjectWorldLocationToScreen(WorldPt, Sc);
@@ -482,12 +892,17 @@ void ARiverfrontHUD::DrawTacticalUnitOverlays(const ARiverfrontController& Contr
                 bPrevZ = bVis;
                 if (bVis) PrevZ = Sc;
             }
+            FVector2D ZoneTagPt;
+            if (Controller.ProjectWorldLocationToScreen(FVector(ZoneCenter.X * Metre, ZoneCenter.Y * Metre, Controller.GetSurfaceZ(ZoneCenter) * Metre + 12.0), ZoneTagPt))
+            {
+                Text(TEXT("SUPPRESS FIRE"), ZoneTagPt + FVector2D(0.0, 14.0), FLinearColor(1.0f, 0.78f, 0.28f, 0.85f), 0.74f, true);
+            }
         }
-        else if (Unit->IsInfantry() && Unit->IsSuppressReloading(HudNow))
+        else if (bFriendlyInfantry && Unit->IsSuppressReloading(HudNow))
         {
             Text(TEXT("RELOADING"), Point + FVector2D(0, -60), FLinearColor(0.86f, 0.72f, 0.42f, 1.0f), 0.88f, true);
         }
-        else if (Unit->IsInfantry() && Unit->IsFireAndManeuverActive())
+        else if (bFriendlyInfantry && Unit->IsFireAndManeuverActive())
         {
             const ERiverfrontFlankPhase FPhase = Unit->GetFlankPhase();
             const TCHAR* Tag = (FPhase == ERiverfrontFlankPhase::FlankBurst) ? TEXT("FLANK BURST!")
@@ -575,15 +990,20 @@ void ARiverfrontHUD::DrawTacticalUnitOverlays(const ARiverfrontController& Contr
                 DrawLine(DestPt.X + 5, DestPt.Y, DestPt.X, DestPt.Y - 5, Cyan, 1.6f);
                 DrawLine(DestPt.X, DestPt.Y - 5, DestPt.X - 5, DestPt.Y, Cyan, 1.6f);
             }
-            if (Controller.ProjectWorldLocationToScreen(Unit->TeamMarkerPosition(CoverTeam), CoverPt))
+            if (bSelectedUnit && Unit->IsPairedBound())
             {
-                const TCHAR* Name = CoverTeam == ERiverfrontTeam::Alpha ? TEXT("ALPHA [COVERING]") : TEXT("BRAVO [COVERING]");
-                Text(Name, CoverPt, Warm, 0.88f, true);
+                Text(Unit->BoundRole(BoundTeam, HudNow), Point + FVector2D(0, -78), Cyan, 0.86f, true);
             }
-            if (Controller.ProjectWorldLocationToScreen(Unit->TeamMarkerPosition(BoundTeam), BoundPt))
+            else if (bSelectedUnit)
             {
-                const TCHAR* Name = BoundTeam == ERiverfrontTeam::Alpha ? TEXT("ALPHA [BOUNDING]") : TEXT("BRAVO [BOUNDING]");
-                Text(Name, BoundPt, Cyan, 0.88f, true);
+                for (ERiverfrontTeam Team : {CoverTeam, BoundTeam})
+                {
+                    FVector2D& Label = Team == BoundTeam ? BoundPt : CoverPt;
+                    if (!Controller.ProjectWorldLocationToScreen(Unit->TeamMarkerPosition(Team), Label)) continue;
+                    Label.Y += Team == BoundTeam ? 14 : -14;
+                    Text(FString::Printf(TEXT("%s / %s"), Team == ERiverfrontTeam::Alpha ? TEXT("ALPHA") : TEXT("BRAVO"),
+                        Unit->BoundRole(Team, HudNow)), Label, Team == BoundTeam ? Cyan : Warm, 0.82f, true);
+                }
             }
         }
         else if (Unit->IsInfantry() && Unit->GetSide() == ERiverfrontSide::Allied)
@@ -936,7 +1356,9 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
     DrawRect(Slate, 17.0f * Sf, Height - 91.0f * Sf - ScaledOff, 304.0f * Sf, 73.0f * Sf + ScaledOff);
     DrawRect(Cyan, 17.0f * Sf, Height - 91.0f * Sf - ScaledOff, 2.0f * Sf, 73.0f * Sf + ScaledOff);
     const FString SelectionLabel = bSquadSelected
-        ? SelectedUnit->GetCallsign() + (SelectedUnit->GetSide() == ERiverfrontSide::Allied ? TEXT("  /  US INFANTRY") : TEXT("  /  OPFOR SQUAD"))
+        ? SelectedUnit->GetCallsign() + (SelectedUnit->IsSniperTeam()
+            ? (SelectedUnit->GetSide() == ERiverfrontSide::Allied ? TEXT("  /  US SNIPER TEAM") : TEXT("  /  TALIBAN SNIPER"))
+            : (SelectedUnit->GetSide() == ERiverfrontSide::Allied ? TEXT("  /  US INFANTRY") : TEXT("  /  OPFOR SQUAD")))
         : (SelectedUnit ? SelectedUnit->GetCallsign() : (Controller.IsSandboxMode() ? TEXT("No unit selected") : TEXT("No Allied unit selected")));
     if (SelectedUnit)
     {
@@ -952,37 +1374,70 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
     if (bMortarSelected)
     {
         const FRiverfrontCombatState& Combat = SelectedUnit->GetCombat();
+        const EMortarDeployState DeployState = SelectedUnit->GetMortarDeployState();
+        const bool bDeployed = (DeployState == EMortarDeployState::Deployed);
+        const bool bTransitioning = (DeployState == EMortarDeployState::Deploying || DeployState == EMortarDeployState::Undeploying);
         Text(FString::Printf(TEXT("M224 LIGHT MORTAR   /   HP %d / %d"), Combat.Health, Combat.MaxHealth),
             {29.0 * S, Height - 156.0 * S}, Muted, 1.01f * Sf);
         Text(FString::Printf(TEXT("ROUNDS %d   /   %s"), Controller.GetMortarAmmo(), *Controller.GetMortarDetail()),
-            {29.0 * S, Height - 134.0 * S}, Pale, 0.91f * Sf);
-        const TCHAR* Modes[] = {TEXT("3 General"), TEXT("4 Direct"), TEXT("5 Attached")};
-        for (int32 Index = 0; Index < UE_ARRAY_COUNT(Modes); ++Index)
+            {29.0 * S, Height - 134.0 * S}, Pale, 0.88f * Sf);
+
+        FString DeployLabel = TEXT("[U] Undeploy");
+        if (DeployState == EMortarDeployState::Packed) DeployLabel = TEXT("[U] Deploy");
+        else if (DeployState == EMortarDeployState::Deploying) DeployLabel = FString::Printf(TEXT("[U] Deploy %.0fs"), SelectedUnit->GetMortarTransitionRemainingSec());
+        else if (DeployState == EMortarDeployState::Undeploying) DeployLabel = FString::Printf(TEXT("[U] Pack %.0fs"), SelectedUnit->GetMortarTransitionRemainingSec());
+
+        const FString Actions[3] = {TEXT("[C] Area Fire"), TEXT("[T] Targeted"), DeployLabel};
+        const bool ActiveFlags[3] = {
+            Controller.IsMortarAreaOrderMode(),
+            Controller.IsMortarTargetedOrderMode(),
+            bTransitioning || DeployState == EMortarDeployState::Packed
+        };
+        const bool EnabledFlags[3] = {bDeployed, bDeployed, true};
+        for (int32 Index = 0; Index < 3; ++Index)
         {
-            const FBox2D Bounds = MortarModeBounds(Width, Height, Index);
-            const bool bActive = Index == static_cast<int32>(Controller.GetMortarMode());
-            DrawRect(bActive ? FLinearColor(.11f,.28f,.27f,.97f) : FLinearColor(.06f,.10f,.11f,.98f),
-                Bounds.Min.X, Bounds.Min.Y, Bounds.GetSize().X, Bounds.GetSize().Y);
-            Text(Modes[Index], {Bounds.GetCenter().X, Bounds.Min.Y + 4.0 * S}, bActive ? Cyan : Muted, 0.94f * Sf, true);
+            const FBox2D Bounds = MortarActionBounds(Width, Height, Index);
+            const bool bActive = ActiveFlags[Index];
+            const bool bEnabled = EnabledFlags[Index];
+            const FLinearColor Bg = bActive
+                ? (Index == 2 ? FLinearColor(0.32f, 0.24f, 0.09f, 0.97f) : FLinearColor(0.14f, 0.34f, 0.32f, 0.97f))
+                : (bEnabled ? FLinearColor(0.06f, 0.10f, 0.11f, 0.98f) : FLinearColor(0.04f, 0.05f, 0.06f, 0.85f));
+            const FLinearColor Fg = bActive ? (Index == 2 ? Warm : Cyan) : (bEnabled ? Pale : Muted);
+            DrawRect(Bg, Bounds.Min.X, Bounds.Min.Y, Bounds.GetSize().X, Bounds.GetSize().Y);
+            Text(Actions[Index], {Bounds.GetCenter().X, Bounds.Min.Y + 4.0 * S}, Fg, 0.90f * Sf, true);
         }
-        Text(TEXT("RMB enemy  /  Shift+RMB ground"), {29.0 * S, Height - 71.0 * S}, Muted, 0.99f * Sf);
-        Text(Controller.GetMortarStatus(), {29.0 * S, Height - 41.0 * S}, Warm, 1.04f * Sf);
-        FVector AimPoint;
-        if (Controller.GetMortarAimPoint(AimPoint))
+        if (bTransitioning)
         {
-            constexpr int32 Segments = 24;
+            const float BarX = 29.0f * Sf;
+            const float BarY = Height - 77.0f * Sf;
+            const float BarW = 384.0f * Sf;
+            const float BarH = 5.0f * Sf;
+            const float FillFrac = static_cast<float>(SelectedUnit->GetMortarDeployProgress());
+            DrawRect(FLinearColor(0.06f, 0.09f, 0.10f, 0.95f), BarX, BarY, BarW, BarH);
+            DrawRect(DeployState == EMortarDeployState::Deploying ? Cyan : Warm, BarX, BarY, BarW * FillFrac, BarH);
+        }
+        Text(bDeployed
+            ? TEXT("RMB enemy: Unit Barrage  /  [C] Area  /  [T] Targeted  /  [U] Undeploy")
+            : TEXT("Packed: RMB ground to move  /  [U] Deploy (20s) to fire"),
+            {29.0 * S, Height - 68.0 * S}, Muted, 0.84f * Sf);
+        Text(Controller.GetMortarStatus(), {29.0 * S, Height - 41.0 * S}, Warm, 1.02f * Sf);
+        FVector AimPoint;
+        double AimRadiusM = RiverfrontMortarTargetedDispersion;
+        if (Controller.GetMortarAimPoint(AimPoint, &AimRadiusM))
+        {
+            constexpr int32 Segments = 28;
             FVector2D Prior = FVector2D::ZeroVector;
             bool bPrior = false;
+            const double Radius = AimRadiusM * Metre;
             for (int32 Index = 0; Index <= Segments; ++Index)
             {
                 const double Angle = 2.0 * UE_PI * Index / Segments;
-                const double Radius = RiverfrontMortarMarkedRadius * Metre;
                 FVector2D Screen;
                 const bool bVisible = Controller.ProjectWorldLocationToScreen(
                     AimPoint + FVector(FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius, 0), Screen);
                 if (bVisible && bPrior)
                 {
-                    DrawLine(Prior.X, Prior.Y, Screen.X, Screen.Y, Warm, 1.7f);
+                    DrawLine(Prior.X, Prior.Y, Screen.X, Screen.Y, Warm, 1.8f);
                 }
                 bPrior = bVisible;
                 if (bVisible)
@@ -1031,24 +1486,61 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
         }
         if (bSquadSelected)
         {
-            int32 Alpha = 0;
-            for (int32 Index = 0; Index < SelectedUnit->GetSoldierCount(); ++Index)
+            if (SelectedUnit->IsSniperTeam())
             {
-                if (!SelectedUnit->IsSoldierDown(Index))
+                const double HudNow = GetWorld()->GetTimeSeconds();
+                const bool bShooterOk = SelectedUnit->HasLivingSniperShooter();
+                const bool bSpotterOk = SelectedUnit->HasLivingSpotter();
+                const bool bRecovered = SelectedUnit->HasSpotterPickedUpSniperRifle();
+                const bool bRecovering = SelectedUnit->IsSpotterRecoveringSniperRifle(HudNow);
+                const bool bCloseSup = SelectedUnit->IsSpotterCloseSupporting();
+                const TCHAR* RifleTag = SelectedUnit->GetSide() == ERiverfrontSide::Opfor ? TEXT("SVD") : TEXT("M40");
+                const TCHAR* CarbineTag = SelectedUnit->GetSide() == ERiverfrontSide::Opfor ? TEXT("AK") : TEXT("M4");
+                FString TeamStatus;
+                if (bRecovered)
                 {
-                    Alpha += SelectedUnit->GetSoldierSpec(Index).Team == ERiverfrontTeam::Alpha;
+                    TeamStatus = FString::Printf(TEXT("SNIPER DOWN   |   SPOTTER ON %s"), RifleTag);
                 }
+                else if (bRecovering)
+                {
+                    TeamStatus = TEXT("SNIPER DOWN   |   RECOVERING RIFLE");
+                }
+                else if (bCloseSup)
+                {
+                    TeamStatus = FString::Printf(TEXT("SNIPER %s   |   SPOTTER [%s SUPPORT]"),
+                        bShooterOk ? TEXT("OK") : TEXT("DOWN"), CarbineTag);
+                }
+                else
+                {
+                    TeamStatus = FString::Printf(TEXT("SNIPER %s   |   SPOTTER %s%s"),
+                        bShooterOk ? TEXT("OK") : TEXT("DOWN"),
+                        bSpotterOk ? TEXT("OK") : TEXT("DOWN"),
+                        bSpotterOk ? TEXT("  [OPTICS +]") : TEXT(""));
+                }
+                Text(TeamStatus, {29.0 * S, Height - (bInspecting ? 102.0 : 84.0) * S},
+                    (bShooterOk && bSpotterOk) ? Cyan : Warm, 0.96f * Sf);
             }
-            int32 Bravo = 0;
-            for (int32 Index = 0; Index < SelectedUnit->GetSoldierCount(); ++Index)
+            else
             {
-                if (!SelectedUnit->IsSoldierDown(Index))
+                int32 Alpha = 0;
+                for (int32 Index = 0; Index < SelectedUnit->GetSoldierCount(); ++Index)
                 {
-                    Bravo += SelectedUnit->GetSoldierSpec(Index).Team == ERiverfrontTeam::Bravo;
+                    if (!SelectedUnit->IsSoldierDown(Index))
+                    {
+                        Alpha += SelectedUnit->GetSoldierSpec(Index).Team == ERiverfrontTeam::Alpha;
+                    }
                 }
+                int32 Bravo = 0;
+                for (int32 Index = 0; Index < SelectedUnit->GetSoldierCount(); ++Index)
+                {
+                    if (!SelectedUnit->IsSoldierDown(Index))
+                    {
+                        Bravo += SelectedUnit->GetSoldierSpec(Index).Team == ERiverfrontTeam::Bravo;
+                    }
+                }
+                Text(FString::Printf(TEXT("ALPHA %d        BRAVO %d"), Alpha, Bravo),
+                    {29.0 * S, Height - (bInspecting ? 102.0 : 84.0) * S}, Muted, 0.98f * Sf);
             }
-            Text(FString::Printf(TEXT("ALPHA %d        BRAVO %d"), Alpha, Bravo),
-                {29.0 * S, Height - (bInspecting ? 102.0 : 84.0) * S}, Muted, 0.98f * Sf);
         }
         if (bInspecting)
         {
@@ -1250,28 +1742,17 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
                 // --- Dedicated POSTURE Section (persistent until changed: Defensive / Tactical) ---
                 DrawRect(SecBg, PSec.Min.X, PSec.Min.Y, PSec.GetSize().X, PSec.GetSize().Y);
                 DrawRect(FLinearColor(0.24f, 0.62f, 0.74f, 0.75f), PSec.Min.X, PSec.Min.Y, PSec.GetSize().X, 1.5f * Sf);
-                Text(TEXT("POSTURE"), {PSec.Min.X + 7.0 * S, PSec.Min.Y + 2.5 * S}, Cyan, 0.74f * Sf, false);
+                Text(FString::Printf(TEXT("%s  Shift+Y %s"), SelectedUnit->IsAmbushing(HudNowCard) ? TEXT("AMBUSH") : TEXT("POSTURE"), SelectedUnit->DisciplineLabel()), {PSec.Min.X + 7.0 * S, PSec.Min.Y + 2.5 * S}, Cyan, 0.74f * Sf, false);
                 Text(TEXT("[Y]"), {PSec.Max.X - 22.0 * S, PSec.Min.Y + 2.5 * S}, Muted, 0.72f * Sf, false);
 
                 const ERiverfrontAttackPosture ActivePosture = SelectedUnit->GetAttackPosture();
-                static const TCHAR* PLabels[2] = {TEXT("Defensive"), TEXT("Tactical")};
-                static const ERiverfrontAttackPosture PVals[2] = {
-                    ERiverfrontAttackPosture::Defensive,
-                    ERiverfrontAttackPosture::Tactical
-                };
-                static const FLinearColor PAccents[2] = {
-                    FLinearColor(0.42f, 0.72f, 0.97f, 1.0f),
-                    FLinearColor(0.18f, 0.90f, 0.84f, 1.0f)
-                };
-                static const FLinearColor PBgs[2] = {
-                    FLinearColor(0.08f, 0.18f, 0.28f, 0.98f),
-                    FLinearColor(0.07f, 0.26f, 0.28f, 0.98f)
-                };
-                for (int32 p = 0; p < 2; ++p)
+                static const TCHAR* PLabels[] = {TEXT("Def"), TEXT("Tac"), TEXT("Stlth"), TEXT("Agg")};
+                static const FLinearColor PAccents[] = {FLinearColor(0.42f, 0.72f, 0.97f), Cyan, FLinearColor(0.4f, 0.9f, 0.45f), Warm};
+                for (int32 p = 0; p < 4; ++p)
                 {
                     const FBox2D PBtn = PostureButtonBounds(Width, Height, PanelOffset, p);
-                    const bool bOn = (ActivePosture == PVals[p]);
-                    DrawRect(bOn ? PBgs[p] : FLinearColor(0.045f, 0.068f, 0.075f, 0.96f),
+                    const bool bOn = (ActivePosture == static_cast<ERiverfrontAttackPosture>(p));
+                    DrawRect(bOn ? FLinearColor(0.07f, 0.26f, 0.28f, 0.98f) : FLinearColor(0.045f, 0.068f, 0.075f, 0.96f),
                         PBtn.Min.X, PBtn.Min.Y, PBtn.GetSize().X, PBtn.GetSize().Y);
                     DrawRect(bOn ? PAccents[p] : Muted, PBtn.Min.X, PBtn.Min.Y, PBtn.GetSize().X, (bOn ? 2.0f : 1.0f) * Sf);
                     Text(PLabels[p], {PBtn.GetCenter().X, PBtn.Min.Y + 3.5 * S}, bOn ? Pale : Muted, 0.86f * Sf, true);
@@ -1323,6 +1804,20 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
                         TipLine1 = TEXT("Soldiers actively seek optimal firing solutions while");
                         TipLine2 = TEXT("minimizing exposure by staying in cover/concealment.");
                         TipAccent = PAccents[1];
+                    }
+                    else if (PostureButtonBounds(Width, Height, PanelOffset, 2).IsInsideOrOn(HoverMouse))
+                    {
+                        TipTitle = TEXT("STEALTH");
+                        TipLine1 = TEXT("Move slowly and hold fire. Stay concealed for six");
+                        TipLine2 = TEXT("seconds to prepare an ambush. Shift+Y sets range.");
+                        TipAccent = PAccents[2];
+                    }
+                    else if (PostureButtonBounds(Width, Height, PanelOffset, 3).IsInsideOrOn(HoverMouse))
+                    {
+                        TipTitle = TEXT("AGGRESSIVE");
+                        TipLine1 = TEXT("Advance faster with weapons free. Increased");
+                        TipLine2 = TEXT("exposure makes the squad easier to spot.");
+                        TipAccent = PAccents[3];
                     }
                     else if (FMBtn.IsInsideOrOn(HoverMouse))
                     {
@@ -1392,6 +1887,150 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
                 DrawAT4Ring(CursorGround, RiverfrontAT4BlastRadius, LineCol, 1.5f, 24);
             }
         }
+        if (bSquadSelected && Controller.IsInputKeyDown(EKeys::LeftControl) && Controller.GetEnvironment())
+        {
+            FVector2D Mouse, Destination;
+            if (Controller.GetMousePosition(Mouse.X, Mouse.Y) && Controller.GetGroundPointAtCursor(Destination))
+            {
+                const auto& Terrain = *Controller.GetEnvironment();
+                ERiverfrontConcealmentType Type;
+                float Detect = 1, Aim = 1;
+                const bool bInConcealment = Terrain.EvaluateConcealment(Destination, Type, Detect, Aim);
+                int32 Exposed = 0, Covered = 0;
+                for (const auto& Report : Controller.GetEnemyIntel())
+                {
+                    const auto& Contact = Report.Value;
+                    if (!Contact.IsFresh(GetWorld()->GetTimeSeconds())) continue;
+                    const FVector2D Threat = Contact.LastKnownPos;
+                    if (Terrain.IsInDirectionalCover(Destination, Threat)) ++Covered;
+                    else if (Terrain.HasClearShot(Threat, Destination) && !Terrain.IsLineBlockedBySmoke(Threat, Destination)) ++Exposed;
+                }
+                Text(FString::Printf(TEXT("%s / %d open sightlines / %d covered"),
+                    bInConcealment ? ARiverfrontEnvironment::ConcealmentTypeLabel(Type) : TEXT("Open"), Exposed, Covered),
+                    Mouse + FVector2D(0, -44), Exposed ? Warm : Cyan, 0.88f, true);
+                for (int i = 0; i < 24; ++i)
+                {
+                    const FVector2D Dir = FVector2D(1, 0).GetRotated(i * 15.0);
+                    FVector2D End = Destination;
+                    for (double D = 7; D <= 350; D += 7)
+                    {
+                        const FVector2D P = Destination + Dir * D;
+                        if (!Terrain.GetPlayableBounds().IsInside(P) || !Terrain.HasClearShot(Destination, P)
+                            || Terrain.IsLineBlockedBySmoke(Destination, P)
+                            || D > 350 * Terrain.VegetationTransmission(Destination, P, 1.65, 1.65, false)) break;
+                        End = P;
+                    }
+                    FVector2D Screen;
+                    if (Controller.ProjectWorldLocationToScreen(FVector(End, Terrain.SurfaceZ(End) + 0.1) * Metre, Screen))
+                        DrawLine(Mouse.X, Mouse.Y, Screen.X, Screen.Y, FLinearColor(0.2f, 0.9f, 0.8f, 0.18f), 1.0f);
+                }
+            }
+        }
+        auto DrawAreaCursorIcon = [&](FVector2D Pos, FLinearColor Col, bool bWide, bool bInvalid)
+        {
+            constexpr int32 Segs = 16;
+            const double OuterR = 16.0;
+            const double InnerR = 6.5;
+            const FLinearColor Halo(0.02f, 0.03f, 0.04f, 0.85f);
+            for (int32 i = 0; i < Segs; ++i)
+            {
+                if (bWide && (i % 2 == 1)) continue;
+                const double A0 = 2.0 * UE_PI * i / Segs;
+                const double A1 = 2.0 * UE_PI * (i + 1) / Segs;
+                const FVector2D P0 = Pos + FVector2D(FMath::Cos(A0), FMath::Sin(A0)) * OuterR;
+                const FVector2D P1 = Pos + FVector2D(FMath::Cos(A1), FMath::Sin(A1)) * OuterR;
+                DrawLine(P0.X, P0.Y, P1.X, P1.Y, Halo, 3.6f);
+                DrawLine(P0.X, P0.Y, P1.X, P1.Y, Col, 1.9f);
+            }
+            const FVector2D Dirs[4] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            for (const FVector2D& D : Dirs)
+            {
+                const FVector2D A = Pos + D * (InnerR + 2.0);
+                const FVector2D B = Pos + D * (OuterR + 6.0);
+                DrawLine(A.X, A.Y, B.X, B.Y, Halo, 3.4f);
+                DrawLine(A.X, A.Y, B.X, B.Y, Col, 1.8f);
+            }
+            if (bInvalid)
+            {
+                DrawLine(Pos.X - 8.0, Pos.Y - 8.0, Pos.X + 8.0, Pos.Y + 8.0, Col, 2.2f);
+                DrawLine(Pos.X + 8.0, Pos.Y - 8.0, Pos.X - 8.0, Pos.Y + 8.0, Col, 2.2f);
+            }
+            else if (bWide)
+            {
+                const FVector2D Pips[3] = {Pos + FVector2D(-5.0, -3.5), Pos + FVector2D(5.5, -2.0), Pos + FVector2D(-0.5, 5.5)};
+                for (const FVector2D& Pip : Pips)
+                {
+                    DrawRect(Halo, Pip.X - 2.5f, Pip.Y - 2.5f, 5.0f, 5.0f);
+                    DrawRect(Col, Pip.X - 1.5f, Pip.Y - 1.5f, 3.0f, 3.0f);
+                }
+            }
+            else
+            {
+                DrawLine(Pos.X, Pos.Y - 5.0, Pos.X + 5.0, Pos.Y, Col, 1.8f);
+                DrawLine(Pos.X + 5.0, Pos.Y, Pos.X, Pos.Y + 5.0, Col, 1.8f);
+                DrawLine(Pos.X, Pos.Y + 5.0, Pos.X - 5.0, Pos.Y, Col, 1.8f);
+                DrawLine(Pos.X - 5.0, Pos.Y, Pos.X, Pos.Y - 5.0, Col, 1.8f);
+            }
+        };
+        if ((Controller.IsMortarAreaOrderMode() || Controller.IsMortarTargetedOrderMode()) && SelectedUnit && SelectedUnit->IsMortar())
+        {
+            auto DrawMortarRing = [&](FVector2D Center2D, double RadiusM, FLinearColor Color, float Thickness, int32 Segments)
+            {
+                FVector2D Prev = FVector2D::ZeroVector;
+                bool bPrev = false;
+                for (int32 i = 0; i <= Segments; ++i)
+                {
+                    const double Ang = 2.0 * UE_PI * i / Segments;
+                    const FVector2D Pt2D = Center2D + FVector2D(FMath::Cos(Ang) * RadiusM, FMath::Sin(Ang) * RadiusM);
+                    const FVector WorldPt(Pt2D.X * Metre, Pt2D.Y * Metre, Controller.GetSurfaceZ(Pt2D) * Metre + 8.0);
+                    FVector2D Screen;
+                    const bool bVis = Controller.ProjectWorldLocationToScreen(WorldPt, Screen);
+                    if (bVis && bPrev)
+                    {
+                        DrawLine(Prev.X, Prev.Y, Screen.X, Screen.Y, Color, Thickness);
+                    }
+                    bPrev = bVis;
+                    if (bVis) Prev = Screen;
+                }
+            };
+
+            const bool bWideArea = Controller.IsMortarAreaOrderMode();
+            const double DispR = bWideArea ? RiverfrontMortarAreaDispersion : RiverfrontMortarTargetedDispersion;
+            const int32 SalvoCount = bWideArea ? RiverfrontMortarAreaRounds : RiverfrontMortarTargetedRounds;
+            const FVector2D MortarPos = SelectedUnit->GetGroundPosition();
+            FVector2D Mouse, Ground;
+            if (Controller.GetMousePosition(Mouse.X, Mouse.Y))
+            {
+                if (Controller.GetGroundPointAtCursor(Ground))
+                {
+                    const double DistM = FVector2D::Distance(MortarPos, Ground) * RiverfrontTacticalMetresPerUnit;
+                    const bool bTooClose = DistM < RiverfrontMortarMinRange;
+                    const bool bOutOfRange = DistM > RiverfrontMortarMaxRange;
+                    const bool bDangerClose = !bTooClose && !bOutOfRange && Controller.HasFriendlyInMortarZone(Ground, DispR + 2.0);
+                    const FLinearColor ZoneCol = (bTooClose || bOutOfRange)
+                        ? FLinearColor(1.0f, 0.28f, 0.22f, 0.92f)
+                        : (bDangerClose
+                            ? FLinearColor(1.0f, 0.48f, 0.16f, 0.94f)
+                            : (bWideArea ? FLinearColor(1.0f, 0.78f, 0.26f, 0.94f) : FLinearColor(0.24f, 0.94f, 0.90f, 0.94f)));
+                    DrawMortarRing(Ground, DispR, ZoneCol, 2.1f, 32);
+                    DrawMortarRing(Ground, RiverfrontMortarEffectRadius, FLinearColor(ZoneCol.R, ZoneCol.G, ZoneCol.B, 0.52f), 1.3f, 20);
+                    DrawAreaCursorIcon(Mouse, ZoneCol, bWideArea, bTooClose || bOutOfRange);
+                    const FString Tag = bTooClose
+                        ? FString::Printf(TEXT("TOO CLOSE (%.0fm < %.0fm MIN)"), DistM, RiverfrontMortarMinRange)
+                        : (bOutOfRange
+                            ? FString::Printf(TEXT("OUT OF RANGE (%.0fm / %.0fm)"), DistM, RiverfrontMortarMaxRange)
+                            : (bDangerClose
+                                ? FString::Printf(TEXT("DANGER CLOSE! %s (%.0fm, %d rds)"), bWideArea ? TEXT("AREA") : TEXT("TARGETED"), DistM, SalvoCount)
+                                : FString::Printf(TEXT("%s (%.0fm / %.0fm, %.0fm spread, %d rds)"),
+                                    bWideArea ? TEXT("MORTAR AREA FIRE") : TEXT("MORTAR TARGETED"), DistM, RiverfrontMortarMaxRange, DispR, SalvoCount)));
+                    Text(Tag, Mouse + FVector2D(0.0, -32.0), ZoneCol, 0.92f, true);
+                }
+                else
+                {
+                    DrawAreaCursorIcon(Mouse, bWideArea ? Warm : Cyan, bWideArea, false);
+                }
+            }
+        }
         if (Controller.IsSuppressOrderMode() && bSquadSelected)
         {
             auto DrawSupRing = [&](FVector2D Center2D, double RadiusM, FLinearColor Color, float Thickness, int32 Segments)
@@ -1417,19 +2056,27 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
             const FVector2D SquadPos = SelectedUnit->GetGroundPosition();
             DrawSupRing(SquadPos, RiverfrontSuppressMaxRange, FLinearColor(1.0f, 0.72f, 0.22f, 0.65f), 1.6f, 44);
             FVector2D Mouse, Ground;
-            if (Controller.GetMousePosition(Mouse.X, Mouse.Y) && Controller.GetGroundPointAtCursor(Ground))
+            if (Controller.GetMousePosition(Mouse.X, Mouse.Y))
             {
-                const double Dist = FVector2D::Distance(SquadPos, Ground);
-                const bool bOutOfRange = Dist > RiverfrontSuppressMaxRange;
-                const FLinearColor ZoneCol = bOutOfRange
-                    ? FLinearColor(1.0f, 0.32f, 0.24f, 0.85f)
-                    : FLinearColor(1.0f, 0.76f, 0.24f, 0.90f);
-                DrawSupRing(Ground, RiverfrontSuppressRadius, ZoneCol, 2.0f, 28);
-                DrawSupRing(Ground, 1.2, FLinearColor(ZoneCol.R, ZoneCol.G, ZoneCol.B, 0.55f), 1.3f, 16);
-                const FString Tag = bOutOfRange
-                    ? FString::Printf(TEXT("OUT OF RANGE (%.0fm / %.0fm)"), Dist, RiverfrontSuppressMaxRange)
-                    : FString::Printf(TEXT("SUPPRESSIVE ZONE (%.0fm)"), Dist);
-                Text(Tag, Mouse + FVector2D(0.0, -24.0), ZoneCol, 0.92f, true);
+                if (Controller.GetGroundPointAtCursor(Ground))
+                {
+                    const double Dist = FVector2D::Distance(SquadPos, Ground);
+                    const bool bOutOfRange = Dist > RiverfrontSuppressMaxRange;
+                    const FLinearColor ZoneCol = bOutOfRange
+                        ? FLinearColor(1.0f, 0.32f, 0.24f, 0.85f)
+                        : FLinearColor(1.0f, 0.76f, 0.24f, 0.90f);
+                    DrawSupRing(Ground, RiverfrontSuppressRadius, ZoneCol, 2.0f, 28);
+                    DrawSupRing(Ground, 1.2, FLinearColor(ZoneCol.R, ZoneCol.G, ZoneCol.B, 0.55f), 1.3f, 16);
+                    DrawAreaCursorIcon(Mouse, ZoneCol, true, bOutOfRange);
+                    const FString Tag = bOutOfRange
+                        ? FString::Printf(TEXT("OUT OF RANGE (%.0fm / %.0fm)"), Dist * RiverfrontTacticalMetresPerUnit, RiverfrontSuppressMaxRange * RiverfrontTacticalMetresPerUnit)
+                        : FString::Printf(TEXT("SUPPRESSIVE ZONE (%.0fm)"), Dist * RiverfrontTacticalMetresPerUnit);
+                    Text(Tag, Mouse + FVector2D(0.0, -32.0), ZoneCol, 0.92f, true);
+                }
+                else
+                {
+                    DrawAreaCursorIcon(Mouse, Warm, true, false);
+                }
             }
         }
         if (Controller.IsSmokeOrderMode() && bSquadSelected)
@@ -1707,7 +2354,7 @@ void ARiverfrontHUD::DrawTacticalStatusAndCaptions(const ARiverfrontController& 
     DrawRect(Slate, 17.0f * Sf, 17.0f * Sf, 212.0f * Sf, 43.0f * Sf);
     if (Controller.IsNaturalValleyMode())
     {
-        Text(TEXT("NATURAL VALLEY"), {28.0 * S, 22.0 * S}, Cyan, 1.35f * Sf);
+        Text(Controller.GetEnvironment()->IsVisibilityQA() ? TEXT("VISIBILITY QA") : TEXT("NATURAL VALLEY"), {28.0 * S, 22.0 * S}, Cyan, 1.35f * Sf);
         Text(FString::Printf(TEXT("1008x1008m  |  %s  |  %s"),
             Controller.IsNaturalValleyAridBiome() ? TEXT("ARID") : TEXT("TEMPERATE"),
             Controller.IsLowAngle() ? TEXT("LOW") : TEXT("TOP")), {28.0 * S, 42.0 * S}, Muted, 0.88f * Sf);
@@ -1754,13 +2401,18 @@ void ARiverfrontHUD::DrawTacticalStatusAndCaptions(const ARiverfrontController& 
         Text(Caption, {RadioX + 12.0 * S, RadioY + 6.0 * S}, FLinearColor(1.0f, 0.90f, 0.62f, 1.0f), RadioScale);
     }
     const int32 AlliedCount = Controller.GetActiveCount(ERiverfrontSide::Allied);
-    const int32 OpforCount = Controller.GetActiveCount(ERiverfrontSide::Opfor);
+    int32 OpforCount = 0;
+    for (const ARiverfrontUnit* Enemy : Controller.GetUnits())
+    {
+        if (Enemy && Enemy->GetSide() == ERiverfrontSide::Opfor && Enemy->IsAlive() && !Enemy->IsEmbarked()
+            && Controller.IsUnitSpottedForPlayer(*Enemy)) ++OpforCount;
+    }
     const float StatusX = Canvas->ClipX - 227.0f * Sf;
     DrawRect(Slate, StatusX, 17.0f * Sf, 210.0f * Sf, 53.0f * Sf);
     Text(FString::Printf(TEXT("ALLIES  %d"), AlliedCount), {StatusX + 12.0 * S, 23.0 * S}, Allied, 1.23f * Sf);
-    Text(FString::Printf(TEXT("OPFOR  %d"), OpforCount), {StatusX + 118.0 * S, 23.0 * S}, Opfor, 1.23f * Sf);
+    Text(FString::Printf(TEXT("SEEN  %d"), OpforCount), {StatusX + 118.0 * S, 23.0 * S}, Opfor, 1.23f * Sf);
     const TCHAR* EncounterStatus = Controller.IsSandboxMode()
-        ? (Controller.IsSandboxAIEnabled() ? TEXT("SANDBOX  /  AI ENGAGING") : TEXT("SANDBOX  /  AI HOLD FIRE"))
+        ? (Controller.IsSandboxAIEnabled() ? TEXT("AI ENGAGING") : TEXT("AI HOLD FIRE"))
         : (Controller.HasCombatStarted() ? TEXT("ENGAGEMENT ACTIVE") : TEXT("Right-click a red unit to attack"));
     if (!Controller.IsSandboxMode() && Controller.HasEncounterEnded())
     {
@@ -1770,7 +2422,7 @@ void ARiverfrontHUD::DrawTacticalStatusAndCaptions(const ARiverfrontController& 
     Text(EncounterStatus, {StatusX + 12.0 * S, 48.0 * S}, Pale, 0.96f * Sf);
 
     const FString Controls = Controller.IsSandboxMode()
-        ? TEXT("Space Pause  O AtkMove  L FoW  1-9 Grps  G Frag  V Smoke  C Suppress  T AT4  B Bound  H Aid  F1/F2 Cam")
+        ? TEXT("Ctrl Sight  Y Posture  Shift+Y Fire  C Suppress  L FoW  F1/F2 Cam")
         : (bSquadSelected
             ? TEXT("Space Pause  O AtkMove  L FoW  1-9 Grps  Y Posture  M Maneuver  G Frag  V Smoke  B Bound  F1/F2 Cam  X Stop")
             : TEXT("Space Pause  O AtkMove  L FoW  1-9 Grps  WASD Pan  Q/E Rot  F1/F2 Cam  Shift+RMB Queue  X Stop  Tab Supply"));
@@ -1800,15 +2452,55 @@ void ARiverfrontHUD::DrawTacticalMinimap(const ARiverfrontController& Controller
     const FBox2D Bounds = Controller.GetEnvironment()->GetPlayableBounds();
 
     DrawRect(FLinearColor(0.018f, 0.030f, 0.034f, 0.90f), MapRect.Min.X, MapRect.Min.Y, Size.X, Size.Y);
-    // Subtle tactical grid crosshairs
-    DrawLine(MapRect.Min.X, MapRect.GetCenter().Y, MapRect.Max.X, MapRect.GetCenter().Y, FLinearColor(0.22f, 0.36f, 0.38f, 0.35f), 1.0f);
-    DrawLine(MapRect.GetCenter().X, MapRect.Min.Y, MapRect.GetCenter().X, MapRect.Max.Y, FLinearColor(0.22f, 0.36f, 0.38f, 0.35f), 1.0f);
+    // Numeric MGRS 50m Major Grid lines (true translucent blending so minimap stays crisp)
+    auto DrawAlphaLine = [this](FVector2D A, FVector2D B, const FLinearColor& Col, float Thick)
+    {
+        FCanvasLineItem Line(A, B);
+        Line.SetColor(Col);
+        Line.LineThickness = Thick;
+        Line.BlendMode = SE_BLEND_Translucent;
+        Canvas->DrawItem(Line);
+    };
+    const FLinearColor GridLineCol(0.24f, 0.72f, 0.70f, 0.28f);
+    const FLinearColor GridLabelCol(0.58f, 0.86f, 0.84f, 0.78f);
+    const double SpanX = FMath::Max(1.0, Bounds.Max.X - Bounds.Min.X);
+    const double SpanY = FMath::Max(1.0, Bounds.Max.Y - Bounds.Min.Y);
+    const int32 MajorStepCount = (SpanX > 520.0 || SpanY > 520.0) ? 2 : 1;
+    const double StepM = RiverfrontGridMajorSizeM * MajorStepCount;
+    for (double Dx = StepM; Dx < SpanX - 1.0; Dx += StepM)
+    {
+        const FVector2D Top = WorldToMinimapScreen(FVector2D(Bounds.Min.X + Dx, Bounds.Max.Y), Bounds, MapRect);
+        const FVector2D Bot = WorldToMinimapScreen(FVector2D(Bounds.Min.X + Dx, Bounds.Min.Y), Bounds, MapRect);
+        DrawAlphaLine({Top.X, MapRect.Min.Y + 14.0f * Sf}, {Bot.X, MapRect.Max.Y}, GridLineCol, 1.0f);
+        const int32 E2 = RiverfrontGridOriginMajorEasting + FMath::RoundToInt(Dx / RiverfrontGridMajorSizeM);
+        Text(FString::Printf(TEXT("%02d"), E2), {Bot.X + 2.0 * S, MapRect.Max.Y - 12.0 * S}, GridLabelCol, 0.68f * Sf);
+    }
+    for (double Dy = StepM; Dy < SpanY - 1.0; Dy += StepM)
+    {
+        const FVector2D Left = WorldToMinimapScreen(FVector2D(Bounds.Min.X, Bounds.Min.Y + Dy), Bounds, MapRect);
+        if (Left.Y <= MapRect.Min.Y + 16.0 * S) continue;
+        DrawAlphaLine({MapRect.Min.X, Left.Y}, {MapRect.Max.X, Left.Y}, GridLineCol, 1.0f);
+        const int32 N2 = RiverfrontGridOriginMajorNorthing + FMath::RoundToInt(Dy / RiverfrontGridMajorSizeM);
+        Text(FString::Printf(TEXT("%02d"), N2), {MapRect.Min.X + 3.0 * S, Left.Y - 11.0 * S}, GridLabelCol, 0.68f * Sf);
+    }
+    DrawRect(FLinearColor(0.012f, 0.022f, 0.026f, 0.92f), MapRect.Min.X + 1.0f, MapRect.Min.Y + 1.0f, Size.X - 2.0f, 15.0f * Sf);
     DrawLine(MapRect.Min.X, MapRect.Min.Y, MapRect.Max.X, MapRect.Min.Y, Cyan, 1.5f * Sf);
     DrawLine(MapRect.Min.X, MapRect.Max.Y, MapRect.Max.X, MapRect.Max.Y, Cyan, 1.0f);
     DrawLine(MapRect.Min.X, MapRect.Min.Y, MapRect.Min.X, MapRect.Max.Y, Cyan, 1.0f);
     DrawLine(MapRect.Max.X, MapRect.Min.Y, MapRect.Max.X, MapRect.Max.Y, Cyan, 1.0f);
 
     const double Now = GetWorld()->GetTimeSeconds();
+    for (const FRiverfrontVoiceMarker& Marker : Controller.GetVoiceMarkers())
+    {
+        const FVector2D MPt = WorldToMinimapScreen(Marker.WorldPos, Bounds, MapRect);
+        const float Pulse = 5.5f + 2.0f * FMath::Sin(static_cast<float>(Now * 7.0));
+        const float Half = Pulse * Sf;
+        const FLinearColor MarkCol(0.32f, 0.96f, 0.88f, 0.92f);
+        DrawLine(MPt.X - Half, MPt.Y - Half, MPt.X + Half, MPt.Y - Half, MarkCol, 1.5f);
+        DrawLine(MPt.X - Half, MPt.Y + Half, MPt.X + Half, MPt.Y + Half, MarkCol, 1.5f);
+        DrawLine(MPt.X - Half, MPt.Y - Half, MPt.X - Half, MPt.Y + Half, MarkCol, 1.5f);
+        DrawLine(MPt.X + Half, MPt.Y - Half, MPt.X + Half, MPt.Y + Half, MarkCol, 1.5f);
+    }
     for (const ARiverfrontUnit* Unit : Controller.GetUnits())
     {
         if (!Unit || !Unit->IsAlive() || Unit->IsEmbarked())
@@ -1820,7 +2512,7 @@ void ARiverfrontHUD::DrawTacticalMinimap(const ARiverfrontController& Controller
         {
             if (const FRiverfrontIntelContact* Contact = Controller.GetEnemyIntel().Find(Unit))
             {
-                if (Contact->LastSeenAt > -5.0 && (Now - Contact->LastSeenAt) <= 20.0)
+                if (Contact->IsFresh(Now))
                 {
                     const FVector2D Ghost = WorldToMinimapScreen(Contact->LastKnownPos, Bounds, MapRect);
                     DrawRect(FLinearColor(0.98f, 0.72f, 0.24f, 0.55f), Ghost.X - 2.0f * Sf, Ghost.Y - 2.0f * Sf, 4.0f * Sf, 4.0f * Sf);
@@ -1837,8 +2529,328 @@ void ARiverfrontHUD::DrawTacticalMinimap(const ARiverfrontController& Controller
         DrawRect(DotCol, Pt.X - 2.5f * Sf, Pt.Y - 2.5f * Sf, 5.0f * Sf, 5.0f * Sf);
     }
 
-    const FString Header = Controller.IsFogOfWarEnabled() ? TEXT("MINIMAP  [FOW ON · L]") : TEXT("MINIMAP  [FOW OFF · L]");
-    Text(Header, {MapRect.Min.X + 6.0 * S, MapRect.Min.Y + 4.0 * S}, Muted, 0.76f * Sf);
+    FVector2D CursorGround;
+    FString GridSuffix;
+    if (Controller.GetCursorGroundPoint(CursorGround) && Bounds.IsInsideOrOn(CursorGround))
+    {
+        GridSuffix = FString::Printf(TEXT("  |  %s (%s)"),
+            *RiverfrontGrid::WorldToGrid4(CursorGround, Bounds),
+            *RiverfrontGrid::WorldToGrid6(CursorGround, Bounds));
+    }
+    const FString Header = FString::Printf(TEXT("AB%s"), *GridSuffix);
+    Text(Header, {MapRect.Min.X + 6.0 * S, MapRect.Min.Y + 3.0 * S}, Cyan, 0.72f * Sf);
+}
+
+void ARiverfrontHUD::DrawTacticalGridOverlay(const ARiverfrontController& Controller)
+{
+    const ARiverfrontEnvironment* Env = Controller.GetEnvironment();
+    if (!Env)
+    {
+        return;
+    }
+    const FBox2D Bounds = Env->GetPlayableBounds();
+    const double S = ComputeHudScale(Canvas->ClipX, Canvas->ClipY);
+    const float Sf = static_cast<float>(S);
+    const double Now = GetWorld()->GetTimeSeconds();
+
+    auto ProjectGround = [&](FVector2D Pos, FVector2D& OutScreen) -> bool
+    {
+        const FVector WorldCm(Pos.X * Metre, Pos.Y * Metre, (Env->SurfaceZ(Pos) + 0.14) * Metre);
+        return Controller.ProjectWorldLocationToScreen(WorldCm, OutScreen);
+    };
+
+    // 3D holographic textured grid lines are rendered directly in world space via ARiverfrontEnvironment's
+    // M_HoloGrid translucent ribbon + vertical scanline fin meshes; Canvas draws only translucent coordinate labels & order reticles!
+    auto DrawAlphaLine = [this](FVector2D A, FVector2D B, const FLinearColor& Col, float Thick)
+    {
+        FCanvasLineItem Line(A, B);
+        Line.SetColor(Col);
+        Line.LineThickness = Thick;
+        Line.BlendMode = SE_BLEND_Translucent;
+        Canvas->DrawItem(Line);
+    };
+
+    const ERiverfrontGridOverlayMode GridMode = Controller.GetGridOverlayMode();
+    FBox2D ActiveHoverBox;
+    bool bHoverBoxDragging = false;
+    const bool bHasHoverBox = Controller.GetActiveHoverGridBox(ActiveHoverBox, bHoverBoxDragging);
+
+    if (GridMode == ERiverfrontGridOverlayMode::HoverOnly)
+    {
+        // Hover-only mode: clean valley floor with NO persistent grid labels; on mouse hover,
+        // highlight BOTH the hovered 50m Major square label and 5m Minor square label clearly!
+        FVector2D CursorGround;
+        if (!bHoverBoxDragging && Controller.GetCursorGroundPoint(CursorGround) && Bounds.IsInsideOrOn(CursorGround))
+        {
+            const int32 MaxMinorX = FMath::Max(0, FMath::CeilToInt((Bounds.Max.X - Bounds.Min.X) / RiverfrontGridMinorSizeM) - 1);
+            const int32 MaxMinorY = FMath::Max(0, FMath::CeilToInt((Bounds.Max.Y - Bounds.Min.Y) / RiverfrontGridMinorSizeM) - 1);
+            const int32 MinorX = FMath::Clamp(FMath::FloorToInt((CursorGround.X - Bounds.Min.X) / RiverfrontGridMinorSizeM), 0, MaxMinorX);
+            const int32 MinorY = FMath::Clamp(FMath::FloorToInt((CursorGround.Y - Bounds.Min.Y) / RiverfrontGridMinorSizeM), 0, MaxMinorY);
+            const int32 MajorX = MinorX / 10;
+            const int32 MajorY = MinorY / 10;
+
+            const double MajX0 = FMath::Clamp(Bounds.Min.X + MajorX * RiverfrontGridMajorSizeM, Bounds.Min.X, Bounds.Max.X);
+            const double MajX1 = FMath::Clamp(MajX0 + RiverfrontGridMajorSizeM, Bounds.Min.X, Bounds.Max.X);
+            const double MajY0 = FMath::Clamp(Bounds.Min.Y + MajorY * RiverfrontGridMajorSizeM, Bounds.Min.Y, Bounds.Max.Y);
+            const double MajY1 = FMath::Clamp(MajY0 + RiverfrontGridMajorSizeM, Bounds.Min.Y, Bounds.Max.Y);
+            const FVector2D MajCenter((MajX0 + MajX1) * 0.5, (MajY0 + MajY1) * 0.5);
+
+            const FVector2D MinCenter(
+                FMath::Clamp(Bounds.Min.X + (MinorX + 0.5) * RiverfrontGridMinorSizeM, Bounds.Min.X, Bounds.Max.X),
+                FMath::Clamp(Bounds.Min.Y + (MinorY + 0.5) * RiverfrontGridMinorSizeM, Bounds.Min.Y, Bounds.Max.Y));
+
+            const FString MajCode = FString::Printf(TEXT("AB %02d %02d"),
+                RiverfrontGridOriginMajorEasting + MajorX, RiverfrontGridOriginMajorNorthing + MajorY);
+            const FString MinCode = FString::Printf(TEXT("%03d %03d"),
+                RiverfrontGridOriginMajorEasting * 10 + MinorX, RiverfrontGridOriginMajorNorthing * 10 + MinorY);
+
+            // 1. Highlighted Major Square label (large, crisp, high-visibility glow + pill at square center)
+            FVector2D MajPt;
+            bool bDrewMajorCenter = false;
+            if (ProjectGround(MajCenter, MajPt)
+                && MajPt.X > 28.0 && MajPt.X < Canvas->ClipX - 28.0 && MajPt.Y > 46.0 && MajPt.Y < Canvas->ClipY - 36.0)
+            {
+                const float MajScale = 1.65f * Sf;
+                float MW = 0.0f, MH = 0.0f;
+                GetTextSize(MajCode, MW, MH, GEngine->GetSmallFont(), MajScale);
+                DrawRect(FLinearColor(0.012f, 0.036f, 0.042f, 0.66f), MajPt.X - MW * 0.5f - 9.0f * Sf, MajPt.Y - MH * 0.5f - 4.0f * Sf,
+                    MW + 18.0f * Sf, MH + 8.0f * Sf);
+                Text(MajCode, MajPt + FVector2D(1.5 * S, -MH * 0.5 + 1.0 * S), FLinearColor(0.12f, 0.86f, 0.86f, 0.52f), MajScale, true);
+                Text(MajCode, MajPt + FVector2D(0.0, -MH * 0.5), FLinearColor(0.76f, 1.00f, 0.96f, 0.94f), MajScale, true);
+                bDrewMajorCenter = true;
+            }
+
+            // 2. Highlighted Minor Square label (crisp glowing tag right above the hovered 5m minor cell;
+            //    automatically includes Major code whenever zoomed in so MajCenter is off-screen!)
+            FVector2D MinPt;
+            if (ProjectGround(MinCenter, MinPt)
+                && MinPt.X > 16.0 && MinPt.X < Canvas->ClipX - 16.0 && MinPt.Y > 36.0 && MinPt.Y < Canvas->ClipY - 22.0)
+            {
+                const FString TagText = bDrewMajorCenter
+                    ? MinCode
+                    : FString::Printf(TEXT("%s  |  %s"), *MajCode, *MinCode);
+                const float MinScale = 0.94f * Sf;
+                float NW = 0.0f, NH = 0.0f;
+                GetTextSize(TagText, NW, NH, GEngine->GetSmallFont(), MinScale);
+                const float TagY = FMath::Max(44.0f * Sf, static_cast<float>(MinPt.Y) - NH - 12.0f * Sf);
+                const float TagX = FMath::Clamp(static_cast<float>(MinPt.X) - NW * 0.5f - 7.0f * Sf,
+                    8.0f * Sf, FMath::Max(8.0f * Sf, Canvas->ClipX - NW - 22.0f * Sf));
+                DrawRect(FLinearColor(0.014f, 0.044f, 0.042f, 0.84f), TagX, TagY - 2.0f * Sf, NW + 14.0f * Sf, NH + 4.0f * Sf);
+                DrawRect(FLinearColor(0.42f, 1.00f, 0.84f, 0.94f), TagX, TagY - 2.0f * Sf, 2.5f * Sf, NH + 4.0f * Sf);
+                Text(TagText, {TagX + 7.0 * S + NW * 0.5, TagY}, FLinearColor(0.76f, 1.00f, 0.92f, 0.98f), MinScale, true);
+            }
+        }
+    }
+    else if (GridMode != ERiverfrontGridOverlayMode::Off)
+    {
+        const double SpanX = FMath::Max(1.0, Bounds.Max.X - Bounds.Min.X);
+        const double SpanY = FMath::Max(1.0, Bounds.Max.Y - Bounds.Min.Y);
+
+        // Centered semi-transparent Minor Grid labels (~0.76f, matching old major label size) when Minor overlay is enabled
+        if (GridMode == ERiverfrontGridOverlayMode::MajorAndMinor)
+        {
+            const FVector2D FocusPos = Controller.GetCameraFocus2D();
+            FVector2D ProbeA, ProbeB;
+            double MinorPixSize = 0.0;
+            if (ProjectGround(FocusPos, ProbeA) && ProjectGround(FocusPos + FVector2D(RiverfrontGridMinorSizeM, 0.0), ProbeB))
+            {
+                MinorPixSize = FVector2D::Distance(ProbeA, ProbeB);
+            }
+            const int32 MinorLabelStride = (MinorPixSize >= 46.0 * S) ? 1 : ((MinorPixSize >= 24.0 * S) ? 2 : 5);
+            const FLinearColor MinorTextCol(0.62f, 0.96f, 0.92f, 0.34f);
+            constexpr double MinorLabelRadiusM = 85.0;
+            const int32 LStartX = FMath::Max(0, FMath::FloorToInt((FMath::Max(Bounds.Min.X, FocusPos.X - MinorLabelRadiusM) - Bounds.Min.X) / RiverfrontGridMinorSizeM));
+            const int32 LEndX = FMath::Min(FMath::FloorToInt(SpanX / RiverfrontGridMinorSizeM) - 1,
+                FMath::CeilToInt((FMath::Min(Bounds.Max.X, FocusPos.X + MinorLabelRadiusM) - Bounds.Min.X) / RiverfrontGridMinorSizeM));
+            const int32 LStartY = FMath::Max(0, FMath::FloorToInt((FMath::Max(Bounds.Min.Y, FocusPos.Y - MinorLabelRadiusM) - Bounds.Min.Y) / RiverfrontGridMinorSizeM));
+            const int32 LEndY = FMath::Min(FMath::FloorToInt(SpanY / RiverfrontGridMinorSizeM) - 1,
+                FMath::CeilToInt((FMath::Min(Bounds.Max.Y, FocusPos.Y + MinorLabelRadiusM) - Bounds.Min.Y) / RiverfrontGridMinorSizeM));
+            for (int32 ix = LStartX; ix <= LEndX; ++ix)
+            {
+                if ((ix % MinorLabelStride) != 0) continue;
+                const int32 E3 = RiverfrontGridOriginMajorEasting * 10 + ix;
+                for (int32 iy = LStartY; iy <= LEndY; ++iy)
+                {
+                    if ((iy % MinorLabelStride) != 0) continue;
+                    if ((ix % 10 == 4 || ix % 10 == 5) && (iy % 10 == 4 || iy % 10 == 5)) continue;
+                    const FVector2D CellCenter(
+                        Bounds.Min.X + (ix + 0.5) * RiverfrontGridMinorSizeM,
+                        Bounds.Min.Y + (iy + 0.5) * RiverfrontGridMinorSizeM);
+                    if (!Bounds.IsInsideOrOn(CellCenter)) continue;
+                    FVector2D Pt;
+                    if (ProjectGround(CellCenter, Pt)
+                        && Pt.X > 40.0 && Pt.X < Canvas->ClipX - 40.0 && Pt.Y > 74.0 && Pt.Y < Canvas->ClipY - 120.0)
+                    {
+                        const int32 N3 = RiverfrontGridOriginMajorNorthing * 10 + iy;
+                        Text(FString::Printf(TEXT("%03d %03d"), E3, N3), Pt + FVector2D(0.0, -5.0 * S), MinorTextCol, 0.76f * Sf, true);
+                    }
+                }
+            }
+        }
+
+        // Large semi-transparent holographic Major Square coordinates centered directly inside each 50m square
+        const FLinearColor MajorLabelGlow(0.10f, 0.58f, 0.56f, 0.16f);
+        const FLinearColor MajorLabelCol(0.66f, 0.98f, 0.94f, 0.36f);
+        for (double Dx = 0.0; Dx < SpanX - 1.0; Dx += RiverfrontGridMajorSizeM)
+        {
+            const int32 E2 = RiverfrontGridOriginMajorEasting + FMath::RoundToInt(Dx / RiverfrontGridMajorSizeM);
+            const double CellX0 = Bounds.Min.X + Dx;
+            const double CellX1 = FMath::Min(Bounds.Max.X, CellX0 + RiverfrontGridMajorSizeM);
+            for (double Dy = 0.0; Dy < SpanY - 1.0; Dy += RiverfrontGridMajorSizeM)
+            {
+                const double CellY0 = Bounds.Min.Y + Dy;
+                const double CellY1 = FMath::Min(Bounds.Max.Y, CellY0 + RiverfrontGridMajorSizeM);
+                const FVector2D SquareCenter((CellX0 + CellX1) * 0.5, (CellY0 + CellY1) * 0.5);
+                FVector2D Pt;
+                if (ProjectGround(SquareCenter, Pt)
+                    && Pt.X > 44.0 && Pt.X < Canvas->ClipX - 44.0 && Pt.Y > 74.0 && Pt.Y < Canvas->ClipY - 120.0)
+                {
+                    const int32 N2 = RiverfrontGridOriginMajorNorthing + FMath::RoundToInt(Dy / RiverfrontGridMajorSizeM);
+                    const FString Code = FString::Printf(TEXT("%02d %02d"), E2, N2);
+                    const float MajorScale = 1.62f * Sf;
+                    Text(Code, Pt + FVector2D(1.5 * S, -9.0 * S), MajorLabelGlow, MajorScale, true);
+                    Text(Code, Pt + FVector2D(0.0, -10.5 * S), MajorLabelCol, MajorScale, true);
+                }
+            }
+        }
+    }
+
+    // Draw glowing coordinate banner & corner grid chips for visual Dragged/Pinned Squared Grid Area (Hover Mode)
+    if (bHasHoverBox && ActiveHoverBox.bIsValid)
+    {
+        const FVector2D BoxSize = ActiveHoverBox.GetSize();
+        const int32 CellsX = FMath::Max(1, FMath::RoundToInt(BoxSize.X / RiverfrontGridMinorSizeM));
+        const int32 CellsY = FMath::Max(1, FMath::RoundToInt(BoxSize.Y / RiverfrontGridMinorSizeM));
+        const FString GMin = RiverfrontGrid::WorldToGrid6(ActiveHoverBox.Min + FVector2D(0.5, 0.5), Bounds);
+        const FString GMax = RiverfrontGrid::WorldToGrid6(ActiveHoverBox.Max - FVector2D(0.5, 0.5), Bounds);
+        const FString GCtr = RiverfrontGrid::WorldToGrid6(ActiveHoverBox.GetCenter(), Bounds);
+        const FLinearColor Accent(0.42f, 1.00f, 0.92f, 0.96f);
+
+        FVector2D CtrPt;
+        if (ProjectGround(ActiveHoverBox.GetCenter(), CtrPt)
+            && CtrPt.X > 40.0 && CtrPt.X < Canvas->ClipX - 40.0 && CtrPt.Y > 74.0 && CtrPt.Y < Canvas->ClipY - 120.0)
+        {
+            const FString Label = FString::Printf(TEXT("GRID AREA: AB %s - %s  |  %.0fx%.0fm (%dx%d)  |  CTR AB %s"),
+                *GMin, *GMax, BoxSize.X, BoxSize.Y, CellsX, CellsY, *GCtr);
+            const float LScale = 0.88f * Sf;
+            float LW = 0.0f, LH = 0.0f;
+            GetTextSize(Label, LW, LH, GEngine->GetSmallFont(), LScale);
+            const float LX = static_cast<float>(CtrPt.X) - LW * 0.5f - 8.0f * Sf;
+            const float LY = static_cast<float>(CtrPt.Y) - LH - 14.0f * Sf;
+            DrawRect(FLinearColor(0.016f, 0.036f, 0.040f, 0.86f), LX, LY - 3.0f * Sf, LW + 16.0f * Sf, LH + 6.0f * Sf);
+            DrawRect(Accent, LX, LY - 3.0f * Sf, 3.0f * Sf, LH + 6.0f * Sf);
+            Text(Label, {CtrPt.X, LY}, Accent, LScale, true);
+        }
+        FVector2D SWPt, NEPt;
+        if (ProjectGround(ActiveHoverBox.Min, SWPt) && SWPt.X > 30.0 && SWPt.X < Canvas->ClipX - 30.0)
+        {
+            Text(GMin, SWPt + FVector2D(0.0, 6.0 * S), Accent, 0.78f * Sf, true);
+        }
+        if (ProjectGround(ActiveHoverBox.Max, NEPt) && NEPt.X > 30.0 && NEPt.X < Canvas->ClipX - 30.0)
+        {
+            Text(GMax, NEPt + FVector2D(0.0, -14.0 * S), Accent, 0.78f * Sf, true);
+        }
+    }
+
+    // Draw true-translucent glowing order highlight & tactical target reticle for active voice orders
+    for (const FRiverfrontVoiceMarker& Marker : Controller.GetVoiceMarkers())
+    {
+        const float Alpha = static_cast<float>(FMath::Clamp((Marker.ExpiresAt - Now) / 2.5, 0.25, 1.0));
+        const FLinearColor BoxCol(0.26f, 0.98f, 0.90f, Alpha * 0.72f);
+        const FLinearColor CellCol(0.22f, 0.94f, 0.86f, Alpha * 0.34f);
+
+        if (Marker.CellBounds.bIsValid)
+        {
+            const FVector2D CellCorners[4] = {
+                {Marker.CellBounds.Min.X, Marker.CellBounds.Min.Y},
+                {Marker.CellBounds.Max.X, Marker.CellBounds.Min.Y},
+                {Marker.CellBounds.Max.X, Marker.CellBounds.Max.Y},
+                {Marker.CellBounds.Min.X, Marker.CellBounds.Max.Y},
+            };
+            FVector2D ScreenC[4];
+            bool bAllOk = true;
+            for (int32 i = 0; i < 4; ++i) bAllOk &= ProjectGround(CellCorners[i], ScreenC[i]);
+            if (bAllOk)
+            {
+                for (int32 i = 0; i < 4; ++i)
+                {
+                    DrawAlphaLine(ScreenC[i], ScreenC[(i + 1) % 4],
+                        Marker.PrecisionM >= 50 ? CellCol : BoxCol, (Marker.PrecisionM >= 50 ? 1.5f : 2.2f) * Sf);
+                }
+            }
+        }
+
+        FVector2D CenterPt;
+        if (ProjectGround(Marker.WorldPos, CenterPt)
+            && CenterPt.X > 20.0 && CenterPt.X < Canvas->ClipX - 20.0 && CenterPt.Y > 20.0 && CenterPt.Y < Canvas->ClipY - 20.0)
+        {
+            const float R = 7.0f * Sf;
+            DrawAlphaLine({CenterPt.X - R, CenterPt.Y}, {CenterPt.X + R, CenterPt.Y}, BoxCol, 2.0f * Sf);
+            DrawAlphaLine({CenterPt.X, CenterPt.Y - R}, {CenterPt.X, CenterPt.Y + R}, BoxCol, 2.0f * Sf);
+            const FString Tag = FString::Printf(TEXT("%s -> %s [%s]"), *Marker.Callsign, *Marker.GridLabel, *Marker.IntentLabel);
+            Text(Tag, CenterPt + FVector2D(0.0, -18.0 * S), BoxCol, 0.84f * Sf, true);
+        }
+    }
+}
+
+void ARiverfrontHUD::DrawVoiceCommandHUD(const ARiverfrontController& Controller)
+{
+    const double S = ComputeHudScale(Canvas->ClipX, Canvas->ClipY);
+    const float Sf = static_cast<float>(S);
+    if (Canvas->ClipX <= 640.0 * S || Canvas->ClipY <= 360.0 * S)
+    {
+        return;
+    }
+    const double Now = GetWorld()->GetTimeSeconds();
+    const bool bOnline = Controller.IsVoiceDaemonConnected(Now);
+    const bool bPTT = Controller.IsVoicePTTActive();
+    const bool bCmdOnly = Controller.IsVoiceMovementOnly();
+
+    // Compact Voice Command status bar positioned cleanly below Commander Support strip (no overlap!)
+    const FString ModeLabel = bCmdOnly ? TEXT("COMMANDER [VOICE ONLY · F8]") : TEXT("HYBRID [VOICE + CLICK · F8]");
+    const FString NetLabel = bPTT ? TEXT("PTT TX LIVE")
+        : (bOnline ? TEXT("VOICE NET ONLINE [~ / M4]") : TEXT("VOICE NET OFFLINE [~ / M4]"));
+    const TCHAR* GridTag = TEXT("GRID: OFF [F7]");
+    switch (Controller.GetGridOverlayMode())
+    {
+    case ERiverfrontGridOverlayMode::MajorOnly:     GridTag = TEXT("GRID: MAJOR [F7]"); break;
+    case ERiverfrontGridOverlayMode::MajorAndMinor: GridTag = TEXT("GRID: MINOR [F7]"); break;
+    case ERiverfrontGridOverlayMode::HoverOnly:     GridTag = TEXT("GRID: HOVER [F7]"); break;
+    default:                                        GridTag = TEXT("GRID: OFF [F7]"); break;
+    }
+    const FString Pill = FString::Printf(TEXT("%s   |   %s   |   %s"), *NetLabel, *ModeLabel, GridTag);
+
+    float PillW = 0.0f, PillH = 0.0f;
+    GetTextSize(Pill, PillW, PillH, GEngine->GetSmallFont(), 0.84f * Sf);
+    const float BoxW = PillW + 22.0f * Sf;
+    const float BoxH = 22.0f * Sf;
+    const float BoxX = FMath::Max(242.0f * Sf, (Canvas->ClipX - BoxW) * 0.5f);
+    const float BoxY = 50.0f * Sf;
+    const FLinearColor Accent = bPTT
+        ? FLinearColor(0.24f, 0.98f, 0.62f, 1.0f)
+        : (bOnline ? Cyan : FLinearColor(0.86f, 0.62f, 0.24f, 0.95f));
+    DrawRect(FLinearColor(0.018f, 0.028f, 0.032f, 0.86f), BoxX, BoxY, BoxW, BoxH);
+    DrawRect(Accent, BoxX, BoxY, 3.0f * Sf, BoxH);
+    Text(Pill, {BoxX + 11.0 * S, BoxY + 4.0 * S}, bPTT ? Accent : Pale, 0.84f * Sf);
+
+    // Live PTT / Transcript / Readback banner just below the status pill
+    if (!Controller.GetVoiceBannerText().IsEmpty())
+    {
+        const FString& Banner = Controller.GetVoiceBannerText();
+        float BW = 0.0f, BH = 0.0f;
+        GetTextSize(Banner, BW, BH, GEngine->GetSmallFont(), 0.94f * Sf);
+        const float MaxW = Canvas->ClipX - 480.0f * Sf;
+        const float Scale = FMath::Min(0.94f * Sf, FMath::Max(0.55f * Sf, MaxW / FMath::Max(BW / (0.94f * Sf), 1.0f)));
+        const float FinalW = (BW / (0.94f * Sf)) * Scale + 24.0f * Sf;
+        const float BX = (Canvas->ClipX - FinalW) * 0.5f;
+        const float BY = BoxY + BoxH + 5.0f * Sf;
+        const FLinearColor BAccent = Controller.IsVoiceBannerError()
+            ? FLinearColor(1.0f, 0.36f, 0.28f, 1.0f)
+            : (bPTT ? FLinearColor(0.24f, 0.98f, 0.62f, 1.0f) : Cyan);
+        DrawRect(Slate, BX, BY, FinalW, 25.0f * Sf);
+        DrawRect(BAccent, BX, BY, 3.0f * Sf, 25.0f * Sf);
+        Text(Banner, {BX + 12.0 * S, BY + 5.0 * S}, Controller.IsVoiceBannerError() ? BAccent : Pale, Scale);
+    }
 }
 
 void ARiverfrontHUD::DrawOperational(const ARiverfrontController& Controller)

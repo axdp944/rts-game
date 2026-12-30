@@ -36,6 +36,7 @@ Keep visual, asset, audio, and video iteration fast, deterministic, and low-turn
 - **Exact stream parity**: Match `N_FRAMES = round(DUR * FPS)` and `N_SAMPLES = round(DUR * SR)` exactly without muxer stream-truncation flags hiding length drift.
 - **Loud pre-mux assertions**: Before encoding, assert that audio is finite (`NaN`/`Inf`-free), non-silent (`peak > 1e-3`), has exact length `N_SAMPLES`, and is peak-normalized without clipping.
 - **Locked unit voices**: Reuse exact locked settings from `Tools/RiverfrontAudio/voice_profiles.json` for existing units (see `AGENTS.md`).
+- **Tactical radio dialogue pacing**: Military radio transmissions (Call-for-Fire, grid coordinates, bearings/azimuths, and mortar target numbers) use a measured, unhurried tempo—never rushed. Format every individual spoken digit in coordinates, azimuths, and target IDs with a slight pause after each number (comma-separated digits, e.g. `Grid, one, eight, four. Five, two, nine.` / `target Alpha Bravo, one, zero, zero, one.`), and leave a distinct pause beat just before keying out `over` or `out`.
 
 ## 5. One-Call Verification & Lock Checks
 

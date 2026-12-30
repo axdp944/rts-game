@@ -17,6 +17,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Landscape.h"
+#include "Sound/SoundBase.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
@@ -56,28 +57,23 @@ void ARiverfrontGameMode::BeginPlay()
 {
     Super::BeginPlay();
     const FString MapName = GetWorld()->GetMapName();
-    const bool bNaturalValley = MapName.Contains(TEXT("NaturalValley")) || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontNaturalValley"));
-    const bool bSandbox = !bNaturalValley && (MapName.Contains(TEXT("Sandbox")) || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontSandbox")));
-    const bool bVillage = !bNaturalValley && !bSandbox && (MapName.Contains(TEXT("AfghanVillage")) || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontVillage")));
-    FString CaptureDirArg;
-    const bool bHasCapture = FParse::Value(FCommandLine::Get(), TEXT("RiverfrontCaptureDir="), CaptureDirArg);
-    const bool bBoardMenu = MapName.Contains(TEXT("Bootstrap")) && !bNaturalValley && !bSandbox && !bVillage && !bHasCapture;
-    if (bBoardMenu)
+    if (MapName.Contains(TEXT("Bootstrap")))
     {
+        FString CaptureDir;
+        if (FParse::Value(FCommandLine::Get(), TEXT("RiverfrontCaptureDir="), CaptureDir)
+            || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontNaturalValley")))
+        {
+            UGameplayStatics::OpenLevel(this, FName(TEXT("/Game/Maps/NaturalValley")));
+            return;
+        }
         if (ARiverfrontController* Controller = Cast<ARiverfrontController>(GetWorld()->GetFirstPlayerController()))
         {
             Controller->SetUpBoardMenu();
         }
         return;
     }
-    double SandboxSize = 80.0;
-    FParse::Value(FCommandLine::Get(), TEXT("SandboxSize="), SandboxSize);
     ARiverfrontEnvironment* Environment = GetWorld()->SpawnActor<ARiverfrontEnvironment>();
-    const ERiverfrontMapKind MapKind = bNaturalValley
-        ? ERiverfrontMapKind::NaturalValley
-        : (bSandbox ? ERiverfrontMapKind::Sandbox
-        : (bVillage ? ERiverfrontMapKind::AfghanVillage : ERiverfrontMapKind::Riverfront));
-    Environment->Build(MapKind, SandboxSize);
+    Environment->Build(ERiverfrontMapKind::NaturalValley);
     if (ARiverfrontController* Controller = Cast<ARiverfrontController>(GetWorld()->GetFirstPlayerController()))
     {
         Controller->SetUpRiverfront(Environment);
@@ -112,6 +108,7 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
     if (IsSandboxMode())
     {
         SetUpSandboxRoster();
+        if (SelectedUnits.IsEmpty()) SetSingleSelection(Selected);
         for (const ARiverfrontUnit* Unit : Units)
         {
             SoldierCount += Unit->GetSoldierCount();
@@ -132,6 +129,7 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
             {TEXT("ALPHA"), {-86.0, 2.0}, ERiverfrontUnitType::Infantry},
             {TEXT("BRAVO"), {-56.5, -4.5}, ERiverfrontUnitType::Infantry},
             {TEXT("CHARLIE"), {-94.0, -14.0}, ERiverfrontUnitType::Infantry},
+            {TEXT("LONGBOW 1"), {-102.0, 18.0}, ERiverfrontUnitType::SniperTeam},
             {TEXT("JACKAL 1"), {-108.0, 0.0}, ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, true},
             {TEXT("ROVER 1"), {-114.0, -8.0}, ERiverfrontUnitType::Armor},
             {TEXT("MORTAR 1"), {-118.0, 14.0}, ERiverfrontUnitType::Mortar},
@@ -140,6 +138,7 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
             {TEXT("CINDER"), {40.0, 2.0}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
             {TEXT("FLINT"), {48.0, 14.0}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
             {TEXT("EMBER"), {34.0, -44.0}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
+            {TEXT("SHADE 1"), {62.0, -24.0}, ERiverfrontUnitType::SniperTeam, ERiverfrontSide::Opfor},
             {TEXT("TECH 1"), {76.0, -2.0}, ERiverfrontUnitType::Technical, ERiverfrontSide::Opfor},
             {TEXT("DSHK 1"), {56.0, 22.0}, ERiverfrontUnitType::DShK, ERiverfrontSide::Opfor},
             {TEXT("LANCER"), {88.0, -42.0}, ERiverfrontUnitType::Armor, ERiverfrontSide::Opfor},
@@ -207,6 +206,7 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
     LoadWeaponAudio();
     LoadMortarRadio();
     LoadApacheRadio();
+    InitVoiceCommandSocket();
     BulletPuffSystem = GetWorld()->SpawnActor<ARiverfrontBulletPuffSystem>(FVector::ZeroVector, FRotator::ZeroRotator);
     if (BulletPuffSystem)
     {
@@ -234,9 +234,13 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
         Shipment.TotalTravelTime = 6.5;
         Shipment.TimeRemaining = Shipment.TotalTravelTime;
     }
-    else if (IsSandboxMode())
+    else
     {
-        bFogOfWarEnabled = false;
+        UpdateFogOfWar(GetWorld()->GetTimeSeconds());
+        for (ARiverfrontUnit* Unit : Units)
+        {
+            if (!IsUnitSpottedForPlayer(*Unit)) Unit->SetActorHiddenInGame(true);
+        }
     }
     UpdateCamera(0.0f, true);
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_INTERACTIVE units=%d soldiers=%d ammo=%d"), Units.Num(), SoldierCount, Shipment.AvailableAmmo);
@@ -274,6 +278,7 @@ void ARiverfrontController::SetupInputComponent()
     InputComponent->BindKey(EKeys::H, IE_Pressed, this, &ARiverfrontController::OrderSelectedBuddyAid);
     InputComponent->BindKey(EKeys::K, IE_Pressed, this, &ARiverfrontController::OrderSelectedDigFoxhole);
     InputComponent->BindKey(EKeys::Y, IE_Pressed, this, &ARiverfrontController::CycleSelectedAttackPosture);
+    InputComponent->BindKey(FInputChord(EKeys::Y, true, false, false, false), IE_Pressed, this, &ARiverfrontController::CycleSelectedAttackPosture);
     InputComponent->BindKey(EKeys::M, IE_Pressed, this, &ARiverfrontController::InvokeSelectedFireAndManeuver);
     InputComponent->BindKey(EKeys::Z, IE_Pressed, this, &ARiverfrontController::CallCasevacSupport);
     InputComponent->BindKey(EKeys::N, IE_Pressed, this, &ARiverfrontController::CallQRFSupport);
@@ -286,6 +291,21 @@ void ARiverfrontController::SetupInputComponent()
     InputComponent->BindKey(EKeys::BackSpace, IE_Pressed, this, &ARiverfrontController::DeleteSelectedSandboxUnit);
     InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &ARiverfrontController::CancelSandboxPlacement);
     InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ARiverfrontController::HandleSpaceBar);
+    // Local GPU Voice Command PTT (~, Mouse4, F6), 3D Tactical Grid Overlay (F7), Hybrid/Commander Mode toggle (F8)
+    InputComponent->BindKey(EKeys::Tilde, IE_Pressed, this, &ARiverfrontController::BeginVoicePTT);
+    InputComponent->BindKey(EKeys::Tilde, IE_Released, this, &ARiverfrontController::EndVoicePTT);
+    InputComponent->BindKey(EKeys::ThumbMouseButton, IE_Pressed, this, &ARiverfrontController::BeginVoicePTT);
+    InputComponent->BindKey(EKeys::ThumbMouseButton, IE_Released, this, &ARiverfrontController::EndVoicePTT);
+    InputComponent->BindKey(EKeys::F6, IE_Pressed, this, &ARiverfrontController::BeginVoicePTT);
+    InputComponent->BindKey(EKeys::F6, IE_Released, this, &ARiverfrontController::EndVoicePTT);
+    InputComponent->BindKey(EKeys::F7, IE_Pressed, this, &ARiverfrontController::ToggleTacticalGridOverlay);
+    InputComponent->BindKey(EKeys::F8, IE_Pressed, this, &ARiverfrontController::ToggleVoiceCommanderMode);
+}
+
+void ARiverfrontController::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    ShutdownVoiceCommandSocket();
+    Super::EndPlay(EndPlayReason);
 }
 
 void ARiverfrontController::HighAngle()
@@ -415,9 +435,13 @@ void ARiverfrontController::CycleSelectedAttackPosture()
     {
         return;
     }
-    const ERiverfrontAttackPosture Next = (Selected->GetAttackPosture() == ERiverfrontAttackPosture::Defensive)
-        ? ERiverfrontAttackPosture::Tactical
-        : ERiverfrontAttackPosture::Defensive;
+    if (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift))
+    {
+        Selected->CycleDiscipline();
+        Notice = FString::Printf(TEXT("Fire discipline / %s"), Selected->DisciplineLabel());
+        return;
+    }
+    const auto Next = static_cast<ERiverfrontAttackPosture>((static_cast<int>(Selected->GetAttackPosture()) + 1) % 4);
     SetSelectedAttackPosture(Next);
 }
 
@@ -428,8 +452,14 @@ void ARiverfrontController::SetSelectedAttackPosture(ERiverfrontAttackPosture Po
         return;
     }
     const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    for (ARiverfrontUnit* Squad : SelectedUnits)
+    {
+        if (Squad && Squad != Selected && Squad->IsAlive() && Squad->IsInfantry() && Squad->GetSide() == ERiverfrontSide::Allied)
+            Squad->SetAttackPosture(Posture, Now);
+    }
     Selected->SetAttackPosture(Posture, Now);
-    Notice = FString::Printf(TEXT("%s posture: %s"), *Selected->GetCallsign(), ARiverfrontUnit::AttackPostureLabel(Posture));
+    Notice = FString::Printf(TEXT("%s / %s / %s"), *Selected->GetCallsign(),
+        ARiverfrontUnit::AttackPostureLabel(Posture), RiverfrontPostureRules(Posture).Description);
 }
 
 void ARiverfrontController::InvokeSelectedFireAndManeuver()
@@ -447,7 +477,7 @@ void ARiverfrontController::InvokeSelectedFireAndManeuver()
         const FVector2D MyPos = Selected->GetGroundPosition();
         for (ARiverfrontUnit* Cand : Units)
         {
-            if (!Cand || !Cand->IsAlive() || Cand->IsEmbarked() || !Selected->IsOpponent(*Cand) || Cand->IsAircraft())
+            if (!Cand || !Cand->IsAlive() || Cand->IsEmbarked() || !Selected->IsOpponent(*Cand) || Cand->IsAircraft() || !PersonallySpots(*Selected, *Cand))
             {
                 continue;
             }
@@ -767,7 +797,7 @@ void ARiverfrontController::CallCASSupport()
     double BestD = 1e9;
     for (ARiverfrontUnit* U : Units)
     {
-        if (U && U->IsAlive() && !U->IsEmbarked() && U->GetSide() == ERiverfrontSide::Opfor)
+        if (U && U->IsAlive() && !U->IsEmbarked() && U->GetSide() == ERiverfrontSide::Opfor && IsUnitSpottedForPlayer(*U))
         {
             const double D = FVector2D::Distance(FocusArea, U->GetGroundPosition());
             if (D < BestD) { BestD = D; Threat = U; }
@@ -919,7 +949,7 @@ double ARiverfrontController::GetSurfaceZ(FVector2D Ground) const
     return Environment ? double(Environment->SurfaceZ(Ground)) : 2.25;
 }
 
-bool ARiverfrontController::GetGroundPointAtCursor(FVector2D& OutGround) const
+bool ARiverfrontController::GetGroundPointAtCursor(FVector2D& OutGround, TOptional<double>* HouseZ) const
 {
     FVector Origin, Direction;
     if (!Environment || !DeprojectMousePositionToWorld(Origin, Direction) || Direction.Z >= -0.02)
@@ -930,6 +960,13 @@ bool ARiverfrontController::GetGroundPointAtCursor(FVector2D& OutGround) const
     {
         FHitResult Hit;
         FCollisionQueryParams Params(SCENE_QUERY_STAT(CursorLandscapeTrace), true);
+        const FVector Shell = Environment->HouseImpact(Origin, Origin + Direction*150000.);
+        if (Environment->HouseAt(FVector2D(Shell)/100))
+        {
+            OutGround = FVector2D(Shell)/100;
+            if (HouseZ) *HouseZ = Shell.Z;
+            return true;
+        }
         if (GetWorld()->LineTraceSingleByChannel(Hit, Origin, Origin + Direction * 150000.0, ECC_Visibility, Params))
         {
             OutGround = FVector2D(Hit.Location.X / Metre, Hit.Location.Y / Metre);
@@ -995,7 +1032,7 @@ bool ARiverfrontController::GetHoverCoverInfo(FVector2D& OutCoverCenter, FVector
     double BestEnemyDistSq = FMath::Square(180.0);
     for (const ARiverfrontUnit* Other : Units)
     {
-        if (!Other || !Other->IsAlive() || Other->IsEmbarked() || !Selected->IsOpponent(*Other))
+        if (!Other || !Other->IsAlive() || Other->IsEmbarked() || !Selected->IsOpponent(*Other) || !IsUnitSpottedForPlayer(*Other))
         {
             continue;
         }
@@ -1133,12 +1170,7 @@ void ARiverfrontController::BeginSelectionDrag()
         FVector2D Ground;
         if (GetGroundPointAtCursor(Ground))
         {
-            PruneInvalidSelections();
-            for (ARiverfrontUnit* U : SelectedUnits)
-            {
-                if (U && U->IsAlive()) U->OrderAttackMove(Ground);
-            }
-            Notice = FString::Printf(TEXT("Attack-move ordered (%.0f, %.0f)"), Ground.X, Ground.Y);
+            IssueAttackMoveOrWaypoint(Ground, false);
         }
         bAttackMoveOrderMode = false;
         return;
@@ -1228,14 +1260,26 @@ void ARiverfrontController::BeginSelectionDrag()
         GetViewportSize(Width, Height);
         if (GetMousePosition(Mouse.X, Mouse.Y))
         {
-            for (int32 Mode = 0; Mode < 3; ++Mode)
+            if (MortarActionBounds(Width, Height, 0).IsInsideOrOn(Mouse))
             {
-                if (MortarModeBounds(Width, Height, Mode).IsInsideOrOn(Mouse))
-                {
-                    SelectMortarMode(static_cast<ERiverfrontMortarMode>(Mode));
-                    return;
-                }
+                ToggleMortarAreaOrderMode();
+                return;
             }
+            if (MortarActionBounds(Width, Height, 1).IsInsideOrOn(Mouse))
+            {
+                ToggleMortarTargetedOrderMode();
+                return;
+            }
+            if (MortarActionBounds(Width, Height, 2).IsInsideOrOn(Mouse))
+            {
+                ToggleSelectedMortarDeploy();
+                return;
+            }
+        }
+        if (bMortarAreaOrderMode || bMortarTargetedOrderMode)
+        {
+            SelectUnit();
+            return;
         }
     }
 
@@ -1246,6 +1290,8 @@ void ARiverfrontController::BeginSelectionDrag()
         bDragBoxActive = false;
         DragStartScreen = Mouse;
         DragCurrentScreen = Mouse;
+        bHoverBoxDragArmed = (GridOverlayMode == ERiverfrontGridOverlayMode::HoverOnly && GetGroundPointAtCursor(GridDragStartGround));
+        GridDragCurrentGround = GridDragStartGround;
     }
 }
 
@@ -1260,6 +1306,13 @@ void ARiverfrontController::EndSelectionDrag()
     {
         DragCurrentScreen = Mouse;
     }
+    FVector2D CurGround;
+    if (bHoverBoxDragArmed && GetGroundPointAtCursor(CurGround))
+    {
+        GridDragCurrentGround = CurGround;
+    }
+    const bool bWasHoverBox = bHoverBoxDragArmed;
+    bHoverBoxDragArmed = false;
     const bool bWasBox = bDragBoxActive || (FVector2D::Distance(DragStartScreen, DragCurrentScreen) >= 8.0);
     bDraggingSelection = false;
     bDragBoxActive = false;
@@ -1298,6 +1351,8 @@ void ARiverfrontController::EndSelectionDrag()
             bBoundOrderMode = false;
             bSuppressOrderMode = false;
             bAT4OrderMode = false;
+            bMortarAreaOrderMode = false;
+            bMortarTargetedOrderMode = false;
             bCASZoneOrderMode = false;
             Notice.Reset();
         }
@@ -1309,6 +1364,8 @@ void ARiverfrontController::EndSelectionDrag()
             bBoundOrderMode = false;
             bSuppressOrderMode = false;
             bAT4OrderMode = false;
+            bMortarAreaOrderMode = false;
+            bMortarTargetedOrderMode = false;
             bCASZoneOrderMode = false;
             Notice.Reset();
         }
@@ -1359,6 +1416,26 @@ void ARiverfrontController::EndSelectionDrag()
     }
 
     const TArray<ARiverfrontUnit*>& Captured = !BoxAllied.IsEmpty() ? BoxAllied : BoxOpfor;
+    if (Captured.IsEmpty() && bWasHoverBox && Environment
+        && FVector2D::Distance(GridDragStartGround, GridDragCurrentGround) >= 4.0)
+    {
+        // Purely visual squared grid area highlight for reading coordinates (no direct firing!)
+        PinnedHoverGridBox = RiverfrontGrid::SnapBoxToMinorGrid(
+            GridDragStartGround, GridDragCurrentGround, Environment->GetPlayableBounds());
+        bHasPinnedHoverGridBox = PinnedHoverGridBox.bIsValid;
+        if (bHasPinnedHoverGridBox)
+        {
+            const FBox2D Bounds = Environment->GetPlayableBounds();
+            const FVector2D Sz = PinnedHoverGridBox.GetSize();
+            const FString GMin = RiverfrontGrid::WorldToGrid6(PinnedHoverGridBox.Min + FVector2D(0.5, 0.5), Bounds);
+            const FString GMax = RiverfrontGrid::WorldToGrid6(PinnedHoverGridBox.Max - FVector2D(0.5, 0.5), Bounds);
+            const FString GCtr = RiverfrontGrid::WorldToGrid6(PinnedHoverGridBox.GetCenter(), Bounds);
+            Notice = FString::Printf(
+                TEXT("GRID AREA: AB %s - %s (%.0fx%.0fm, CTR AB %s) — Esc/RMB clears highlight"),
+                *GMin, *GMax, Sz.X, Sz.Y, *GCtr);
+        }
+        return;
+    }
     if (bShift)
     {
         PruneInvalidSelections();
@@ -1380,6 +1457,8 @@ void ARiverfrontController::EndSelectionDrag()
     bBoundOrderMode = false;
     bSuppressOrderMode = false;
     bAT4OrderMode = false;
+    bMortarAreaOrderMode = false;
+    bMortarTargetedOrderMode = false;
     bCASZoneOrderMode = false;
     Notice.Reset();
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MULTI_SELECT count=%d"), SelectedUnits.Num());
@@ -1482,10 +1561,13 @@ void ARiverfrontController::SelectUnit()
                 Notice = FString::Printf(TEXT("Placed %s (%s) at (%.0f, %.0f)"),
                     ARiverfrontEnvironment::CoverTypeLabel(SandboxCoverType),
                     GetSandboxWallOrientationLabel(), Ground.X, Ground.Y);
+                if (SandboxCoverType == ERiverfrontCoverType::AfghanHouse)
+                    Notice = TEXT("Place Taliban inside, Shift + place infantry on roof");
             }
             else
             {
-                Notice = TEXT("Click inside the sandbox boundary to place cover");
+                Notice = SandboxCoverType == ERiverfrontCoverType::AfghanHouse
+                    ? TEXT("House needs a clear, level 13 m square") : TEXT("Click inside the sandbox boundary to place cover");
             }
             return;
         }
@@ -1507,7 +1589,7 @@ void ARiverfrontController::SelectUnit()
         if (bSandboxPlacing)
         {
             FVector2D Ground;
-            if (GetGroundPointAtCursor(Ground) && Environment->CanMoveTo(Ground, 1.5f))
+            if (GetGroundPointAtCursor(Ground) && (Environment->HouseAt(Ground) || Environment->CanMoveTo(Ground, 1.5f)))
             {
                 if (ARiverfrontUnit* Spawned = SpawnSandboxUnit(SandboxSpawnType, SandboxSpawnSide, Ground))
                 {
@@ -1566,9 +1648,11 @@ void ARiverfrontController::SelectUnit()
             const double PanelOffset = IsInspectingSquad() ? 114.0 : 96.0;
             static const ERiverfrontAttackPosture PostureOpts[] = {
                 ERiverfrontAttackPosture::Defensive,
-                ERiverfrontAttackPosture::Tactical
+                ERiverfrontAttackPosture::Tactical,
+                ERiverfrontAttackPosture::Stealth,
+                ERiverfrontAttackPosture::Aggressive
             };
-            for (int32 p = 0; p < 2; ++p)
+            for (int32 p = 0; p < 4; ++p)
             {
                 if (PostureButtonBounds(Width, Height, PanelOffset, p).IsInsideOrOn(Mouse))
                 {
@@ -1586,13 +1670,15 @@ void ARiverfrontController::SelectUnit()
         {
             ARiverfrontUnit* TargetUnit = FindUnitAtCursor();
             FVector2D Ground;
-            if (TargetUnit && Selected->IsOpponent(*TargetUnit))
+            TOptional<double> HouseZ;
+            const bool HasGround = GetGroundPointAtCursor(Ground, &HouseZ);
+            if (TargetUnit && Selected->IsOpponent(*TargetUnit) && !(HouseZ.IsSet() && TargetUnit->IsGarrisoned()))
             {
                 IssueAT4Fire(TargetUnit->GetGroundPosition(), TargetUnit);
             }
-            else if (GetGroundPointAtCursor(Ground) && (!Environment || Environment->GetPlayableBounds().IsInside(Ground)))
+            else if (HasGround && (!Environment || Environment->GetPlayableBounds().IsInside(Ground)))
             {
-                IssueAT4Fire(Ground, nullptr);
+                IssueAT4Fire(Ground, nullptr, HouseZ);
             }
             else
             {
@@ -1605,13 +1691,15 @@ void ARiverfrontController::SelectUnit()
         {
             ARiverfrontUnit* TargetUnit = FindUnitAtCursor();
             FVector2D Ground;
-            if (TargetUnit && Selected->IsOpponent(*TargetUnit))
+            TOptional<double> HouseZ;
+            const bool HasGround = GetGroundPointAtCursor(Ground, &HouseZ);
+            if (TargetUnit && Selected->IsOpponent(*TargetUnit) && !(HouseZ.IsSet() && TargetUnit->IsGarrisoned()))
             {
                 IssueSuppressiveFire(TargetUnit->GetGroundPosition(), TargetUnit);
             }
-            else if (GetGroundPointAtCursor(Ground) && (!Environment || Environment->GetPlayableBounds().IsInside(Ground)))
+            else if (HasGround && (!Environment || Environment->GetPlayableBounds().IsInside(Ground)))
             {
-                IssueSuppressiveFire(Ground, nullptr);
+                IssueSuppressiveFire(Ground, nullptr, HouseZ);
             }
             else
             {
@@ -1665,14 +1753,43 @@ void ARiverfrontController::SelectUnit()
         GetViewportSize(Width, Height);
         if (GetMousePosition(Mouse.X, Mouse.Y))
         {
-            for (int32 Mode = 0; Mode < 3; ++Mode)
+            if (MortarActionBounds(Width, Height, 0).IsInsideOrOn(Mouse))
             {
-                if (MortarModeBounds(Width, Height, Mode).IsInsideOrOn(Mouse))
-                {
-                    SelectMortarMode(static_cast<ERiverfrontMortarMode>(Mode));
-                    return;
-                }
+                ToggleMortarAreaOrderMode();
+                return;
             }
+            if (MortarActionBounds(Width, Height, 1).IsInsideOrOn(Mouse))
+            {
+                ToggleMortarTargetedOrderMode();
+                return;
+            }
+            if (MortarActionBounds(Width, Height, 2).IsInsideOrOn(Mouse))
+            {
+                ToggleSelectedMortarDeploy();
+                return;
+            }
+        }
+        if (bMortarAreaOrderMode || bMortarTargetedOrderMode)
+        {
+            const ERiverfrontMortarFireKind FireKind = bMortarAreaOrderMode
+                ? ERiverfrontMortarFireKind::AreaFire : ERiverfrontMortarFireKind::TargetedArea;
+            ARiverfrontUnit* TargetUnit = FindUnitAtCursor();
+            FVector2D Ground;
+            if (TargetUnit && Selected->IsOpponent(*TargetUnit))
+            {
+                RequestMortarFire(TargetUnit->GetGroundPosition(), FireKind, TargetUnit);
+            }
+            else if (GetGroundPointAtCursor(Ground))
+            {
+                RequestMortarFire(Ground, FireKind);
+            }
+            else
+            {
+                bMortarAreaOrderMode = false;
+                bMortarTargetedOrderMode = false;
+                Notice.Reset();
+            }
+            return;
         }
     }
     ARiverfrontUnit* Unit = FindUnitAtCursor();
@@ -1689,6 +1806,8 @@ void ARiverfrontController::SelectUnit()
         bBoundOrderMode = false;
         bSuppressOrderMode = false;
         bAT4OrderMode = false;
+        bMortarAreaOrderMode = false;
+        bMortarTargetedOrderMode = false;
         bCASZoneOrderMode = false;
         Notice.Reset();
     }
@@ -1729,6 +1848,19 @@ void ARiverfrontController::OrderAtCursor()
         Notice.Reset();
         return;
     }
+    if (bMortarAreaOrderMode || bMortarTargetedOrderMode)
+    {
+        bMortarAreaOrderMode = false;
+        bMortarTargetedOrderMode = false;
+        Notice.Reset();
+        return;
+    }
+    if (bHasPinnedHoverGridBox && !Selected)
+    {
+        bHasPinnedHoverGridBox = false;
+        Notice.Reset();
+        return;
+    }
     if (bOperational || bEncounterEnded || !Selected || IsHudToggleButtonHovered()
         || (!bHudCollapsed && (IsExitButtonHovered() || IsMapSwitchButtonHovered() || IsSandboxUIHovered())))
     {
@@ -1739,21 +1871,12 @@ void ARiverfrontController::OrderAtCursor()
     {
         if (bAttackMoveOrderMode)
         {
-            PruneInvalidSelections();
-            for (ARiverfrontUnit* U : SelectedUnits)
-            {
-                if (U && U->IsAlive()) U->OrderAttackMove(MinimapWorld);
-            }
+            IssueAttackMoveOrWaypoint(MinimapWorld, false);
             bAttackMoveOrderMode = false;
-            Notice = TEXT("Attack-move ordered via minimap");
         }
         else if (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift))
         {
-            for (ARiverfrontUnit* U : SelectedUnits)
-            {
-                if (U && U->IsAlive()) U->QueueMove(MinimapWorld);
-            }
-            Notice = TEXT("Waypoint queued via minimap");
+            IssueAttackMoveOrWaypoint(MinimapWorld, true);
         }
         else
         {
@@ -1783,6 +1906,12 @@ void ARiverfrontController::OrderAtCursor()
     const bool bBoundShortcut = Selected->IsInfantry() && (bBoundOrderMode || IsInputKeyDown(EKeys::LeftAlt) || IsInputKeyDown(EKeys::RightAlt));
     if (bBoundShortcut)
     {
+        if (bVoiceMovementOnly)
+        {
+            bBoundOrderMode = false;
+            Notice = TEXT("COMMANDER MODE [F8]: Issue bound/movement by voice over grid (hold ~ / Mouse4 / F6)");
+            return;
+        }
         FVector2D Ground;
         if (GetGroundPointAtCursor(Ground))
         {
@@ -1797,7 +1926,7 @@ void ARiverfrontController::OrderAtCursor()
     {
         if (bFireRequest && Selected->IsInfantry())
         {
-            RequestMortarFire(Unit->GetGroundPosition(), Selected.Get());
+            RequestMortarFire(Unit->GetGroundPosition(), ERiverfrontMortarFireKind::Unit, Unit, Selected.Get());
         }
         else
         {
@@ -1830,10 +1959,6 @@ void ARiverfrontController::OrderAtCursor()
         }
         return;
     }
-    if (Selected->IsMortar() && Unit && AssignMortarSupport(*Unit))
-    {
-        return;
-    }
     FVector2D Ground;
     if (!GetGroundPointAtCursor(Ground))
     {
@@ -1841,31 +1966,44 @@ void ARiverfrontController::OrderAtCursor()
     }
     if (bAttackMoveOrderMode)
     {
-        PruneInvalidSelections();
-        for (ARiverfrontUnit* U : SelectedUnits)
+        if (bVoiceMovementOnly)
         {
-            if (U && U->IsAlive()) U->OrderAttackMove(Ground);
+            bAttackMoveOrderMode = false;
+            Notice = TEXT("COMMANDER MODE [F8]: Issue movement by voice over grid (hold ~ / Mouse4 / F6)");
+            return;
         }
+        IssueAttackMoveOrWaypoint(Ground, false);
         bAttackMoveOrderMode = false;
-        Notice = TEXT("Attack-move ordered");
         return;
     }
     if (bFireRequest)
     {
         if (Selected->IsInfantry() && (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift)))
         {
-            for (ARiverfrontUnit* U : SelectedUnits)
+            if (bVoiceMovementOnly)
             {
-                if (U && U->IsAlive()) U->QueueMove(Ground);
+                Notice = TEXT("COMMANDER MODE [F8]: Issue movement by voice over grid (hold ~ / Mouse4 / F6)");
+                return;
             }
-            Notice = TEXT("Waypoint queued");
+            IssueAttackMoveOrWaypoint(Ground, true);
             return;
         }
-        RequestMortarFire(Ground, Selected->IsInfantry() ? Selected.Get() : nullptr);
+        RequestMortarFire(Ground, ERiverfrontMortarFireKind::AreaFire, nullptr,
+            Selected->IsInfantry() ? Selected.Get() : nullptr);
     }
     else
     {
+        if (bVoiceMovementOnly)
+        {
+            Notice = TEXT("COMMANDER MODE [F8]: Click movement disabled — hold [~ / Mouse4 / F6] and speak grid reference");
+            return;
+        }
         PruneInvalidSelections();
+        if (Selected->IsInfantry() && (IsInputKeyDown(EKeys::LeftControl) || IsInputKeyDown(EKeys::RightControl)))
+        {
+            IssueMove(Ground, true);
+            return;
+        }
         if (SelectedUnits.Num() == 1 && Selected && Selected->IsInfantry())
         {
             FVector2D CoverCenter, CoverAlong, CoverNormal;
@@ -1933,6 +2071,7 @@ void ARiverfrontController::IssueBoundMove(FVector2D Destination)
     AvgCenter /= double(InfUnits.Num());
     const FVector2D Fwd = (Destination - AvgCenter).GetSafeNormal();
     const FVector2D Right = Fwd.IsNearlyZero() ? FVector2D(0.0, 1.0) : FVector2D(-Fwd.Y, Fwd.X);
+    FString Refusals;
     int32 OrderedCount = 0;
     for (int32 i = 0; i < InfUnits.Num(); ++i)
     {
@@ -1942,11 +2081,14 @@ void ARiverfrontController::IssueBoundMove(FVector2D Destination)
         {
             Target = Destination;
         }
-        if (InfUnits[i]->OrderBoundMove(Target))
+        if (!RefusesAdvance(*InfUnits[i], Target, Refusals) && InfUnits[i]->OrderBoundMove(Target))
         {
-            ++OrderedCount;
+            InfUnits[OrderedCount++] = InfUnits[i];
         }
     }
+    for (int32 i = 1; i < OrderedCount; i += 2)
+        InfUnits[i-1]->PairBoundWith(*InfUnits[i]);
+    if (!Refusals.IsEmpty()) return;
     if (OrderedCount == 0)
     {
         Notice = TEXT("No clear bounding route to that location");
@@ -2087,6 +2229,11 @@ void ARiverfrontController::IssueSmokeGrenade(FVector2D TargetGround)
 
 void ARiverfrontController::ToggleSuppressOrderMode()
 {
+    if (!bOperational && !bEncounterEnded && Selected && Selected->IsMortar())
+    {
+        ToggleMortarAreaOrderMode();
+        return;
+    }
     if (bOperational || bEncounterEnded || !Selected || !Selected->IsInfantry())
     {
         bSuppressOrderMode = false;
@@ -2104,6 +2251,8 @@ void ARiverfrontController::ToggleSuppressOrderMode()
         Notice.Reset();
         return;
     }
+    bMortarAreaOrderMode = false;
+    bMortarTargetedOrderMode = false;
     const double Now = GetWorld()->GetTimeSeconds();
     if (Selected->IsSuppressingFire(Now))
     {
@@ -2134,7 +2283,7 @@ void ARiverfrontController::ToggleSuppressOrderMode()
         RiverfrontSuppressMaxRange, RiverfrontSuppressRadius);
 }
 
-void ARiverfrontController::IssueSuppressiveFire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit)
+void ARiverfrontController::IssueSuppressiveFire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, TOptional<double> HouseZ)
 {
     bSuppressOrderMode = false;
     if (!Selected || !Selected->IsInfantry())
@@ -2143,10 +2292,31 @@ void ARiverfrontController::IssueSuppressiveFire(FVector2D TargetGround, ARiverf
     }
     const double Now = GetWorld()->GetTimeSeconds();
     FString Reason;
-    if (!Selected->OrderSuppressiveFire(TargetGround, TargetUnit, Now, Reason))
+    for (const auto& Friendly : Units)
+    {
+        if (Friendly && Friendly->IsAlive() && !Friendly->IsEmbarked() && !Selected->IsOpponent(*Friendly)
+            && FVector2D::Distance(Friendly->GetGroundPosition(), TargetGround) <= RiverfrontSuppressRadius + 2)
+        {
+            Notice = TEXT("Suppressive fire withheld / friendlies in the beaten zone");
+            return;
+        }
+    }
+    const ARiverfrontUnit* Contact = TargetUnit;
+    if (TargetUnit && !PersonallySpots(*Selected, *TargetUnit)) TargetUnit = nullptr;
+    if (!Selected->OrderSuppressiveFire(TargetGround, TargetUnit, Now, Reason, false, HouseZ))
     {
         Notice = Reason.IsEmpty() ? TEXT("Unable to initiate suppressive fire") : Reason;
         return;
+    }
+    if (Contact && !TargetUnit)
+    {
+        Selected->SetReportFireEnd(Now + RiverfrontSuppressDuration, Contact);
+        if (const auto* Shared = EnemyIntel.Find(Contact))
+        {
+            auto Report = *Shared;
+            if (Report.State == ERiverfrontContact::Spotted) Report.State = ERiverfrontContact::Lost;
+            Selected->RefreshSuppression(*Contact, Report, Now);
+        }
     }
     if (TargetUnit && TargetUnit->IsAlive())
     {
@@ -2162,6 +2332,11 @@ void ARiverfrontController::IssueSuppressiveFire(FVector2D TargetGround, ARiverf
 
 void ARiverfrontController::ToggleAT4OrderMode()
 {
+    if (!bOperational && !bEncounterEnded && Selected && Selected->IsMortar())
+    {
+        ToggleMortarTargetedOrderMode();
+        return;
+    }
     if (bOperational || bEncounterEnded || !Selected || !Selected->IsInfantry() || Selected->GetSide() != ERiverfrontSide::Allied)
     {
         bAT4OrderMode = false;
@@ -2173,6 +2348,8 @@ void ARiverfrontController::ToggleAT4OrderMode()
         Notice.Reset();
         return;
     }
+    bMortarAreaOrderMode = false;
+    bMortarTargetedOrderMode = false;
     if (Selected->GetAT4Count() <= 0)
     {
         Notice = FString::Printf(TEXT("%s has already expended its disposable AT4"), *Selected->GetCallsign());
@@ -2201,7 +2378,7 @@ void ARiverfrontController::ToggleAT4OrderMode()
         RiverfrontAT4MinRange, RiverfrontAT4MaxRange);
 }
 
-void ARiverfrontController::IssueAT4Fire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit)
+void ARiverfrontController::IssueAT4Fire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, TOptional<double> HouseZ)
 {
     bAT4OrderMode = false;
     if (!Selected || !Selected->IsInfantry())
@@ -2210,7 +2387,13 @@ void ARiverfrontController::IssueAT4Fire(FVector2D TargetGround, ARiverfrontUnit
     }
     const double Now = GetWorld()->GetTimeSeconds();
     FString Reason;
-    if (!Selected->OrderFireAT4(TargetGround, TargetUnit, Now, Reason))
+    const ARiverfrontUnit* Contact = TargetUnit;
+    if (TargetUnit && !PersonallySpots(*Selected, *TargetUnit))
+    {
+        Notice = TEXT("AT4 requires a direct sighting");
+        return;
+    }
+    if (!Selected->OrderFireAT4(TargetGround, TargetUnit, Now, Reason, HouseZ))
     {
         Notice = Reason.IsEmpty() ? TEXT("Unable to deploy AT4") : Reason;
         return;
@@ -2284,17 +2467,87 @@ void ARiverfrontController::OrderSelectedDigFoxhole()
     }
 }
 
-void ARiverfrontController::IssueMove(FVector2D Destination)
+bool ARiverfrontController::RefusesAdvance(ARiverfrontUnit& Squad, FVector2D Goal, FString& Refusals)
+{
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (!Squad.IsInfantry() || !Squad.IsSuppressed(Now)) return false;
+    const float Threshold = 0.60f + (Squad.IsChangingCommand(Now) ? 0.1f : 0.0f)
+        - (Squad.HasNearbySupport() ? 0.1f : 0.0f);
+    const bool bCanRefuse = Squad.IsPinned(Now) && Squad.GetMorale() < Threshold;
+
+    const FVector2D Origin = Squad.GetGroundPosition();
+    const FRiverfrontIntelContact* Threat = nullptr;
+    double Nearest = TNumericLimits<double>::Max();
+    for (const auto& Item : EnemyIntel)
+    {
+        if (!Item.Value.IsFresh(Now)) continue;
+        const double Dist = FVector2D::DistSquared(Origin, Item.Value.LastKnownPos);
+        if (Dist < Nearest)
+        {
+            Threat = &Item.Value;
+            Nearest = Dist;
+        }
+    }
+    if (!Threat) return false;
+    if (FVector2D::DistSquared(Goal, Threat->LastKnownPos) >= Nearest)
+    {
+        Squad.SetCoverThreatHint(Threat->LastKnownPos - Origin);
+        return false;
+    }
+    if (!bCanRefuse || !Environment->HasClearShot(Goal, Threat->LastKnownPos)
+        || Environment->IsInDirectionalCover(Goal, Threat->LastKnownPos)
+        || Environment->IsLineBlockedBySmoke(Goal, Threat->LastKnownPos)) return false;
+
+    if (!Refusals.IsEmpty()) Refusals += TEXT(", ");
+    Refusals += Squad.GetCallsign();
+    if (Now >= NextVoiceLineAt)
+    {
+        PlayTacticalRadio2D(LoadObject<USoundBase>(nullptr, TEXT("/Game/Riverfront/Audio/SW_SquadRefusal.SW_SquadRefusal")));
+        NextVoiceLineAt = Now + 4;
+    }
+    Notice = Refusals + TEXT(" / Pinned down. Need covering fire!");
+    return true;
+}
+
+void ARiverfrontController::IssueAttackMoveOrWaypoint(FVector2D Destination, bool bQueue)
+{
+    PruneInvalidSelections();
+    FString Refusals;
+    int32 Accepted = 0;
+    for (ARiverfrontUnit* Unit : SelectedUnits)
+    {
+        if (!Unit || !Unit->IsAlive() || RefusesAdvance(*Unit, Destination, Refusals)) continue;
+        if (bQueue ? Unit->QueueMove(Destination) : Unit->OrderAttackMove(Destination)) ++Accepted;
+    }
+    if (Refusals.IsEmpty())
+        Notice = !Accepted ? TEXT("No route to that location") : bQueue ? TEXT("Waypoint queued") : TEXT("Attack-move ordered");
+}
+
+void ARiverfrontController::IssueMove(FVector2D Destination, bool bDirect)
 {
     PruneInvalidSelections();
     if (SelectedUnits.IsEmpty())
     {
         return;
     }
+    FString Refusals;
+    auto Move = [bDirect](ARiverfrontUnit& Squad, FVector2D Goal)
+    {
+        return bDirect ? Squad.OrderMove(Goal) : Squad.OrderPlayerMove(Goal);
+    };
     if (SelectedUnits.Num() == 1)
     {
         ARiverfrontUnit* Only = SelectedUnits[0];
-        if (!Only || !Only->OrderMove(Destination))
+        if (Only && RefusesAdvance(*Only, Destination, Refusals)) return;
+        if (Only && Only->IsMortar() && !Only->IsMortarPacked())
+        {
+            Notice = Only->GetMortarDeployState() == EMortarDeployState::Undeploying
+                ? FString::Printf(TEXT("%s undeploying for transport (%.0fs left) — wait until packed to move"),
+                    *Only->GetCallsign(), Only->GetMortarTransitionRemainingSec())
+                : FString::Printf(TEXT("%s is deployed — click [U] Undeploy (20s) before moving"), *Only->GetCallsign());
+            return;
+        }
+        if (!Only || !Move(*Only, Destination))
         {
             Notice = TEXT("No route to that location");
             return;
@@ -2302,10 +2555,6 @@ void ARiverfrontController::IssueMove(FVector2D Destination)
         if (Only->IsMortar())
         {
             CancelMortarMission();
-            if (MortarMode == ERiverfrontMortarMode::Attached)
-            {
-                MortarSupportSquad.Reset();
-            }
         }
         Notice.Reset();
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MOVE_ACCEPTED unit=%s x=%.1f y=%.1f"), *Only->GetCallsign(), Destination.X, Destination.Y);
@@ -2328,6 +2577,7 @@ void ARiverfrontController::IssueMove(FVector2D Destination)
     const double Spacing = bHasVehicle ? 14.0 : 10.5;
 
     int32 Accepted = 0;
+    ARiverfrontUnit* WaitingSquad = nullptr;
     for (int32 i = 0; i < SelectedUnits.Num(); ++i)
     {
         ARiverfrontUnit* Unit = SelectedUnits[i];
@@ -2341,19 +2591,25 @@ void ARiverfrontController::IssueMove(FVector2D Destination)
         {
             Dest = Destination;
         }
-        if (Unit->OrderMove(Dest))
+        if (!RefusesAdvance(*Unit, Dest, Refusals) && Move(*Unit, Dest))
         {
+            if (Unit->IsBounding())
+            {
+                if (WaitingSquad)
+                {
+                    WaitingSquad->PairBoundWith(*Unit);
+                    WaitingSquad = nullptr;
+                }
+                else WaitingSquad = Unit;
+            }
             if (Unit->IsMortar())
             {
                 CancelMortarMission();
-                if (MortarMode == ERiverfrontMortarMode::Attached)
-                {
-                    MortarSupportSquad.Reset();
-                }
             }
             ++Accepted;
         }
     }
+    if (!Refusals.IsEmpty()) return;
     if (Accepted == 0)
     {
         Notice = TEXT("No route to that location");
@@ -2450,16 +2706,90 @@ void ARiverfrontController::UpdateCamera(float DeltaSeconds, bool bSnap)
         Rotation.Pitch += FMath::Cos(CameraShakePhase * 1.37) * 0.42 * CameraShakeEnergy;
         Rotation.Roll += FMath::Sin(CameraShakePhase * 1.71) * 0.36 * CameraShakeEnergy;
     }
+    if (Selected && Environment && Environment->IsVisibilityQA() && FParse::Param(FCommandLine::Get(), TEXT("ReloadReview")))
+    {
+        const double Now = GetWorld()->GetTimeSeconds();
+        const FVector2D Pos = Selected->GetSoldierWorldPos2D(0);
+        const FVector Aim(Pos.X * 100 + 78, Pos.Y * 100 + 16, Environment->SurfaceZ(Pos) * 100 + 35);
+        CamLoc = Aim + FVector(85, -166, 104);
+        Rotation = (Aim - CamLoc).Rotation();
+        for (double At : {7.6, 8.65, 9.25, 9.85, 11.3})
+        {
+            if (Now >= At && Now - DeltaSeconds < At)
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectDir() / FString::Printf(TEXT("ReferenceArchive/Riverfront/US-infantry/Reload%.0f.png"), At * 100), false, false);
+        }
+    }
+    if (Environment && Environment->IsVisibilityQA() && FParse::Param(FCommandLine::Get(), TEXT("HouseReview")))
+    {
+        const double Now = GetWorld()->GetTimeSeconds();
+        const bool RoofView = (Now >= 3 && Now < 6) || (Now >= 14.5 && Now < 15.6);
+        const FVector Aim(Focus*100, Environment->SurfaceZ(Focus)*100 + (RoofView ? 680 : Now >= 18 ? 105 : 363));
+        CamLoc = Aim + (Now < 3 ? FVector(1650,2050,1050) : RoofView ? (Now > 10 ? FVector(660,-710,1850) : FVector(-1590,-640,1100)) : FVector(-2350,-1800,1240));
+        Rotation = (Aim - CamLoc).Rotation();
+        if (Now >= 6 && Now < 8)
+        {
+            const FVector Wall = Aim + FVector(-600,120,82);
+            CamLoc = Wall + FVector(-680,-140,104);
+            Rotation = (Wall-CamLoc).Rotation();
+        }
+        if (FParse::Param(FCommandLine::Get(), TEXT("HouseMovie")))
+        {
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / FString::Printf(TEXT("HouseMovie/frame%05d.png"), FrameIndex++), false, false);
+        }
+        else for (double At : {6.8,7.85,9.,10.9,13.5,15.5,16.85,31.})
+            if (Now >= At && Now - DeltaSeconds < At)
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectDir() / FString::Printf(TEXT("ReferenceArchive/Riverfront/Afghan-house/revision-04/House%04d.png"), FMath::RoundToInt(At*100)), false, false);
+    }
     TacticalCamera->SetActorLocationAndRotation(CamLoc, Rotation);
 }
 
 void ARiverfrontController::PlayerTick(float DeltaSeconds)
 {
     Super::PlayerTick(DeltaSeconds);
+    if (GetWorld())
+    {
+        TickVoiceCommands(GetWorld()->GetTimeSeconds());
+    }
+    // Sync 3D holographic grid meshes (Major, Minor, Hover spotlight, and visual Dragged Grid Area)
+    if (bDraggingSelection && bHoverBoxDragArmed)
+    {
+        FVector2D CurG;
+        if (GetGroundPointAtCursor(CurG)) GridDragCurrentGround = CurG;
+    }
+    if (Environment)
+    {
+        const bool bHideGrid = bBoardMenu || bOperational || bHudCollapsed
+            || bCaptureCQCShowcase || bCaptureCASQRFProof || bCaptureTerrainProof;
+        const bool bShowMajor = !bHideGrid && (GridOverlayMode == ERiverfrontGridOverlayMode::MajorOnly
+            || GridOverlayMode == ERiverfrontGridOverlayMode::MajorAndMinor);
+        const bool bShowMinor = !bHideGrid && GridOverlayMode == ERiverfrontGridOverlayMode::MajorAndMinor;
+        Environment->SetHoloGridOverlayVisibility(bShowMajor, bShowMinor);
+
+        FBox2D ActiveBox;
+        bool bBoxDragging = false;
+        const bool bShowBox = !bHideGrid && GetActiveHoverGridBox(ActiveBox, bBoxDragging);
+        Environment->UpdateHoloGridAreaBox(bShowBox, ActiveBox, false);
+
+        FVector2D CursorGround;
+        const bool bHoverActive = !bHideGrid
+            && GridOverlayMode == ERiverfrontGridOverlayMode::HoverOnly
+            && !bBoxDragging
+            && GetGroundPointAtCursor(CursorGround);
+        Environment->UpdateHoloGridHover(bHoverActive, CursorGround);
+    }
     if (bBoardMenu || !TacticalCamera)
     {
         return;
     }
+#if !UE_BUILD_SHIPPING
+    static const bool bVisibilityProof = FParse::Param(FCommandLine::Get(), TEXT("VisibilityProof"));
+    if (bVisibilityProof && GetWorld()->GetTimeSeconds() >= 6 && LastObservationAt < 6)
+    {
+        const FString Folder = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("ReferenceArchive/Riverfront/VisibilityQA"));
+        IFileManager::Get().MakeDirectory(*Folder, true);
+        FScreenshotRequest::RequestScreenshot(Folder / (GetWorld()->GetMapName() + TEXT(".png")), true, false);
+    }
+#endif
     if (Shipment.Advance(bTacticalPaused ? 0.0 : DeltaSeconds))
     {
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SHIPMENT_DELIVERED recipient=ALPHA ammo=%d"), Shipment.AvailableAmmo);
@@ -2482,6 +2812,26 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
         Focus.X = FMath::Clamp(Focus.X, PanBounds.Min.X, PanBounds.Max.X);
         Focus.Y = FMath::Clamp(Focus.Y, PanBounds.Min.Y, PanBounds.Max.Y);
     }
+    if (!bTacticalPaused)
+    {
+        const double Now = GetWorld()->GetTimeSeconds();
+        UpdateFogOfWar(Now);
+        if (Now >= NextVoiceLineAt && Now >= MortarRadioUntil && Now >= ApacheRadioUntil)
+        {
+            for (const ARiverfrontUnit* Squad : Units)
+            {
+                if (Squad && Squad->IsAlive() && Squad->IsInfantry() && !Squad->IsOpforInfantry()
+                    && Squad->IsSuppressed(Now) && Squad->GetSuppressionStartedAt() > LastDetectionCallAt
+                    && Now - Squad->GetSuppressionStartedAt() < 3)
+                {
+                    LastDetectionCallAt = Now;
+                    PlayTacticalRadio2D(LoadObject<USoundBase>(nullptr, TEXT("/Game/Riverfront/Audio/SW_SquadDetected.SW_SquadDetected")));
+                    NextVoiceLineAt = Now + 3;
+                    break;
+                }
+            }
+        }
+    }
     TickCombat();
     RunCapture(DeltaSeconds);
     if (!(bCaptureCASQRFProof && bCASChaseCamInit && CASMission.Apache.IsValid() && CASMission.Apache->IsAlive())
@@ -2490,7 +2840,6 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
         UpdateCamera(DeltaSeconds);
     }
     UpdateAtmosphericDistanceCulling(GetWorld()->GetTimeSeconds());
-    UpdateFogOfWar(GetWorld()->GetTimeSeconds());
 
     if (bDraggingSelection)
     {
@@ -2549,6 +2898,10 @@ void ARiverfrontController::UpdateAtmosphericDistanceCulling(double Now)
         const float DistCm = static_cast<float>(FVector::Distance(CamPos, Unit->CombatAimPoint()));
         const bool bForceVisible = (Unit == ChaseBird);
         Unit->ApplyDistanceCullingAndLOD(DistCm, FogCfg, Now, bForceVisible);
+        if (Unit->IsAlive() && Unit->GetSide() == ERiverfrontSide::Opfor && !Unit->IsDistanceCulled())
+        {
+            Unit->SetActorHiddenInGame(!IsUnitSpottedForPlayer(*Unit));
+        }
         if (Unit->IsDistanceCulled())
         {
             LastDistanceCullStats.DistanceCulledUnits++;
@@ -2572,95 +2925,6 @@ void ARiverfrontController::UpdateAtmosphericDistanceCulling(double Now)
     }
 }
 
-void ARiverfrontController::UpdateFogOfWar(double Now)
-{
-    if (!bFogOfWarEnabled || !Environment)
-    {
-        for (ARiverfrontUnit* Unit : Units)
-        {
-            if (Unit && Unit->GetSide() == ERiverfrontSide::Opfor)
-            {
-                Unit->SetActorHiddenInGame(false);
-            }
-        }
-        return;
-    }
-
-    for (ARiverfrontUnit* Opfor : Units)
-    {
-        if (!Opfor || !Opfor->IsAlive() || Opfor->GetSide() != ERiverfrontSide::Opfor || Opfor->IsEmbarked())
-        {
-            continue;
-        }
-        bool bSpotted = false;
-        const FVector2D OpPos = Opfor->GetGroundPosition();
-        const double OpEye = Opfor->IsAircraft()
-            ? FMath::Max(12.0, Opfor->GetActorLocation().Z / Metre - Environment->SurfaceZ(OpPos))
-            : (Opfor->IsVehicle() ? 2.2 : 1.65);
-
-        for (const ARiverfrontUnit* Allied : Units)
-        {
-            if (!Allied || !Allied->IsAlive() || Allied->GetSide() != ERiverfrontSide::Allied || Allied->IsEmbarked())
-            {
-                continue;
-            }
-            const FVector2D AlPos = Allied->GetGroundPosition();
-            const double Dist = FVector2D::Distance(AlPos, OpPos);
-            const bool bRecentlyFired = Opfor->IsRecentlyFiring(Now) && Dist <= 360.0;
-            const double SightRange = Allied->IsAircraft()
-                ? 380.0
-                : FMath::Max(Allied->GetCombatRange() * 1.15, 220.0);
-            if (!bRecentlyFired && Dist > SightRange)
-            {
-                continue;
-            }
-            if (!bRecentlyFired && Environment->IsLineBlockedBySmoke(AlPos, OpPos) && Dist > 32.0 && !Opfor->IsMoving())
-            {
-                continue;
-            }
-            if (!bRecentlyFired && Opfor->IsInfantry())
-            {
-                ERiverfrontConcealmentType ConcType = ERiverfrontConcealmentType::TallGrass;
-                float DetectMult = 1.0f;
-                float UnusedAim = 1.0f;
-                if (Environment->EvaluateConcealment(OpPos, ConcType, DetectMult, UnusedAim))
-                {
-                    if (Allied->IsAircraft() && ConcType == ERiverfrontConcealmentType::WoodlandCopse)
-                    {
-                        DetectMult = FMath::Min(DetectMult, 0.40f);
-                    }
-                    if (Dist > SightRange * static_cast<double>(DetectMult))
-                    {
-                        continue;
-                    }
-                }
-            }
-            const double AlEye = Allied->IsAircraft()
-                ? FMath::Max(12.0, Allied->GetActorLocation().Z / Metre - Environment->SurfaceZ(AlPos))
-                : (Allied->IsVehicle() ? 2.2 : 1.65);
-            if (bRecentlyFired || Environment->HasClearShot(AlPos, OpPos, AlEye, OpEye))
-            {
-                bSpotted = true;
-                break;
-            }
-        }
-
-        FRiverfrontIntelContact& Contact = EnemyIntel.FindOrAdd(Opfor);
-        if (bSpotted)
-        {
-            Contact.bCurrentlySpotted = true;
-            Contact.LastKnownPos = OpPos;
-            Contact.LastSeenAt = Now;
-            Opfor->SetActorHiddenInGame(false);
-        }
-        else if (Now - Contact.LastSeenAt > 1.5)
-        {
-            Contact.bCurrentlySpotted = false;
-            Opfor->SetActorHiddenInGame(true);
-        }
-    }
-}
-
 void ARiverfrontController::ToggleFogOfWar()
 {
     bFogOfWarEnabled = !bFogOfWarEnabled;
@@ -2679,13 +2943,13 @@ void ARiverfrontController::ToggleFogOfWar()
 
 bool ARiverfrontController::IsUnitSpottedForPlayer(const ARiverfrontUnit& Unit) const
 {
-    if (!bFogOfWarEnabled || Unit.GetSide() == ERiverfrontSide::Allied || !Unit.IsAlive())
+    if (!bFogOfWarEnabled || Unit.GetSide() == ERiverfrontSide::Allied)
     {
         return true;
     }
     if (const FRiverfrontIntelContact* Contact = EnemyIntel.Find(&Unit))
     {
-        return Contact->bCurrentlySpotted;
+        return Contact->State == ERiverfrontContact::Spotted;
     }
     return false;
 }
@@ -2757,9 +3021,6 @@ void ARiverfrontController::HandleNumberKey(int32 Slot)
     // Backward-compatible fallbacks when control group slot is empty
     if (Slot == 1) HighAngle();
     else if (Slot == 2) LowAngle();
-    else if (Slot == 3) MortarGeneral();
-    else if (Slot == 4) MortarDirect();
-    else if (Slot == 5) MortarAttached();
 }
 
 void ARiverfrontController::ToggleAttackMoveOrderMode()

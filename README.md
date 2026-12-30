@@ -1,6 +1,6 @@
 # Modern Combat RTS
 
-Windows C++ project for Unreal Engine 5.8.4. The Riverfront map is the Sprint 0 visual and logistics sample. See the [development charter and plan](docs/modern-combat-rts-charter-and-plan.md) for the tactical visual references and prototype scope.
+Windows C++ project for Unreal Engine 5.8.4. Natural Valley is the playable map. Bootstrap hosts the deployment menu. See the [development charter and plan](docs/modern-combat-rts-charter-and-plan.md) for the tactical visual references and prototype scope.
 
 ## Windows development
 
@@ -34,9 +34,32 @@ $archive = Join-Path (Get-Location).Path 'Builds/RiverfrontOpforSquadWin64'
 & "$engineRoot/Build/BatchFiles/RunUAT.bat" BuildCookRun "-project=$projectFile" -platform=Win64 -clientconfig=Development -build -cook -stage -package -pak -iostore -archive "-archivedirectory=$archive" -nop4 -unattended -utf8output -nodebuginfo
 ```
 
-Run `Builds/RiverfrontOpforSquadWin64/Windows/ModernCombatRTS.exe` to open the packaged Riverfront map. Keep the entire packaged folder together when moving or sharing the build.
+Run `Builds/RiverfrontOpforSquadWin64/Windows/ModernCombatRTS.exe` to open the deployment menu and select Natural Valley. Keep the entire packaged folder together when moving or sharing the build.
 
-## Riverfront controls
+## Natural Valley and visibility testing
+
+Natural Valley starts with fog enabled and AI on hold. Toggle AI in the placement palette to start autonomous engagements. Hold F3 to access the palette in windows shorter than 720 pixels.
+
+| Control | Action |
+| --- | --- |
+| Y | Cycle Defensive, Tactical, Stealth and Aggressive |
+| Shift+Y | Cycle weapons free, return fire, hold fire and 30/75/150 m triggers |
+| Left Ctrl over terrain | Preview sightlines and exposure to known contacts |
+| C | Designate a suppression zone |
+| L | Toggle the player fog display while retaining individual observation checks |
+
+Stealth slows movement and defaults to holding fire. Stay still in cover or concealment for six quiet seconds to prepare an ambush. Incoming fire permits a defensive response. A **FIRE** marker indicates an estimated source. The estimate can be suppressed even when individual troops remain hidden. **SOUND** marks a less precise cue.
+
+The development level VisibilityQA uses a separate copy of Natural Valley. Launch a scenario or run the headless checks from the project root using the variables above.
+
+```powershell
+& "$engineRoot/Binaries/Win64/UnrealEditor.exe" $projectFile /Game/Maps/VisibilityQA -game -VisibilityCase=Compound -VisibilityMetres=24
+& ./Tools/test_visibility_qa.ps1
+```
+
+Use `-VisibilityProof` for a HUD screenshot after six simulation seconds in a development build. Review captures go to the ignored `ReferenceArchive/Riverfront/VisibilityQA/` directory. The [implementation plan](docs/visibility-gameplay-plan.md) lists observation and balance checks.
+
+## Legacy Riverfront controls (archived)
 
 | Input | Action |
 | --- | --- |

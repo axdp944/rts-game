@@ -1,4 +1,5 @@
 #include "RiverfrontEnvironment.h"
+#include "RiverfrontGrid.h"
 
 #include "RiverfrontCombat.h"
 #include "RiverfrontUnit.h"
@@ -72,6 +73,39 @@ ARiverfrontEnvironment::ARiverfrontEnvironment()
     Canopies = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Canopies"));
     Canopies->SetupAttachment(Base);
     Canopies->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+    HoloGridMajorMesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("HoloGridMajor"));
+    HoloGridMajorMesh->SetupAttachment(Base);
+    HoloGridMajorMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    HoloGridMajorMesh->SetCastShadow(false);
+    HoloGridMajorMesh->bReceivesDecals = false;
+    HoloGridMajorMesh->TranslucencySortPriority = 2;
+
+    HoloGridMinorMesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("HoloGridMinor"));
+    HoloGridMinorMesh->SetupAttachment(Base);
+    HoloGridMinorMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    HoloGridMinorMesh->SetCastShadow(false);
+    HoloGridMinorMesh->bReceivesDecals = false;
+    HoloGridMinorMesh->TranslucencySortPriority = 2;
+    HoloGridMinorMesh->SetVisibility(false);
+
+    HoloGridHoverMesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("HoloGridHover"));
+    HoloGridHoverMesh->SetupAttachment(Base);
+    HoloGridHoverMesh->SetMobility(EComponentMobility::Movable);
+    HoloGridHoverMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    HoloGridHoverMesh->SetCastShadow(false);
+    HoloGridHoverMesh->bReceivesDecals = false;
+    HoloGridHoverMesh->TranslucencySortPriority = 3;
+    HoloGridHoverMesh->SetVisibility(false);
+
+    HoloGridBoxMesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("HoloGridBox"));
+    HoloGridBoxMesh->SetupAttachment(Base);
+    HoloGridBoxMesh->SetMobility(EComponentMobility::Movable);
+    HoloGridBoxMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    HoloGridBoxMesh->SetCastShadow(false);
+    HoloGridBoxMesh->bReceivesDecals = false;
+    HoloGridBoxMesh->TranslucencySortPriority = 4;
+    HoloGridBoxMesh->SetVisibility(false);
 
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Cube(TEXT("/Engine/BasicShapes/Cube.Cube"));
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Cylinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
@@ -190,6 +224,15 @@ void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandbo
         MakeTintedMat("BazaarBlue", FLinearColor(0.15f, 0.27f, 0.42f, 1.0f), 0.90f);
         MakeTintedMat("BazaarOchre", FLinearColor(0.68f, 0.42f, 0.14f, 1.0f), 0.90f);
         MakeTintedMat("BazaarCrimson", FLinearColor(0.48f, 0.12f, 0.10f, 1.0f), 0.90f);
+        // Biome-matched sniper ghillie, foliage & recon uniform materials (Woodland Temperate vs Arid Afghan)
+        MakeTintedMat("GhillieBaseWoodland", FLinearColor(0.16f, 0.21f, 0.11f, 1.0f), 0.94f);
+        MakeTintedMat("GhillieScrimWoodland", FLinearColor(0.25f, 0.23f, 0.14f, 1.0f), 0.96f);
+        MakeTintedMat("GhillieFoliageWoodland", FLinearColor(0.11f, 0.22f, 0.08f, 1.0f), 0.85f);
+        MakeTintedMat("SniperUniformWoodland", FLinearColor(0.15f, 0.19f, 0.11f, 1.0f), 0.88f);
+        MakeTintedMat("GhillieBaseArid", FLinearColor(0.46f, 0.39f, 0.26f, 1.0f), 0.94f);
+        MakeTintedMat("GhillieScrimArid", FLinearColor(0.58f, 0.50f, 0.34f, 1.0f), 0.96f);
+        MakeTintedMat("GhillieFoliageArid", FLinearColor(0.34f, 0.35f, 0.21f, 1.0f), 0.88f);
+        MakeTintedMat("SniperUniformArid", FLinearColor(0.44f, 0.37f, 0.25f, 1.0f), 0.88f);
     }
 
     const FString USFolder = TEXT("/Game/Riverfront/Infantry/US/");
@@ -216,7 +259,12 @@ void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandbo
     }
     static const TCHAR* InfantryNames[] = {TEXT("Torso"), TEXT("Head"), TEXT("Pack"), TEXT("Sleeve"), TEXT("Forearm"),
         TEXT("Pelvis"), TEXT("Thigh"), TEXT("Shin"), TEXT("M4A1"), TEXT("M249_Art"), TEXT("M16A1_M203_Art"), TEXT("LightMortar"),
-        TEXT("US_AT4"), TEXT("US_AT4_Rocket")};
+        TEXT("US_AT4"), TEXT("US_AT4_Rocket"), TEXT("US_M40"), TEXT("US_LeupoldScope"), TEXT("OPFOR_Binoculars"),
+        TEXT("Sniper_BipodFolded"), TEXT("Sniper_BipodDeployed"), TEXT("Sniper_GhillieHood"),
+        TEXT("Sniper_GhillieCape"), TEXT("Sniper_RifleScrim"),
+        TEXT("US_ScopeTripodProne"), TEXT("US_ScopeTripodKneel"),
+        TEXT("MortarBaseplate"), TEXT("MortarBipod"), TEXT("MortarTube"), TEXT("MortarAmmoBox"),
+        TEXT("MortarCarryTube"), TEXT("MortarCarryBipod"), TEXT("MortarCarryBaseplate"), TEXT("MortarCarryAmmoBox")};
     for (const TCHAR* Name : InfantryNames)
     {
         const FString Path = FString::Printf(TEXT("/Game/Riverfront/Infantry/SM_%s.SM_%s"), Name, Name);
@@ -337,7 +385,440 @@ void ARiverfrontEnvironment::Build(ERiverfrontMapKind InMapKind, double InSandbo
         BuildLighting();
         UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SCENE_READY batches=%d"), Batches.Num());
     }
+    BuildHoloTacticalGrid();
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_INFANTRY_ART meshes=%d"), InfantryMeshes.Num());
+}
+
+void ARiverfrontEnvironment::BuildHoloTacticalGrid()
+{
+    if (!HoloGridMajorMesh || !HoloGridMinorMesh)
+    {
+        return;
+    }
+    if (!HoloGridMaterial)
+    {
+        HoloGridMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Riverfront/Effects/M_HoloGrid.M_HoloGrid"));
+    }
+    HoloGridMajorMesh->ClearAllMeshSections();
+    HoloGridMinorMesh->ClearAllMeshSections();
+    if (!HoloGridMaterial)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("RIVERFRONT_HOLO_GRID missing /Game/Riverfront/Effects/M_HoloGrid"));
+        return;
+    }
+
+    struct FHoloBuilder
+    {
+        TArray<FVector> Verts;
+        TArray<int32> Tris;
+        TArray<FVector> Normals;
+        TArray<FVector2D> UV0;
+        TArray<FVector2D> UV1;
+        TArray<FLinearColor> Colors;
+        TArray<FProcMeshTangent> Tangents;
+
+        void AddQuad(const FVector& A, const FVector& B, const FVector& C, const FVector& D,
+            const FVector& N, const FVector2D& UA, const FVector2D& UB, const FVector2D& UC, const FVector2D& UD,
+            const FVector2D& ModeTier, const FLinearColor& Col)
+        {
+            const int32 Base = Verts.Num();
+            Verts.Add(A); Verts.Add(B); Verts.Add(C); Verts.Add(D);
+            Normals.Add(N); Normals.Add(N); Normals.Add(N); Normals.Add(N);
+            UV0.Add(UA); UV0.Add(UB); UV0.Add(UC); UV0.Add(UD);
+            UV1.Add(ModeTier); UV1.Add(ModeTier); UV1.Add(ModeTier); UV1.Add(ModeTier);
+            Colors.Add(Col); Colors.Add(Col); Colors.Add(Col); Colors.Add(Col);
+            Tris.Add(Base + 0); Tris.Add(Base + 1); Tris.Add(Base + 2);
+            Tris.Add(Base + 0); Tris.Add(Base + 2); Tris.Add(Base + 3);
+        }
+
+        void Commit(UProceduralMeshComponent* Comp, UMaterialInterface* Mat)
+        {
+            if (Verts.IsEmpty()) return;
+            Comp->CreateMeshSection_LinearColor(0, Verts, Tris, Normals, UV0, UV1, {}, {}, Colors, Tangents, false);
+            Comp->SetMaterial(0, Mat);
+        }
+    };
+
+    const double SpanX = FMath::Max(1.0, PlayableBounds.Max.X - PlayableBounds.Min.X);
+    const double SpanY = FMath::Max(1.0, PlayableBounds.Max.Y - PlayableBounds.Min.Y);
+
+    auto AppendLine = [this](FHoloBuilder& B, FVector2D Start2D, FVector2D End2D, double SegLenM,
+        double HalfWidthM, double FinHeightM, double HoverM, float Tier,
+        const FLinearColor& RibbonCol, const FLinearColor& FinCol)
+    {
+        const FVector2D Delta = End2D - Start2D;
+        const double TotalLen = Delta.Size();
+        if (TotalLen < 0.5) return;
+        const FVector2D Dir = Delta / TotalLen;
+        const FVector2D Side(-Dir.Y, Dir.X);
+        const int32 Segs = FMath::Max(1, FMath::CeilToInt(TotalLen / SegLenM));
+        const FVector FinNormal(Side.X, Side.Y, 0.0);
+
+        for (int32 i = 0; i < Segs; ++i)
+        {
+            const double D0 = TotalLen * (static_cast<double>(i) / Segs);
+            const double D1 = TotalLen * (static_cast<double>(i + 1) / Segs);
+            const FVector2D P0 = Start2D + Dir * D0;
+            const FVector2D P1 = Start2D + Dir * D1;
+            const double Z0 = SurfaceZ(P0) + HoverM;
+            const double Z1 = SurfaceZ(P1) + HoverM;
+
+            // Terrain-hugging ground holographic ribbon (Mode 0)
+            const FVector L0((P0 - Side * HalfWidthM).X * Metre, (P0 - Side * HalfWidthM).Y * Metre, Z0 * Metre);
+            const FVector R0((P0 + Side * HalfWidthM).X * Metre, (P0 + Side * HalfWidthM).Y * Metre, Z0 * Metre);
+            const FVector R1((P1 + Side * HalfWidthM).X * Metre, (P1 + Side * HalfWidthM).Y * Metre, Z1 * Metre);
+            const FVector L1((P1 - Side * HalfWidthM).X * Metre, (P1 - Side * HalfWidthM).Y * Metre, Z1 * Metre);
+            B.AddQuad(L0, R0, R1, L1, FVector::UpVector,
+                {D0, 0.0}, {D0, 1.0}, {D1, 1.0}, {D1, 0.0}, {0.0, Tier}, RibbonCol);
+
+            // 3D Vertical Hologram Curtain Fin rising off terrain for genuine holographic dimension (Mode 1)
+            const FVector B0(P0.X * Metre, P0.Y * Metre, (Z0 - 0.02) * Metre);
+            const FVector B1(P1.X * Metre, P1.Y * Metre, (Z1 - 0.02) * Metre);
+            const FVector T1(P1.X * Metre, P1.Y * Metre, (Z1 + FinHeightM) * Metre);
+            const FVector T0(P0.X * Metre, P0.Y * Metre, (Z0 + FinHeightM) * Metre);
+            B.AddQuad(B0, B1, T1, T0, FinNormal,
+                {D0, 0.0}, {D1, 0.0}, {D1, 1.0}, {D0, 1.0}, {1.0, Tier}, FinCol);
+        }
+    };
+
+    // 1. Major 50m Holographic Grid (translucent graphic data-track ribbons + 0.82m vertical scanline fins + holo-pads)
+    FHoloBuilder Major;
+    const FLinearColor MajorRibbonCol(0.20f, 0.96f, 0.92f, 0.58f);
+    const FLinearColor MajorFinCol(0.14f, 0.86f, 0.92f, 0.34f);
+    const FLinearColor NodeCol(0.28f, 1.00f, 0.96f, 0.62f);
+    for (double Dx = 0.0; Dx <= SpanX + 0.1; Dx += RiverfrontGridMajorSizeM)
+    {
+        const double X = FMath::Min(PlayableBounds.Max.X, PlayableBounds.Min.X + Dx);
+        AppendLine(Major, {X, PlayableBounds.Min.Y}, {X, PlayableBounds.Max.Y},
+            2.5, 0.62, 0.82, 0.28, 1.0f, MajorRibbonCol, MajorFinCol);
+    }
+    for (double Dy = 0.0; Dy <= SpanY + 0.1; Dy += RiverfrontGridMajorSizeM)
+    {
+        const double Y = FMath::Min(PlayableBounds.Max.Y, PlayableBounds.Min.Y + Dy);
+        AppendLine(Major, {PlayableBounds.Min.X, Y}, {PlayableBounds.Max.X, Y},
+            2.5, 0.62, 0.82, 0.28, 1.0f, MajorRibbonCol, MajorFinCol);
+    }
+    // Major 50m intersection holo-pads (Mode 2)
+    constexpr double PadHalfM = 1.95;
+    for (double Dx = 0.0; Dx <= SpanX + 0.1; Dx += RiverfrontGridMajorSizeM)
+    {
+        const double X = FMath::Min(PlayableBounds.Max.X, PlayableBounds.Min.X + Dx);
+        for (double Dy = 0.0; Dy <= SpanY + 0.1; Dy += RiverfrontGridMajorSizeM)
+        {
+            const double Y = FMath::Min(PlayableBounds.Max.Y, PlayableBounds.Min.Y + Dy);
+            const double Z = SurfaceZ({X, Y}) + 0.32;
+            Major.AddQuad(
+                FVector((X - PadHalfM) * Metre, (Y - PadHalfM) * Metre, Z * Metre),
+                FVector((X + PadHalfM) * Metre, (Y - PadHalfM) * Metre, Z * Metre),
+                FVector((X + PadHalfM) * Metre, (Y + PadHalfM) * Metre, Z * Metre),
+                FVector((X - PadHalfM) * Metre, (Y + PadHalfM) * Metre, Z * Metre),
+                FVector::UpVector, {0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}, {2.0, 1.0}, NodeCol);
+        }
+    }
+    Major.Commit(HoloGridMajorMesh, HoloGridMaterial);
+
+    // 2. Optional Minor 5m Holographic Grid (10x10 inside each 50m major square, softer & more transparent)
+    FHoloBuilder Minor;
+    const FLinearColor MinorRibbonCol(0.16f, 0.86f, 0.88f, 0.28f);
+    const FLinearColor MinorFinCol(0.10f, 0.76f, 0.84f, 0.15f);
+    const int32 CountX = FMath::CeilToInt(SpanX / RiverfrontGridMinorSizeM);
+    const int32 CountY = FMath::CeilToInt(SpanY / RiverfrontGridMinorSizeM);
+    const double MinorSegLen = (SpanX > 600.0 || SpanY > 600.0) ? 8.0 : 5.0;
+    for (int32 ix = 1; ix < CountX; ++ix)
+    {
+        if (ix % 10 == 0) continue;
+        const double X = PlayableBounds.Min.X + ix * RiverfrontGridMinorSizeM;
+        if (X >= PlayableBounds.Max.X - 0.1) break;
+        AppendLine(Minor, {X, PlayableBounds.Min.Y}, {X, PlayableBounds.Max.Y},
+            MinorSegLen, 0.26, 0.34, 0.24, 0.0f, MinorRibbonCol, MinorFinCol);
+    }
+    for (int32 iy = 1; iy < CountY; ++iy)
+    {
+        if (iy % 10 == 0) continue;
+        const double Y = PlayableBounds.Min.Y + iy * RiverfrontGridMinorSizeM;
+        if (Y >= PlayableBounds.Max.Y - 0.1) break;
+        AppendLine(Minor, {PlayableBounds.Min.X, Y}, {PlayableBounds.Max.X, Y},
+            MinorSegLen, 0.26, 0.34, 0.24, 0.0f, MinorRibbonCol, MinorFinCol);
+    }
+    Minor.Commit(HoloGridMinorMesh, HoloGridMaterial);
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_HOLO_GRID built major_verts=%d minor_verts=%d"), Major.Verts.Num(), Minor.Verts.Num());
+}
+
+void ARiverfrontEnvironment::SetHoloGridOverlayVisibility(bool bShowMajor, bool bShowMinor)
+{
+    if (HoloGridMajorMesh)
+    {
+        HoloGridMajorMesh->SetVisibility(bShowMajor);
+    }
+    if (HoloGridMinorMesh)
+    {
+        HoloGridMinorMesh->SetVisibility(bShowMinor);
+    }
+}
+
+void ARiverfrontEnvironment::UpdateHoloGridHover(bool bActive, FVector2D CursorPos)
+{
+    if (!HoloGridHoverMesh)
+    {
+        return;
+    }
+    if (!bActive || !HoloGridMaterial || !PlayableBounds.IsInsideOrOn(CursorPos))
+    {
+        if (bLastHoloHoverActive)
+        {
+            HoloGridHoverMesh->SetVisibility(false);
+            bLastHoloHoverActive = false;
+            LastHoloHoverMinorX = INDEX_NONE;
+            LastHoloHoverMinorY = INDEX_NONE;
+        }
+        return;
+    }
+
+    const int32 MaxMinorX = FMath::Max(0, FMath::CeilToInt((PlayableBounds.Max.X - PlayableBounds.Min.X) / RiverfrontGridMinorSizeM) - 1);
+    const int32 MaxMinorY = FMath::Max(0, FMath::CeilToInt((PlayableBounds.Max.Y - PlayableBounds.Min.Y) / RiverfrontGridMinorSizeM) - 1);
+    const int32 MinorX = FMath::Clamp(FMath::FloorToInt((CursorPos.X - PlayableBounds.Min.X) / RiverfrontGridMinorSizeM), 0, MaxMinorX);
+    const int32 MinorY = FMath::Clamp(FMath::FloorToInt((CursorPos.Y - PlayableBounds.Min.Y) / RiverfrontGridMinorSizeM), 0, MaxMinorY);
+    if (bLastHoloHoverActive && MinorX == LastHoloHoverMinorX && MinorY == LastHoloHoverMinorY)
+    {
+        return; // Unchanged 5m minor cell — zero rebuild cost
+    }
+    bLastHoloHoverActive = true;
+    LastHoloHoverMinorX = MinorX;
+    LastHoloHoverMinorY = MinorY;
+
+    const int32 MajorX = MinorX / 10;
+    const int32 MajorY = MinorY / 10;
+    const double MajX0 = FMath::Clamp(PlayableBounds.Min.X + MajorX * RiverfrontGridMajorSizeM, PlayableBounds.Min.X, PlayableBounds.Max.X);
+    const double MajX1 = FMath::Clamp(MajX0 + RiverfrontGridMajorSizeM, PlayableBounds.Min.X, PlayableBounds.Max.X);
+    const double MajY0 = FMath::Clamp(PlayableBounds.Min.Y + MajorY * RiverfrontGridMajorSizeM, PlayableBounds.Min.Y, PlayableBounds.Max.Y);
+    const double MajY1 = FMath::Clamp(MajY0 + RiverfrontGridMajorSizeM, PlayableBounds.Min.Y, PlayableBounds.Max.Y);
+
+    const double MinX0 = FMath::Clamp(PlayableBounds.Min.X + MinorX * RiverfrontGridMinorSizeM, PlayableBounds.Min.X, PlayableBounds.Max.X);
+    const double MinX1 = FMath::Clamp(MinX0 + RiverfrontGridMinorSizeM, PlayableBounds.Min.X, PlayableBounds.Max.X);
+    const double MinY0 = FMath::Clamp(PlayableBounds.Min.Y + MinorY * RiverfrontGridMinorSizeM, PlayableBounds.Min.Y, PlayableBounds.Max.Y);
+    const double MinY1 = FMath::Clamp(MinY0 + RiverfrontGridMinorSizeM, PlayableBounds.Min.Y, PlayableBounds.Max.Y);
+
+    TArray<FVector> Verts;
+    TArray<int32> Tris;
+    TArray<FVector> Normals;
+    TArray<FVector2D> UV0;
+    TArray<FVector2D> UV1;
+    TArray<FLinearColor> Colors;
+    TArray<FProcMeshTangent> Tangents;
+
+    auto AddQuad = [&](const FVector& A, const FVector& B, const FVector& C, const FVector& D,
+        const FVector& N, const FVector2D& UA, const FVector2D& UB, const FVector2D& UC, const FVector2D& UD,
+        const FVector2D& ModeTier, const FLinearColor& Col)
+    {
+        const int32 Base = Verts.Num();
+        Verts.Add(A); Verts.Add(B); Verts.Add(C); Verts.Add(D);
+        Normals.Add(N); Normals.Add(N); Normals.Add(N); Normals.Add(N);
+        UV0.Add(UA); UV0.Add(UB); UV0.Add(UC); UV0.Add(UD);
+        UV1.Add(ModeTier); UV1.Add(ModeTier); UV1.Add(ModeTier); UV1.Add(ModeTier);
+        Colors.Add(Col); Colors.Add(Col); Colors.Add(Col); Colors.Add(Col);
+        Tris.Add(Base + 0); Tris.Add(Base + 1); Tris.Add(Base + 2);
+        Tris.Add(Base + 0); Tris.Add(Base + 2); Tris.Add(Base + 3);
+    };
+
+    auto AddLine = [&](FVector2D Start2D, FVector2D End2D, double SegLenM, double HalfW, double FinH, double HoverM,
+        float Tier, const FLinearColor& RibbonCol, const FLinearColor& FinCol)
+    {
+        const FVector2D Delta = End2D - Start2D;
+        const double TotalLen = Delta.Size();
+        if (TotalLen < 0.25) return;
+        const FVector2D Dir = Delta / TotalLen;
+        const FVector2D Side(-Dir.Y, Dir.X);
+        const int32 Segs = FMath::Max(1, FMath::CeilToInt(TotalLen / SegLenM));
+        const FVector FinN(Side.X, Side.Y, 0.0);
+        for (int32 i = 0; i < Segs; ++i)
+        {
+            const double D0 = TotalLen * (static_cast<double>(i) / Segs);
+            const double D1 = TotalLen * (static_cast<double>(i + 1) / Segs);
+            const FVector2D P0 = Start2D + Dir * D0;
+            const FVector2D P1 = Start2D + Dir * D1;
+            const double Z0 = SurfaceZ(P0) + HoverM;
+            const double Z1 = SurfaceZ(P1) + HoverM;
+            AddQuad(
+                FVector((P0 - Side * HalfW).X * Metre, (P0 - Side * HalfW).Y * Metre, Z0 * Metre),
+                FVector((P0 + Side * HalfW).X * Metre, (P0 + Side * HalfW).Y * Metre, Z0 * Metre),
+                FVector((P1 + Side * HalfW).X * Metre, (P1 + Side * HalfW).Y * Metre, Z1 * Metre),
+                FVector((P1 - Side * HalfW).X * Metre, (P1 - Side * HalfW).Y * Metre, Z1 * Metre),
+                FVector::UpVector, {D0, 0.0}, {D0, 1.0}, {D1, 1.0}, {D1, 0.0}, {0.0, Tier}, RibbonCol);
+            AddQuad(
+                FVector(P0.X * Metre, P0.Y * Metre, (Z0 - 0.02) * Metre),
+                FVector(P1.X * Metre, P1.Y * Metre, (Z1 - 0.02) * Metre),
+                FVector(P1.X * Metre, P1.Y * Metre, (Z1 + FinH) * Metre),
+                FVector(P0.X * Metre, P0.Y * Metre, (Z0 + FinH) * Metre),
+                FinN, {D0, 0.0}, {D1, 0.0}, {D1, 1.0}, {D0, 1.0}, {1.0, Tier}, FinCol);
+        }
+    };
+
+    // 1. Highlighted hovered 50m Major Square perimeter + 4 corner holo-pads
+    const FLinearColor MajRib(0.24f, 0.98f, 0.94f, 0.68f);
+    const FLinearColor MajFin(0.18f, 0.90f, 0.94f, 0.42f);
+    const FLinearColor PadCol(0.32f, 1.00f, 0.96f, 0.72f);
+    AddLine({MajX0, MajY0}, {MajX1, MajY0}, 2.5, 0.62, 0.88, 0.30, 1.0f, MajRib, MajFin);
+    AddLine({MajX1, MajY0}, {MajX1, MajY1}, 2.5, 0.62, 0.88, 0.30, 1.0f, MajRib, MajFin);
+    AddLine({MajX1, MajY1}, {MajX0, MajY1}, 2.5, 0.62, 0.88, 0.30, 1.0f, MajRib, MajFin);
+    AddLine({MajX0, MajY1}, {MajX0, MajY0}, 2.5, 0.62, 0.88, 0.30, 1.0f, MajRib, MajFin);
+    const FVector2D Corners[4] = {{MajX0, MajY0}, {MajX1, MajY0}, {MajX1, MajY1}, {MajX0, MajY1}};
+    constexpr double PadHalf = 1.95;
+    for (const FVector2D& C : Corners)
+    {
+        const double Z = SurfaceZ(C) + 0.34;
+        AddQuad(
+            FVector((C.X - PadHalf) * Metre, (C.Y - PadHalf) * Metre, Z * Metre),
+            FVector((C.X + PadHalf) * Metre, (C.Y - PadHalf) * Metre, Z * Metre),
+            FVector((C.X + PadHalf) * Metre, (C.Y + PadHalf) * Metre, Z * Metre),
+            FVector((C.X - PadHalf) * Metre, (C.Y + PadHalf) * Metre, Z * Metre),
+            FVector::UpVector, {0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}, {2.0, 1.0}, PadCol);
+    }
+
+    // 2. Subtle local 5m minor grid lines inside ONLY the hovered Major Square
+    const FLinearColor SubRib(0.18f, 0.86f, 0.90f, 0.24f);
+    const FLinearColor SubFin(0.14f, 0.78f, 0.86f, 0.14f);
+    for (int32 k = 1; k < 10; ++k)
+    {
+        const double X = MajX0 + k * RiverfrontGridMinorSizeM;
+        if (X < MajX1 - 0.1) AddLine({X, MajY0}, {X, MajY1}, 5.0, 0.22, 0.28, 0.25, 0.0f, SubRib, SubFin);
+        const double Y = MajY0 + k * RiverfrontGridMinorSizeM;
+        if (Y < MajY1 - 0.1) AddLine({MajX0, Y}, {MajX1, Y}, 5.0, 0.22, 0.28, 0.25, 0.0f, SubRib, SubFin);
+    }
+
+    // 3. Bright highlighted 5m Minor Square directly under the cursor
+    const FLinearColor HiMinRib(0.55f, 1.00f, 0.84f, 0.78f);
+    const FLinearColor HiMinFin(0.40f, 0.98f, 0.82f, 0.52f);
+    AddLine({MinX0, MinY0}, {MinX1, MinY0}, 2.5, 0.36, 0.52, 0.33, 0.0f, HiMinRib, HiMinFin);
+    AddLine({MinX1, MinY0}, {MinX1, MinY1}, 2.5, 0.36, 0.52, 0.33, 0.0f, HiMinRib, HiMinFin);
+    AddLine({MinX1, MinY1}, {MinX0, MinY1}, 2.5, 0.36, 0.52, 0.33, 0.0f, HiMinRib, HiMinFin);
+    AddLine({MinX0, MinY1}, {MinX0, MinY0}, 2.5, 0.36, 0.52, 0.33, 0.0f, HiMinRib, HiMinFin);
+
+    HoloGridHoverMesh->CreateMeshSection_LinearColor(0, Verts, Tris, Normals, UV0, UV1, {}, {}, Colors, Tangents, false);
+    HoloGridHoverMesh->SetMaterial(0, HoloGridMaterial);
+    HoloGridHoverMesh->SetVisibility(true);
+}
+
+void ARiverfrontEnvironment::UpdateHoloGridAreaBox(bool bActive, const FBox2D& BoxBounds, bool bArtilleryAmber)
+{
+    if (!HoloGridBoxMesh)
+    {
+        return;
+    }
+    if (!bActive || !HoloGridMaterial || !BoxBounds.bIsValid)
+    {
+        if (bLastHoloBoxActive)
+        {
+            HoloGridBoxMesh->SetVisibility(false);
+            bLastHoloBoxActive = false;
+        }
+        return;
+    }
+    if (bLastHoloBoxActive && bLastHoloBoxAmber == bArtilleryAmber
+        && BoxBounds.Min.Equals(LastHoloBoxBounds.Min, 0.05) && BoxBounds.Max.Equals(LastHoloBoxBounds.Max, 0.05))
+    {
+        return; // Unchanged squared box — zero rebuild cost
+    }
+    bLastHoloBoxActive = true;
+    bLastHoloBoxAmber = bArtilleryAmber;
+    LastHoloBoxBounds = BoxBounds;
+
+    TArray<FVector> Verts;
+    TArray<int32> Tris;
+    TArray<FVector> Normals;
+    TArray<FVector2D> UV0;
+    TArray<FVector2D> UV1;
+    TArray<FLinearColor> Colors;
+    TArray<FProcMeshTangent> Tangents;
+
+    auto AddQuad = [&](const FVector& A, const FVector& B, const FVector& C, const FVector& D,
+        const FVector& N, const FVector2D& UA, const FVector2D& UB, const FVector2D& UC, const FVector2D& UD,
+        const FVector2D& ModeTier, const FLinearColor& Col)
+    {
+        const int32 Base = Verts.Num();
+        Verts.Add(A); Verts.Add(B); Verts.Add(C); Verts.Add(D);
+        Normals.Add(N); Normals.Add(N); Normals.Add(N); Normals.Add(N);
+        UV0.Add(UA); UV0.Add(UB); UV0.Add(UC); UV0.Add(UD);
+        UV1.Add(ModeTier); UV1.Add(ModeTier); UV1.Add(ModeTier); UV1.Add(ModeTier);
+        Colors.Add(Col); Colors.Add(Col); Colors.Add(Col); Colors.Add(Col);
+        Tris.Add(Base + 0); Tris.Add(Base + 1); Tris.Add(Base + 2);
+        Tris.Add(Base + 0); Tris.Add(Base + 2); Tris.Add(Base + 3);
+    };
+
+    auto AddLine = [&](FVector2D Start2D, FVector2D End2D, double SegLenM, double HalfW, double FinH, double HoverM,
+        float Tier, const FLinearColor& RibbonCol, const FLinearColor& FinCol)
+    {
+        const FVector2D Delta = End2D - Start2D;
+        const double TotalLen = Delta.Size();
+        if (TotalLen < 0.25) return;
+        const FVector2D Dir = Delta / TotalLen;
+        const FVector2D Side(-Dir.Y, Dir.X);
+        const int32 Segs = FMath::Max(1, FMath::CeilToInt(TotalLen / SegLenM));
+        const FVector FinN(Side.X, Side.Y, 0.0);
+        for (int32 i = 0; i < Segs; ++i)
+        {
+            const double D0 = TotalLen * (static_cast<double>(i) / Segs);
+            const double D1 = TotalLen * (static_cast<double>(i + 1) / Segs);
+            const FVector2D P0 = Start2D + Dir * D0;
+            const FVector2D P1 = Start2D + Dir * D1;
+            const double Z0 = SurfaceZ(P0) + HoverM;
+            const double Z1 = SurfaceZ(P1) + HoverM;
+            AddQuad(
+                FVector((P0 - Side * HalfW).X * Metre, (P0 - Side * HalfW).Y * Metre, Z0 * Metre),
+                FVector((P0 + Side * HalfW).X * Metre, (P0 + Side * HalfW).Y * Metre, Z0 * Metre),
+                FVector((P1 + Side * HalfW).X * Metre, (P1 + Side * HalfW).Y * Metre, Z1 * Metre),
+                FVector((P1 - Side * HalfW).X * Metre, (P1 - Side * HalfW).Y * Metre, Z1 * Metre),
+                FVector::UpVector, {D0, 0.0}, {D0, 1.0}, {D1, 1.0}, {D1, 0.0}, {0.0, Tier}, RibbonCol);
+            AddQuad(
+                FVector(P0.X * Metre, P0.Y * Metre, (Z0 - 0.02) * Metre),
+                FVector(P1.X * Metre, P1.Y * Metre, (Z1 - 0.02) * Metre),
+                FVector(P1.X * Metre, P1.Y * Metre, (Z1 + FinH) * Metre),
+                FVector(P0.X * Metre, P0.Y * Metre, (Z0 + FinH) * Metre),
+                FinN, {D0, 0.0}, {D1, 0.0}, {D1, 1.0}, {D0, 1.0}, {1.0, Tier}, FinCol);
+        }
+    };
+
+    // Glowing holographic perimeter + vertical curtain walls + interior 5m grid lines for squared artillery / tactical box
+    const FLinearColor BorderRib = bArtilleryAmber ? FLinearColor(1.00f, 0.56f, 0.16f, 0.78f) : FLinearColor(0.28f, 0.96f, 0.88f, 0.74f);
+    const FLinearColor BorderFin = bArtilleryAmber ? FLinearColor(1.00f, 0.44f, 0.14f, 0.50f) : FLinearColor(0.20f, 0.90f, 0.86f, 0.44f);
+    const FLinearColor SubRib = bArtilleryAmber ? FLinearColor(1.00f, 0.58f, 0.22f, 0.30f) : FLinearColor(0.22f, 0.90f, 0.86f, 0.28f);
+    const FLinearColor SubFin = bArtilleryAmber ? FLinearColor(0.98f, 0.46f, 0.16f, 0.18f) : FLinearColor(0.16f, 0.82f, 0.84f, 0.16f);
+    const FLinearColor CornerPad = bArtilleryAmber ? FLinearColor(1.00f, 0.72f, 0.26f, 0.78f) : FLinearColor(0.42f, 1.00f, 0.94f, 0.74f);
+
+    const double X0 = BoxBounds.Min.X, X1 = BoxBounds.Max.X;
+    const double Y0 = BoxBounds.Min.Y, Y1 = BoxBounds.Max.Y;
+    AddLine({X0, Y0}, {X1, Y0}, 2.5, 0.58, 0.98, 0.34, 1.0f, BorderRib, BorderFin);
+    AddLine({X1, Y0}, {X1, Y1}, 2.5, 0.58, 0.98, 0.34, 1.0f, BorderRib, BorderFin);
+    AddLine({X1, Y1}, {X0, Y1}, 2.5, 0.58, 0.98, 0.34, 1.0f, BorderRib, BorderFin);
+    AddLine({X0, Y1}, {X0, Y0}, 2.5, 0.58, 0.98, 0.34, 1.0f, BorderRib, BorderFin);
+
+    // Interior 5m minor grid divisions inside the squared fire box (capped cleanly for huge boxes)
+    const double SpanX = X1 - X0, SpanY = Y1 - Y0;
+    const double SubStep = (SpanX > 120.0 || SpanY > 120.0) ? 10.0 : RiverfrontGridMinorSizeM;
+    for (double X = X0 + SubStep; X < X1 - 0.5; X += SubStep)
+    {
+        AddLine({X, Y0}, {X, Y1}, 5.0, 0.22, 0.30, 0.28, 0.0f, SubRib, SubFin);
+    }
+    for (double Y = Y0 + SubStep; Y < Y1 - 0.5; Y += SubStep)
+    {
+        AddLine({X0, Y}, {X1, Y}, 5.0, 0.22, 0.30, 0.28, 0.0f, SubRib, SubFin);
+    }
+
+    const FVector2D Corners[4] = {{X0, Y0}, {X1, Y0}, {X1, Y1}, {X0, Y1}};
+    constexpr double PadHalf = 1.65;
+    for (const FVector2D& C : Corners)
+    {
+        const double Z = SurfaceZ(C) + 0.38;
+        AddQuad(
+            FVector((C.X - PadHalf) * Metre, (C.Y - PadHalf) * Metre, Z * Metre),
+            FVector((C.X + PadHalf) * Metre, (C.Y - PadHalf) * Metre, Z * Metre),
+            FVector((C.X + PadHalf) * Metre, (C.Y + PadHalf) * Metre, Z * Metre),
+            FVector((C.X - PadHalf) * Metre, (C.Y + PadHalf) * Metre, Z * Metre),
+            FVector::UpVector, {0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}, {2.0, 1.0}, CornerPad);
+    }
+
+    HoloGridBoxMesh->CreateMeshSection_LinearColor(0, Verts, Tris, Normals, UV0, UV1, {}, {}, Colors, Tangents, false);
+    HoloGridBoxMesh->SetMaterial(0, HoloGridMaterial);
+    HoloGridBoxMesh->SetVisibility(true);
 }
 
 void ARiverfrontEnvironment::ResizeSandbox(double NewSizeMetres)
@@ -351,6 +832,7 @@ void ARiverfrontEnvironment::ResizeSandbox(double NewSizeMetres)
     PlayableBounds = FBox2D(FVector2D(-Half, -Half), FVector2D(Half, Half));
     BuildSandboxTerrain();
     BuildSandboxGrid();
+    BuildHoloTacticalGrid();
     ConfigureAtmosphericFog(FRiverfrontAtmosphericFogConfig::ForBiome(MapKind, SandboxSize));
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_SANDBOX_RESIZED size=%.0fm"), SandboxSize);
 }
@@ -528,6 +1010,8 @@ bool ARiverfrontEnvironment::CanMoveTo(FVector2D Position, float Clearance) cons
     {
         return false;
     }
+    for (const auto& H : Houses)
+        if (!H.bCollapsed && H.Bounds().ExpandBy(Clearance).IsInside(Position)) return false;
     for (const FBox2D& Building : Obstacles)
     {
         if (Building.ExpandBy(Clearance).IsInside(Position))
@@ -565,6 +1049,8 @@ bool ARiverfrontEnvironment::CanTraverse(FVector2D From, FVector2D To, float Cle
         }
         return RiverfrontSegmentHitsBox(From, To, Padded);
     };
+    for (const auto& H : Houses)
+        if (!H.bCollapsed && Blocks(H.Bounds())) return false;
     if (Obstacles.ContainsByPredicate(Blocks) || LowCover.ContainsByPredicate(Blocks)) return false;
     if (!IsSandbox())
     {
@@ -595,8 +1081,33 @@ bool ARiverfrontEnvironment::IsWalkableTerrain(FVector2D Position) const
 
 bool ARiverfrontEnvironment::HasClearShot(FVector2D Origin, FVector2D Target, double OriginEyeOffsetM, double TargetEyeOffsetM) const
 {
+    for (const auto& H : Houses)
+    {
+        if (H.bCollapsed) continue;
+        // Squad anchors represent all outward-facing windows. Individual shooters check their own bay.
+        const bool bAnchor = FVector2D::DistSquared(Origin,H.Center) < 2.25 || FVector2D::DistSquared(Target,H.Center) < 2.25;
+        if (bAnchor && (H.Occupants[2].IsValid() &&
+            (H.Occupants[2]->GetGroundPosition().Equals(Origin,.01) || H.Occupants[2]->GetGroundPosition().Equals(Target,.01)))) continue;
+        if (bAnchor && (FMath::Max(OriginEyeOffsetM,TargetEyeOffsetM) < 8. ||
+            FVector2D::Distance(Origin,Target) > 2.2*FMath::Abs(OriginEyeOffsetM-TargetEyeOffsetM))) continue;
+        double T = 1;
+        FVector Normal;
+        if (H.Trace(FVector(Origin,SurfaceZ(Origin)+OriginEyeOffsetM), FVector(Target,SurfaceZ(Target)+TargetEyeOffsetM), T, Normal)) return false;
+    }
+    if (!VisibilityBlocks.IsEmpty())
+    {
+        const FVector A(Origin, SurfaceZ(Origin) + OriginEyeOffsetM);
+        const FVector B(Target, SurfaceZ(Target) + TargetEyeOffsetM);
+        for (const FBox& Block : VisibilityBlocks)
+        {
+            if (FMath::LineBoxIntersection(Block, A, B, B - A))
+            {
+                return false;
+            }
+        }
+    }
     const bool bHighAir = OriginEyeOffsetM > 8.0 || TargetEyeOffsetM > 8.0;
-    if (!bHighAir && Obstacles.ContainsByPredicate([Origin, Target](const FBox2D& Bounds)
+    if (!bHighAir && VisibilityBlocks.IsEmpty() && Obstacles.ContainsByPredicate([Origin, Target](const FBox2D& Bounds)
     {
         return RiverfrontSegmentHitsBox(Origin, Target, Bounds);
     }))
@@ -628,10 +1139,317 @@ bool ARiverfrontEnvironment::HasClearShot(FVector2D Origin, FVector2D Target, do
     return true;
 }
 
+FRiverfrontLOSTraceResult ARiverfrontEnvironment::TraceLineOfSight(FVector2D Origin, FVector2D Target,
+    double OriginEyeOffsetM, double TargetEyeOffsetM,
+    bool bCheckSmoke, bool bCheckBarriers, bool bShooterProne) const
+{
+    FRiverfrontLOSTraceResult Out;
+    const double OriginZ = static_cast<double>(SurfaceZ(Origin)) + OriginEyeOffsetM;
+    const double TargetZ = static_cast<double>(SurfaceZ(Target)) + TargetEyeOffsetM;
+    const FVector A(Origin.X, Origin.Y, OriginZ);
+    const FVector B(Target.X, Target.Y, TargetZ);
+    const FVector Delta = B - A;
+    Out.BlockWorldCm = B * Metre;
+
+    auto RecordHit = [&](double Frac, const TCHAR* Reason)
+    {
+        const double Clamped = FMath::Clamp(Frac, 0.0, 1.0);
+        if (Out.bClear || Clamped < Out.BlockFrac)
+        {
+            Out.bClear = false;
+            Out.BlockFrac = Clamped;
+            Out.BlockWorldCm = FMath::Lerp(A, B, Clamped) * Metre;
+            Out.BlockReason = Reason;
+        }
+    };
+
+    auto SegmentBoxEntry2D = [](FVector2D P0, FVector2D P1, const FBox2D& Box, double& OutT) -> bool
+    {
+        const FVector2D D = P1 - P0;
+        double TMin = 0.0;
+        double TMax = 1.0;
+        for (int32 Axis = 0; Axis < 2; ++Axis)
+        {
+            const double OriginA = Axis == 0 ? P0.X : P0.Y;
+            const double DirA = Axis == 0 ? D.X : D.Y;
+            const double MinA = Axis == 0 ? Box.Min.X : Box.Min.Y;
+            const double MaxA = Axis == 0 ? Box.Max.X : Box.Max.Y;
+            if (FMath::Abs(DirA) < 1e-8)
+            {
+                if (OriginA < MinA || OriginA > MaxA) return false;
+            }
+            else
+            {
+                double T1 = (MinA - OriginA) / DirA;
+                double T2 = (MaxA - OriginA) / DirA;
+                if (T1 > T2) Swap(T1, T2);
+                TMin = FMath::Max(TMin, T1);
+                TMax = FMath::Min(TMax, T2);
+                if (TMin > TMax) return false;
+            }
+        }
+        OutT = FMath::Clamp(TMin, 0.0, 1.0);
+        return true;
+    };
+
+    auto SegmentBoxEntry3D = [](const FVector& P0, const FVector& P1, const FBox& Box, double& OutT) -> bool
+    {
+        const FVector D = P1 - P0;
+        double TMin = 0.0;
+        double TMax = 1.0;
+        for (int32 Axis = 0; Axis < 3; ++Axis)
+        {
+            const double OriginA = P0[Axis];
+            const double DirA = D[Axis];
+            const double MinA = Box.Min[Axis];
+            const double MaxA = Box.Max[Axis];
+            if (FMath::Abs(DirA) < 1e-8)
+            {
+                if (OriginA < MinA || OriginA > MaxA) return false;
+            }
+            else
+            {
+                double T1 = (MinA - OriginA) / DirA;
+                double T2 = (MaxA - OriginA) / DirA;
+                if (T1 > T2) Swap(T1, T2);
+                TMin = FMath::Max(TMin, T1);
+                TMax = FMath::Min(TMax, T2);
+                if (TMin > TMax) return false;
+            }
+        }
+        OutT = FMath::Clamp(TMin, 0.0, 1.0);
+        return true;
+    };
+
+    // 1. Buildings / Houses
+    for (const auto& H : Houses)
+    {
+        if (H.bCollapsed) continue;
+        const bool bAnchor = FVector2D::DistSquared(Origin, H.Center) < 2.25 || FVector2D::DistSquared(Target, H.Center) < 2.25;
+        if (bAnchor && (H.Occupants[2].IsValid() &&
+            (H.Occupants[2]->GetGroundPosition().Equals(Origin, .01) || H.Occupants[2]->GetGroundPosition().Equals(Target, .01)))) continue;
+        if (bAnchor && (FMath::Max(OriginEyeOffsetM, TargetEyeOffsetM) < 8.0 ||
+            FVector2D::Distance(Origin, Target) > 2.2 * FMath::Abs(OriginEyeOffsetM - TargetEyeOffsetM))) continue;
+        double T = 1.0;
+        FVector Normal;
+        if (H.Trace(A, B, T, Normal))
+        {
+            RecordHit(T, TEXT("BUILDING"));
+        }
+    }
+
+    // 2. VisibilityBlocks or Obstacles
+    if (!VisibilityBlocks.IsEmpty())
+    {
+        for (const FBox& Block : VisibilityBlocks)
+        {
+            double T = 1.0;
+            if (SegmentBoxEntry3D(A, B, Block, T))
+            {
+                RecordHit(T, TEXT("WALL"));
+            }
+        }
+    }
+    const bool bHighAir = OriginEyeOffsetM > 8.0 || TargetEyeOffsetM > 8.0;
+    if (!bHighAir && VisibilityBlocks.IsEmpty())
+    {
+        for (const FBox2D& Bounds : Obstacles)
+        {
+            double T = 1.0;
+            if (SegmentBoxEntry2D(Origin, Target, Bounds, T))
+            {
+                RecordHit(T, TEXT("OBSTACLE"));
+            }
+        }
+    }
+
+    // 3. 3D Terrain ridge / crest
+    if (!IsSandbox())
+    {
+        const double Dist = FVector2D::Distance(Origin, Target);
+        if (Dist > 6.0)
+        {
+            const int32 SampleCount = FMath::Clamp(FMath::FloorToInt(Dist / 3.0) - 1, 2, 48);
+            const double Denom = static_cast<double>(SampleCount + 1);
+            for (int32 i = 1; i <= SampleCount; ++i)
+            {
+                const double T = static_cast<double>(i) / Denom;
+                const FVector2D Pt = FMath::Lerp(Origin, Target, T);
+                const double LineZ = FMath::Lerp(OriginZ, TargetZ, T);
+                if (static_cast<double>(SurfaceZ(Pt)) > LineZ + 0.10)
+                {
+                    // Refine crest crossing between (i - 1) and i
+                    double Lo = static_cast<double>(i - 1) / Denom;
+                    double Hi = T;
+                    for (int32 Iter = 0; Iter < 5; ++Iter)
+                    {
+                        const double Mid = 0.5 * (Lo + Hi);
+                        const FVector2D MPt = FMath::Lerp(Origin, Target, Mid);
+                        if (static_cast<double>(SurfaceZ(MPt)) > FMath::Lerp(OriginZ, TargetZ, Mid) + 0.10)
+                        {
+                            Hi = Mid;
+                        }
+                        else
+                        {
+                            Lo = Mid;
+                        }
+                    }
+                    RecordHit(Hi, TEXT("TERRAIN"));
+                    break;
+                }
+            }
+        }
+    }
+
+    // 4. Smoke screens (visual spotting block)
+    if (bCheckSmoke)
+    {
+        for (const FRiverfrontConcealmentEntry& Entry : ConcealmentEntries)
+        {
+            double T = 1.0;
+            if (Entry.bBlocksLOSThrough && SegmentBoxEntry2D(Origin, Target, Entry.Bounds.ExpandBy(0.45), T))
+            {
+                RecordHit(T, TEXT("SMOKE"));
+            }
+        }
+        for (const FRiverfrontDynamicSmokeCloud& Cloud : DynamicSmokeClouds)
+        {
+            const FVector2D Right = Cloud.AxisRight.IsNearlyZero() ? FVector2D(0.0, 1.0) : Cloud.AxisRight.GetSafeNormal();
+            const FVector2D Fwd(-Right.Y, Right.X);
+            const FVector2D RelA = Origin - Cloud.Center;
+            const FVector2D RelB = Target - Cloud.Center;
+            const FVector2D LocalA(FVector2D::DotProduct(RelA, Fwd), FVector2D::DotProduct(RelA, Right));
+            const FVector2D LocalB(FVector2D::DotProduct(RelB, Fwd), FVector2D::DotProduct(RelB, Right));
+            const FBox2D LocalBox(
+                FVector2D(-(Cloud.HalfDepth + 0.35), -(Cloud.HalfWidth + 0.35)),
+                FVector2D(Cloud.HalfDepth + 0.35, Cloud.HalfWidth + 0.35));
+            double T = 1.0;
+            if (SegmentBoxEntry2D(LocalA, LocalB, LocalBox, T))
+            {
+                RecordHit(T, TEXT("SMOKE"));
+            }
+        }
+    }
+
+    auto RecordPartial = [&](double Frac, const TCHAR* Reason)
+    {
+        const double Clamped = FMath::Clamp(Frac, 0.0, 1.0);
+        if (!Out.bPartialCover || Clamped < Out.PartialFrac)
+        {
+            Out.bPartialCover = true;
+            Out.PartialFrac = Clamped;
+            Out.PartialWorldCm = FMath::Lerp(A, B, Clamped) * Metre;
+            Out.PartialReason = Reason;
+        }
+    };
+
+    // 5. Mid-field / immediate cover barriers (mirrors CanSoldierFireAtPoint 3D clearance rules)
+    // Enemy's own shootable cover near the target turns YELLOW (partial cover) instead of RED (blocked)!
+    if (bCheckBarriers && !bHighAir)
+    {
+        FRiverfrontBarrierCrossInfo Barrier;
+        if (FindBarrierBetween(Origin, Target, Barrier))
+        {
+            const double SignedFromCenter = FVector2D::DotProduct(Origin - Barrier.Center, Barrier.ThroughNormal);
+            const double DistToNearFace = (-SignedFromCenter) - Barrier.HalfThick;
+            const double DistToTarget = FVector2D::Distance(Target, Barrier.Center) - Barrier.HalfThick;
+            double BarT = 0.0;
+            if (!SegmentBoxEntry2D(Origin, Target, Barrier.Bounds.ExpandBy(0.28), BarT))
+            {
+                const FVector2D Seg = Target - Origin;
+                const double LenSq = Seg.SizeSquared();
+                BarT = LenSq > 0.01 ? FMath::Clamp(FVector2D::DotProduct(Barrier.Center - Origin, Seg) / LenSq, 0.0, 1.0) : 0.0;
+            }
+            const double RayZAtBar = FMath::Lerp(OriginZ, TargetZ, BarT);
+            const double BarrierTopZ = static_cast<double>(SurfaceZ(Barrier.Center)) + Barrier.HeightM;
+            const bool bRayClears3D = (DistToNearFace > 2.8) && (RayZAtBar >= BarrierTopZ - 0.15);
+            const bool bEnemyLowCover = (DistToTarget <= 2.8) && (DistToNearFace > 2.8) && (Barrier.HeightM <= 1.55);
+            const bool bBlockedHigh = !bRayClears3D && !bEnemyLowCover
+                && (Barrier.HeightM > 1.55 || (Barrier.HeightM > 1.35 && DistToNearFace > 1.35));
+            const bool bBlockedProne = bShooterProne && DistToNearFace <= 2.8 && Barrier.HeightM > 0.55;
+            if (bBlockedHigh || bBlockedProne)
+            {
+                RecordHit(BarT, TEXT("COVER"));
+            }
+            else if (bEnemyLowCover)
+            {
+                RecordPartial(BarT, TEXT("IN COVER"));
+            }
+        }
+    }
+
+    // 6. If line-of-sight is clear (shootable), detect target cover / concealment / shoot-through smoke for YELLOW partial-LOS styling
+    if (Out.bClear)
+    {
+        ERiverfrontCoverType CoverType = ERiverfrontCoverType::JerseyWall;
+        float CoverSmall = 1.0f;
+        float CoverBlast = 1.0f;
+        if (EvaluateCover(Target, Origin, CoverType, CoverSmall, CoverBlast))
+        {
+            double CoverT = 0.90;
+            const double Dist2D = FVector2D::Distance(Origin, Target);
+            if (Dist2D > 2.0)
+            {
+                CoverT = FMath::Clamp((Dist2D - 1.5) / Dist2D, 0.05, 0.96);
+            }
+            RecordPartial(CoverT, CoverTypeLabel(CoverType));
+        }
+
+        ERiverfrontConcealmentType ConcType = ERiverfrontConcealmentType::DenseBrush;
+        float DetMult = 1.0f;
+        float AimMult = 1.0f;
+        if (EvaluateConcealment(Target, ConcType, DetMult, AimMult))
+        {
+            double ConcT = 0.85;
+            for (const FRiverfrontConcealmentEntry& Entry : ConcealmentEntries)
+            {
+                double T = 1.0;
+                if (Entry.Bounds.IsInside(Target) && SegmentBoxEntry2D(Origin, Target, Entry.Bounds, T))
+                {
+                    ConcT = FMath::Min(ConcT, T);
+                }
+            }
+            RecordPartial(ConcT, ConcealmentTypeLabel(ConcType));
+        }
+
+        if (!bCheckSmoke && IsLineBlockedBySmoke(Origin, Target))
+        {
+            for (const FRiverfrontConcealmentEntry& Entry : ConcealmentEntries)
+            {
+                double T = 1.0;
+                if (Entry.bBlocksLOSThrough && SegmentBoxEntry2D(Origin, Target, Entry.Bounds.ExpandBy(0.45), T))
+                {
+                    RecordPartial(T, TEXT("SMOKE"));
+                }
+            }
+            for (const FRiverfrontDynamicSmokeCloud& Cloud : DynamicSmokeClouds)
+            {
+                const FVector2D Right = Cloud.AxisRight.IsNearlyZero() ? FVector2D(0.0, 1.0) : Cloud.AxisRight.GetSafeNormal();
+                const FVector2D Fwd(-Right.Y, Right.X);
+                const FVector2D RelA = Origin - Cloud.Center;
+                const FVector2D RelB = Target - Cloud.Center;
+                const FVector2D LocalA(FVector2D::DotProduct(RelA, Fwd), FVector2D::DotProduct(RelA, Right));
+                const FVector2D LocalB(FVector2D::DotProduct(RelB, Fwd), FVector2D::DotProduct(RelB, Right));
+                const FBox2D LocalBox(
+                    FVector2D(-(Cloud.HalfDepth + 0.35), -(Cloud.HalfWidth + 0.35)),
+                    FVector2D(Cloud.HalfDepth + 0.35, Cloud.HalfWidth + 0.35));
+                double T = 1.0;
+                if (SegmentBoxEntry2D(LocalA, LocalB, LocalBox, T))
+                {
+                    RecordPartial(T, TEXT("SMOKE"));
+                }
+            }
+        }
+    }
+
+    return Out;
+}
+
 const TCHAR* ARiverfrontEnvironment::CoverTypeLabel(ERiverfrontCoverType Type)
 {
     switch (Type)
     {
+    case ERiverfrontCoverType::AfghanHouse: return TEXT("ADOBE HOUSE");
     case ERiverfrontCoverType::JerseyWall: return TEXT("JERSEY WALL");
     case ERiverfrontCoverType::SandbagEmplacement: return TEXT("SANDBAGS");
     case ERiverfrontCoverType::HescoBastion: return TEXT("HESCO BASTION");
@@ -664,6 +1482,30 @@ const TCHAR* ARiverfrontEnvironment::ConcealmentTypeLabel(ERiverfrontConcealment
 bool ARiverfrontEnvironment::EvaluateCover(FVector2D DefenderPos, FVector2D AttackerPos,
     ERiverfrontCoverType& OutType, float& OutSmallArmsMult, float& OutBlastMult) const
 {
+    for (const auto& H : Houses)
+    {
+        if (H.bCollapsed || !H.Bounds().IsInside(DefenderPos) || H.Bounds().IsInside(AttackerPos)) continue;
+        const FVector2D D = (AttackerPos-H.Center).GetSafeNormal();
+        const FVector2D Wall = H.Center + D*(6.0/FMath::Max(FMath::Abs(D.X),FMath::Abs(D.Y)));
+        const int Face = H.SectionAt(FVector(Wall,H.Base+1))/3;
+        float Loss = 0;
+        for (int Floor : {0,12})
+            for (int J=0; J<3; ++J) Loss += FMath::Min(1.f,H.Damage[Floor+Face*3+J]);
+        if (H.Occupants[2].IsValid() && DefenderPos.Equals(H.Occupants[2]->GetGroundPosition(),.01))
+        {
+            float Open = 0;
+            for (int J=0; J<3; ++J) Open += FMath::Min(1.f,H.Damage[33+Face*3+J]);
+            OutType = ERiverfrontCoverType::AfghanHouse;
+            OutSmallArmsMult = FMath::Min(1.f,.30f + .21f*Open + H.Total*.022f);
+            OutBlastMult = FMath::Min(1.f,.74f + .08f*Open + H.Total*.02f);
+            return true;
+        }
+        const float Exposure = FMath::Min(1.f, Loss*.15f + H.Total*.04f);
+        OutType = ERiverfrontCoverType::AfghanHouse;
+        OutSmallArmsMult = .16f + .81f*Exposure;
+        OutBlastMult = .30f + .68f*Exposure;
+        return true;
+    }
     OutType = ERiverfrontCoverType::JerseyWall;
     OutSmallArmsMult = 1.0f;
     OutBlastMult = 1.0f;
@@ -803,6 +1645,21 @@ bool ARiverfrontEnvironment::IsBlastBlockedByHardCover(FVector2D VictimPos, FVec
     return false;
 }
 
+FVector2D ARiverfrontEnvironment::SuppressionAxis(FVector2D Center, FVector2D Across) const
+{
+    for (const auto& Patch : ConcealmentEntries)
+    {
+        if (Patch.Type != ERiverfrontConcealmentType::WoodlandCopse && Patch.Type != ERiverfrontConcealmentType::DenseBrush) continue;
+        if (!Patch.Bounds.ExpandBy(2).IsInside(Center)) continue;
+        const FVector2D Size = Patch.Bounds.GetSize();
+        if (Size.X > Size.Y * 1.25) return FVector2D(1, 0);
+        if (Size.Y > Size.X * 1.25) return FVector2D(0, 1);
+        const FVector2D Normal = (Center - Patch.Center).GetSafeNormal();
+        return Normal.IsNearlyZero() ? Across : FVector2D(-Normal.Y, Normal.X);
+    }
+    return FVector2D::ZeroVector;
+}
+
 bool ARiverfrontEnvironment::EvaluateConcealment(FVector2D Position, ERiverfrontConcealmentType& OutType,
     float& OutDetectionMult, float& OutSmallArmsAimMult) const
 {
@@ -866,12 +1723,43 @@ bool ARiverfrontEnvironment::EvaluateConcealment(FVector2D Position, ERiverfront
     return false;
 }
 
+double ARiverfrontEnvironment::VegetationTransmission(FVector2D A, FVector2D B, double EyeA, double EyeB, bool bThermal) const
+{
+    const FVector2D Delta = B - A;
+    const double Length = Delta.Size();
+    if (Length < 1) return 1;
+    FBox2D Lane(ForceInit);
+    Lane += A;
+    Lane += B;
+    double Depth = 0;
+    for (const auto& Patch : ConcealmentEntries)
+    {
+        if (Patch.bBlocksLOSThrough || !Lane.Intersect(Patch.Bounds)) continue;
+        double Enter = 0, Exit = 1;
+        for (int Axis = 0; Axis < 2; ++Axis)
+        {
+            if (FMath::Abs(Delta[Axis]) < UE_SMALL_NUMBER) continue;
+            const double T0 = (Patch.Bounds.Min[Axis] - A[Axis]) / Delta[Axis];
+            const double T1 = (Patch.Bounds.Max[Axis] - A[Axis]) / Delta[Axis];
+            Enter = FMath::Max(Enter, FMath::Min(T0, T1));
+            Exit = FMath::Min(Exit, FMath::Max(T0, T1));
+        }
+        if (Exit <= Enter) continue;
+        const bool bTrees = Patch.Type == ERiverfrontConcealmentType::WoodlandCopse;
+        const double Mid = (Enter + Exit) * 0.5;
+        const double Z = FMath::Lerp(SurfaceZ(A) + EyeA, SurfaceZ(B) + EyeB, Mid);
+        if (Z > SurfaceZ(A + Delta * Mid) + (bTrees ? 10 : 2)) continue;
+        const double Edge = (Enter == 0 || Exit == 1) ? 1.0 : 0.0;
+        const double Density = Patch.DetectionMult >= 0.8f ? 0.015 :
+            bTrees ? (bThermal ? 0.055 : 0.14) : (bThermal ? 0.025 : 0.08);
+        Depth += FMath::Max(0.0, (Exit - Enter) * Length - Edge) * Density;
+        if (Depth > 5) return 0;
+    }
+    return FMath::Exp(-Depth);
+}
+
 bool ARiverfrontEnvironment::IsLineBlockedBySmoke(FVector2D Origin, FVector2D Target) const
 {
-    if (FVector2D::DistSquared(Origin, Target) < FMath::Square(14.0))
-    {
-        return false;
-    }
     for (const FRiverfrontConcealmentEntry& Entry : ConcealmentEntries)
     {
         if (Entry.bBlocksLOSThrough && RiverfrontSegmentHitsBox(Origin, Target, Entry.Bounds.ExpandBy(0.45)))
@@ -1338,56 +2226,36 @@ bool ARiverfrontEnvironment::AddFoxhole(FVector2D Center, FVector2D FacingDir)
     return true;
 }
 
-bool ARiverfrontEnvironment::FindCoverWallAheadOnLane(FVector2D TeamPos, FVector2D RouteOrigin, FVector2D Forward, FVector2D Right,
-    double LaneSign, double MinForward, double MaxForward, FVector2D& OutAnchor, double& OutRouteAdvance) const
+bool ARiverfrontEnvironment::FindBoundCover(FVector2D Lane, FVector2D Forward, FVector2D Threat,
+    double Shortfall, double Extension, FVector2D& OutAnchor, double& OutOffset) const
 {
+    const FVector2D Right(-Forward.Y, Forward.X);
     double BestScore = TNumericLimits<double>::Max();
-    bool bFound = false;
-
-    for (const FBox2D& Barrier : LowCover)
+    for (const auto& Entry : CoverEntries)
     {
+        if (Entry.DamageStage >= 2 || !Entry.Bounds.ExpandBy(Extension + 6).IsInside(Lane)) continue;
         FBarrierFace Faces[4];
-        GetBoxFaces(Barrier, Faces);
-        for (const FBarrierFace& Face : Faces)
+        GetBoxFaces(Entry.Bounds, Faces);
+        for (const auto& Face : Faces)
         {
-            if (Face.Len < 1.50)
-            {
-                continue;
-            }
-            if (FVector2D::DotProduct(Face.Normal, Forward) > -0.30)
-            {
-                continue;
-            }
-            // Safe side faces backward against the direction of advance / enemy
-            const FVector2D SafeAnchor = Face.Center + Face.Normal * 0.72;
-            if (!CanMoveTo(SafeAnchor, 0.55f))
-            {
-                continue;
-            }
+            if (FVector2D::DotProduct(Face.Normal, (Threat - Face.Center).GetSafeNormal()) > -0.5) continue;
+            const double Span = FMath::Max(0.0, Face.Len * 0.5 - 0.6);
+            const double Along = FMath::Clamp(FVector2D::DotProduct(Lane - Face.Center, Face.Along), -Span, Span);
+            const FVector2D Anchor = Face.Center + Face.Along * Along + Face.Normal * 0.72;
+            const double Offset = FVector2D::DotProduct(Anchor - Lane, Forward);
+            const double Lateral = FMath::Abs(FVector2D::DotProduct(Anchor - Lane, Right));
+            if (Offset < -Shortfall || Offset > Extension || Lateral > 4.5) continue;
 
-            const double FwdFromTeam = FVector2D::DotProduct(SafeAnchor - TeamPos, Forward);
-            if (FwdFromTeam < MinForward || FwdFromTeam > MaxForward)
-            {
-                continue;
-            }
-            // Must sit strictly on this fireteam's parallel lane (never crossing into the covering team's firing lane!)
-            const double LateralFromCenter = FVector2D::DotProduct(SafeAnchor - RouteOrigin, Right) * LaneSign;
-            if (LateralFromCenter < 2.5 || LateralFromCenter > 13.0)
-            {
-                continue;
-            }
-            const double LateralPenalty = FMath::Abs(LateralFromCenter - 6.8) * 1.4;
-            const double Score = FwdFromTeam + LateralPenalty;
-            if (Score < BestScore)
-            {
-                BestScore = Score;
-                OutAnchor = SafeAnchor;
-                OutRouteAdvance = FVector2D::DotProduct(SafeAnchor - RouteOrigin, Forward);
-                bFound = true;
-            }
+            // Favor room for several soldiers and a little extra distance over stopping short.
+            const double Score = Lateral + (Offset < 0 ? -Offset * 1.5 : Offset)
+                + FMath::Max(0.0, 4.0 - Face.Len);
+            if (Score >= BestScore || !CanMoveTo(Anchor, 0.35f) || !IsInDirectionalCover(Anchor, Threat)) continue;
+            BestScore = Score;
+            OutAnchor = Anchor;
+            OutOffset = Offset;
         }
     }
-    return bFound;
+    return BestScore < TNumericLimits<double>::Max();
 }
 
 bool ARiverfrontEnvironment::FindBarrierBetween(FVector2D From, FVector2D To, FRiverfrontBarrierCrossInfo& OutInfo) const
@@ -1516,7 +2384,7 @@ bool ARiverfrontEnvironment::GetElevatedWreckDeckWorldZ(FVector2D Pos, double& O
 }
 
 void ARiverfrontEnvironment::FindLocalAnglePositions(FVector2D AnchorPos, FVector2D ThreatPos,
-    const TArray<FVector2D>& Occupied, TArray<FRiverfrontAngleCandidate>& OutCandidates) const
+    const TArray<FVector2D>& Occupied, TArray<FRiverfrontAngleCandidate>& OutCandidates, double SearchRadius) const
 {
     OutCandidates.Reset();
     const FVector2D ToThreat = (ThreatPos - AnchorPos).GetSafeNormal();
@@ -1731,7 +2599,7 @@ void ARiverfrontEnvironment::FindLocalAnglePositions(FVector2D AnchorPos, FVecto
         }
     }
 
-    // Category C: Adjacent micro-cover peel (trees, boulders, fallen logs within 2.2..13.5 m on the flanks)
+    // Category C: Adjacent micro-cover peel (trees, boulders, fallen logs on the flanks)
     const FVector2D BaseDir = (AnchorPos - ThreatPos).GetSafeNormal();
     for (const FRiverfrontCoverEntry& Entry : CoverEntries)
     {
@@ -1740,7 +2608,7 @@ void ARiverfrontEnvironment::FindLocalAnglePositions(FVector2D AnchorPos, FVecto
             continue;
         }
         const double DistFromAnchor = FVector2D::Distance(Entry.Center, AnchorPos);
-        if (DistFromAnchor < 2.2 || DistFromAnchor > 13.5)
+        if (DistFromAnchor < 2.2 || DistFromAnchor > SearchRadius || Entry.DamageStage >= 2)
         {
             continue;
         }
@@ -1753,12 +2621,12 @@ void ARiverfrontEnvironment::FindLocalAnglePositions(FVector2D AnchorPos, FVecto
             || Entry.Type == ERiverfrontCoverType::NaturalBoulder
             || Entry.Type == ERiverfrontCoverType::FallenTrunk);
         const FVector2D AwayFromThreat = (Entry.Center - ThreatPos).GetSafeNormal();
-        const double HalfR = FMath::Max(Entry.Bounds.GetSize().X, Entry.Bounds.GetSize().Y) * 0.5;
+        const double HalfR = FVector2D::DotProduct(Entry.Bounds.GetSize(), AwayFromThreat.GetAbs()) * 0.5;
         const FVector2D EntryRight(-AwayFromThreat.Y, AwayFromThreat.X);
 
         FVector2D ChosenSpot = FVector2D::ZeroVector;
         bool bFoundSpot = false;
-        for (double LatOff : {0.0, 0.48, -0.48})
+        for (double LatOff : {0.0, 0.48, -0.48, 1.45, -1.45, 2.65, -2.65})
         {
             const FVector2D Spot = Entry.Center + AwayFromThreat * FMath::Max(0.84, HalfR + 0.50) + EntryRight * LatOff;
             // Strict zero-front-exposure rule: NEVER place a SeekAngles flanker ahead of the primary cover mid-line!
@@ -1778,7 +2646,7 @@ void ARiverfrontEnvironment::FindLocalAnglePositions(FVector2D AnchorPos, FVecto
             {
                 continue;
             }
-            if (!HasClearShot(Spot, ThreatPos))
+            if (!HasClearShot(Spot, ThreatPos) || (SearchRadius > 13.5 && !IsInDirectionalCover(Spot, ThreatPos)))
             {
                 continue;
             }
@@ -1797,7 +2665,12 @@ void ARiverfrontEnvironment::FindLocalAnglePositions(FVector2D AnchorPos, FVecto
         Cand.FacingDir = -AwayFromThreat;
         Cand.ElevationM = 0.0;
         Cand.bElevatedWreck = false;
-        Cand.Score = 44.0 + AngleDeg * 0.90 - DistFromAnchor * 1.4;
+        // Prefer a fresh firing lane before filling the edges of an occupied rock or wall.
+        const bool bShared = Occupied.ContainsByPredicate([&](const FVector2D& Pos)
+        {
+            return FVector2D::DistSquared(ChosenSpot, Pos) < FMath::Square(3.0);
+        });
+        Cand.Score = 44.0 + AngleDeg * 0.90 - DistFromAnchor * 1.4 - (bShared ? 28.0 : 0.0);
         if (bNaturalFlank)
         {
             Cand.Score += 18.0;
@@ -1992,6 +2865,17 @@ FRiverfrontBulletHit ARiverfrontEnvironment::TraceBulletImpact(const FVector& Mu
     double BestT = 2.0; // normalized [0..1] along MuzzleCm -> EndTraceCm
     bool bFound = false;
 
+    for (const auto& H : Houses)
+    {
+        FVector Normal;
+        if (!H.Trace(MuzzleCm/100, EndTraceCm/100, BestT, Normal)) continue;
+        bFound = true;
+        Hit.WorldPos = FMath::Lerp(MuzzleCm, EndTraceCm, BestT);
+        Hit.Normal = Normal;
+        Hit.bCanPockmark = true;
+        Hit.Surface = ERiverfrontImpactSurface::Concrete;
+        Hit.bHitVerticalCover = true;
+    }
     auto TestBox3D = [&](const FBox2D& BoundsM, double HeightM, ERiverfrontImpactSurface Surf, bool bPockmark, bool bVerticalCover)
     {
         // Ignore shooter's own cover wall right next to muzzle (< 2.3 m)
@@ -2204,8 +3088,11 @@ void ARiverfrontEnvironment::AddBulletPockmark(const FVector& WorldPosCm, const 
     FRandomStream Pattern(GetTypeHash(WorldPosCm));
     const double Radius = Surface == ERiverfrontImpactSurface::Concrete
         ? Pattern.FRandRange(4.0f, 7.0f) : Pattern.FRandRange(2.7f, 4.6f);
-    constexpr double Outside = 9.0;
-    Decal->DecalSize = FVector((Depth + Outside) * 0.5, Radius, Radius * Pattern.FRandRange(0.72f, 1.07f));
+    // House traces run through the wall core, about 16 cm behind its brick face.
+    const bool House = Surface == ERiverfrontImpactSurface::Concrete && HouseAt(XY);
+    const double Outside = House ? 26. : 9.;
+    const double Mark = House ? Radius * 1.6 : Radius;
+    Decal->DecalSize = FVector((Depth + Outside) * 0.5, Mark, Mark * Pattern.FRandRange(0.72f, 1.07f));
     const float Axis = FMath::Abs(N.X) > 0.5 ? 0.f : (FMath::Abs(N.Y) > 0.5 ? 0.5f : 1.f);
     Decal->SetDecalColor(FLinearColor(static_cast<uint8>(Surface) / 3.f, Pattern.FRand(), Axis, 1.f));
     const FQuat Rotation = FRotationMatrix::MakeFromX(-N).ToQuat()
@@ -2230,6 +3117,7 @@ void ARiverfrontEnvironment::ClearBulletPockmarksInBounds(const FBox2D& BoundsMe
 
 void ARiverfrontEnvironment::TickBulletPockmarks(double Now)
 {
+    for (auto& House : Houses) if (House.bAnimating) House.Animate(Now);
     if (BulletPockmarks.IsEmpty() || Now < NextPockmarkCleanupAt) return;
     NextPockmarkCleanupAt = Now + 2.5;
     int32 Expired = 0;
@@ -2400,9 +3288,10 @@ FRiverfrontShelterSpot ARiverfrontEnvironment::FindInfantryShelter(FVector2D Pos
         if (Distance < BestDistance && Distance > UE_SMALL_NUMBER && FVector2D::DotProduct(Offset, Facing) < -0.1)
         {
             const FVector2D Spot = Edge + Offset.GetSafeNormal() * 0.69;
-            if (CanMoveTo(Spot, 0.19f))
+            const FVector2D CandSpot = FMath::Lerp(Position, Spot, 0.82);
+            if (!IsSpotClaimed(CandSpot) && CanMoveTo(Spot, 0.19f))
             {
-                Best = {FMath::Lerp(Position, Spot, 0.82), ERiverfrontShelter::Cover};
+                Best = {CandSpot, ERiverfrontShelter::Cover};
                 BestBarrier = Barrier;
                 BestDistance = Distance;
             }
@@ -2892,6 +3781,7 @@ bool ARiverfrontEnvironment::AddSandboxCover(FVector2D Center, bool bNorthSouth,
         return false;
     }
 
+    if (Type == ERiverfrontCoverType::AfghanHouse) return AddHouse(Center);
     // Canonical dimensions (Len along local Y, Thick along local X) + distinct tactical stats per cover type
     double Len = 6.4;
     double Thick = 0.78;
@@ -3577,6 +4467,7 @@ void ARiverfrontEnvironment::ClearSandboxWalls()
     {
         return;
     }
+    ClearHouses();
     LowCover.Reset();
     ClearCoverSkirtDecals();
     CoverEntries.Reset();
@@ -5278,9 +6169,48 @@ void ARiverfrontEnvironment::BuildNaturalValleyRuntime()
     PopulateNaturalValleyBattlefieldCover();
 }
 
+bool ARiverfrontEnvironment::IsVisibilityQA() const
+{
+    return GetWorld()->GetMapName().EndsWith(TEXT("VisibilityQA"));
+}
+
+void ARiverfrontEnvironment::BuildVisibilityCompound(FVector2D Center)
+{
+    if (!IsVisibilityQA() || !VisibilityBlocks.IsEmpty())
+    {
+        return;
+    }
+    const FVector BasePoint(Center, SurfaceZ(Center));
+    auto AddBlock = [&](FVector Offset, FVector Size)
+    {
+        const FVector P = BasePoint + Offset;
+        Box("Concrete", P, Size);
+        const FBox Bounds(P - Size * 0.5, P + Size * 0.5);
+        VisibilityBlocks.Add(Bounds);
+        if (Offset.Z < 3.0)
+        {
+            Obstacles.Emplace(FVector2D(Bounds.Min), FVector2D(Bounds.Max));
+        }
+    };
+    AddBlock({0, 0, 1.5}, {6, 6, 5});
+    AddBlock({0, 7, 1.5}, {0.4, 4, 5});
+    AddBlock({0, 13, 1.5}, {0.4, 4, 5});
+    AddBlock({0, 10, 3.2}, {0.4, 2, 1.6});
+    AddBlock({3, 15, 1.5}, {6, 0.4, 5});
+    AddBlock({4, -7, 1.5}, {0.4, 6, 5});
+    for (auto& Pair : Batches)
+    {
+        Pair.Value->BuildTreeIfOutdated(false, true);
+    }
+}
+
 void ARiverfrontEnvironment::PopulateNaturalValleyBattlefieldCover()
 {
     if (!IsNaturalValley())
+    {
+        return;
+    }
+    if (IsVisibilityQA())
     {
         return;
     }
@@ -5467,10 +6397,10 @@ void ARiverfrontEnvironment::HarvestNaturalValleyFoliageGameplay()
         const double HalfDiag = Accum.Bounds.GetExtent().Size();
         FRiverfrontConcealmentEntry Entry;
         Entry.Center = Centroid;
-        Entry.Radius = FMath::Clamp(HalfDiag + 3.0, 4.5, 9.5);
+        Entry.Radius = FMath::Clamp(HalfDiag + 1.0, 1.5, 6.0);
         Entry.Bounds = FBox2D(Centroid - FVector2D(Entry.Radius), Centroid + FVector2D(Entry.Radius));
         Entry.Type = ERiverfrontConcealmentType::WoodlandCopse;
-        Entry.DetectionMult = 0.45f;
+        Entry.DetectionMult = Accum.Count == 1 ? 0.85f : 0.45f;
         Entry.SmallArmsAimMult = 0.74f;
         ConcealmentEntries.Add(Entry);
         ++WoodsCount;
@@ -5488,10 +6418,10 @@ void ARiverfrontEnvironment::HarvestNaturalValleyFoliageGameplay()
         const double HalfDiag = Accum.Bounds.GetExtent().Size();
         FRiverfrontConcealmentEntry Entry;
         Entry.Center = Centroid;
-        Entry.Radius = FMath::Clamp(HalfDiag + 2.2, 3.2, 6.0);
+        Entry.Radius = FMath::Clamp(HalfDiag + 0.4, 0.8, 3.0);
         Entry.Bounds = FBox2D(Centroid - FVector2D(Entry.Radius), Centroid + FVector2D(Entry.Radius));
         Entry.Type = ERiverfrontConcealmentType::DenseBrush;
-        Entry.DetectionMult = 0.55f;
+        Entry.DetectionMult = Accum.Count < 4 ? 0.85f : 0.55f;
         Entry.SmallArmsAimMult = 0.78f;
         ConcealmentEntries.Add(Entry);
         ++BrushCount;

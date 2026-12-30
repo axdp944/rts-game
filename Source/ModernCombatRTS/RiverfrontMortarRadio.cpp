@@ -9,7 +9,9 @@ namespace
 {
 struct FMortarRadioTake
 {
-    const TCHAR* Speaker;
+    int32 MissionIndex; // 0..9 for mission-specific cues, -1 for shared Shot/Splash/Cancel
+    int32 VoiceSlot;    // 0..1 locked persona slot (Observer: O1/O4; FDC: F6/O5)
+    const TCHAR* Callsign;
     EMortarRadioEvent Event;
     const TCHAR* Asset;
     const TCHAR* Line;
@@ -19,7 +21,29 @@ const FMortarRadioTake Takes[] = {
 #include "RiverfrontMortarRadioLines.inl"
 };
 
-constexpr double ChannelGap = .13;
+constexpr double ChannelGap = 0.14;
+
+bool IsSharedMortarRadioEvent(EMortarRadioEvent Event)
+{
+    return Event == EMortarRadioEvent::FdcShot
+        || Event == EMortarRadioEvent::ObsShot
+        || Event == EMortarRadioEvent::FdcSplash
+        || Event == EMortarRadioEvent::ObsSplash
+        || Event == EMortarRadioEvent::Cancel;
+}
+
+int32 ResolveMissionVoiceSlot(int32 DialogueIndex, bool bObserver)
+{
+    const EMortarRadioEvent Anchor = bObserver ? EMortarRadioEvent::ObsID : EMortarRadioEvent::FdcID;
+    for (const FMortarRadioTake& Take : Takes)
+    {
+        if (Take.MissionIndex == DialogueIndex && Take.Event == Anchor)
+        {
+            return Take.VoiceSlot;
+        }
+    }
+    return 0;
+}
 }
 
 void ARiverfrontController::ConfigureNonSpatialRadioSound(USoundBase* Sound)
@@ -60,6 +84,7 @@ bool ARiverfrontController::PlayTacticalRadio2D(USoundBase* Sound, float Volume)
 
 void ARiverfrontController::LoadMortarRadio()
 {
+    MortarRadioSounds.Reset();
     MortarRadioSounds.Reserve(UE_ARRAY_COUNT(Takes));
     for (const FMortarRadioTake& Take : Takes)
     {
@@ -70,32 +95,54 @@ void ARiverfrontController::LoadMortarRadio()
     }
 }
 
-double ARiverfrontController::QueueMortarRadio(EMortarRadioEvent Event, const ARiverfrontUnit* Speaker, double Now)
+int32 ARiverfrontController::SelectNextMortarDialogue()
 {
-    const FString Identity = Speaker ? Speaker->GetCallsign() : TEXT("Section");
-    const FName Group(*FString::Printf(TEXT("%s_%d"), *Identity, static_cast<int32>(Event)));
-    const int32* Previous = LastMortarRadioTake.Find(Group);
-    TArray<int32, TInlineAllocator<4>> Choices;
-    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Takes); ++Index)
+    TArray<int32, TInlineAllocator<RiverfrontMortarDialogueCount>> Choices;
+    for (int32 Index = 0; Index < RiverfrontMortarDialogueCount; ++Index)
     {
-        if (Takes[Index].Event == Event && Identity.Equals(Takes[Index].Speaker, ESearchCase::IgnoreCase) &&
-            (!Previous || *Previous != Index))
+        if (Index != LastMortarDialogue)
         {
             Choices.Add(Index);
         }
     }
-    if (Choices.IsEmpty())
+    const int32 Picked = Choices.IsEmpty() ? 0 : Choices[FMath::RandHelper(Choices.Num())];
+    LastMortarDialogue = Picked;
+    return Picked;
+}
+
+double ARiverfrontController::QueueMortarRadioEvent(EMortarRadioEvent Event, int32 DialogueIndex, double Now)
+{
+    const int32 SafeDialogue = FMath::Clamp(DialogueIndex, 0, RiverfrontMortarDialogueCount - 1);
+    const bool bShared = IsSharedMortarRadioEvent(Event);
+    const bool bObserverShared = (Event == EMortarRadioEvent::ObsShot || Event == EMortarRadioEvent::ObsSplash);
+    const int32 WantedVoiceSlot = bShared ? ResolveMissionVoiceSlot(SafeDialogue, bObserverShared) : INDEX_NONE;
+
+    int32 MatchedIndex = INDEX_NONE;
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(Takes); ++Index)
+    {
+        const FMortarRadioTake& Take = Takes[Index];
+        if (Take.Event != Event)
+        {
+            continue;
+        }
+        if (bShared ? (Take.MissionIndex == -1 && Take.VoiceSlot == WantedVoiceSlot)
+                    : (Take.MissionIndex == SafeDialogue))
+        {
+            MatchedIndex = Index;
+            break;
+        }
+    }
+    if (MatchedIndex == INDEX_NONE)
     {
         return FMath::Max(Now, MortarRadioTail);
     }
-    const int32 Index = Choices[FMath::RandHelper(Choices.Num())];
-    LastMortarRadioTake.Add(Group, Index);
-    const USoundBase* Sound = MortarRadioSounds[Index];
-    const double Duration = Sound ? Sound->GetDuration() : 1.5;
+
+    const USoundBase* Sound = MortarRadioSounds.IsValidIndex(MatchedIndex) ? MortarRadioSounds[MatchedIndex].Get() : nullptr;
+    const double Duration = (Sound && Sound->GetDuration() > 0.1f) ? static_cast<double>(Sound->GetDuration()) : 1.6;
     const double At = FMath::Max(Now, MortarRadioTail);
-    MortarRadioQueue.Add({Index, At, Duration});
-    // Let the other voice pick up and answer after release of the handset.
-    MortarRadioTail = At + Duration + FMath::FRandRange(.28f, .62f);
+    MortarRadioQueue.Add({MatchedIndex, At, Duration});
+    // Crisp PTT release -> readback handoff gap between JTAC and FDC.
+    MortarRadioTail = At + Duration + FMath::FRandRange(0.22f, 0.36f);
     return MortarRadioTail;
 }
 
@@ -112,15 +159,15 @@ void ARiverfrontController::TickMortarRadio(double Now)
     const FRiverfrontQueuedRadio Line = MortarRadioQueue[0];
     MortarRadioQueue.RemoveAt(0);
     const FMortarRadioTake& Take = Takes[Line.TakeIndex];
-    const FString Speaker = FString(Take.Speaker).Equals(TEXT("Section")) ? TEXT("MORTAR ONE") : FString(Take.Speaker).ToUpper();
-    MortarRadioCaption = FString::Printf(TEXT("%s: %s"), *Speaker, Take.Line);
+    MortarRadioCaption = FString::Printf(TEXT("%s: %s"), Take.Callsign, Take.Line);
     MortarRadioUntil = Now + Line.Duration;
-    if (USoundBase* Sound = MortarRadioSounds[Line.TakeIndex])
+    if (USoundBase* Sound = MortarRadioSounds.IsValidIndex(Line.TakeIndex) ? MortarRadioSounds[Line.TakeIndex].Get() : nullptr)
     {
-        PlayTacticalRadio2D(Sound, 0.90f);
+        PlayTacticalRadio2D(Sound, 0.94f);
     }
-    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_RADIO cue=%s time=%.3f"), Take.Asset, Now);
-    if (bCaptureMortarRadio && (Take.Event == EMortarRadioEvent::Adjust || Take.Event == EMortarRadioEvent::Keep))
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_RADIO cue=%s time=%.3f line=\"%s: %s\""),
+        Take.Asset, Now, Take.Callsign, Take.Line);
+    if (bCaptureMortarRadio && Take.Event == EMortarRadioEvent::ObsAdjust)
     {
         Capture(FString::Printf(TEXT("mortar-radio-observation-%d"), CaptureStage));
     }

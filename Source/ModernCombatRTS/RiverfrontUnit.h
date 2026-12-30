@@ -7,6 +7,7 @@
 #include "RiverfrontUnit.generated.h"
 
 class ARiverfrontEnvironment;
+struct FRiverfrontIntelContact;
 class UAudioComponent;
 class UInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
@@ -18,11 +19,37 @@ class USkeletalMesh;
 enum class ERiverShape : uint8;
 enum class ERiverfrontCoverType : uint8;
 
-enum class ERiverfrontUnitType : uint8 { Infantry, Armor, Humvee, Mortar, BlackHawk, Apache, DShK, Technical };
+enum class ERiverfrontUnitType : uint8 { Infantry, Armor, Humvee, Mortar, BlackHawk, Apache, DShK, Technical, SniperTeam };
+enum class EMortarDeployState : uint8 { Deployed, Undeploying, Packed, Deploying };
+inline constexpr double RiverfrontMortarDeployDuration = 20.0;
+inline constexpr double RiverfrontMortarUndeployDuration = 20.0;
 enum class ERiverfrontThrowKind : uint8 { Frag, Smoke };
 enum class ERiverfrontOpforPosture : uint8 { Patrol, SeekCover, Defend, FixAndSuppress, Flank, Assault, ChargePosition, Fallback, SeizeCasualty };
 enum class ERiverfrontCommanderIntent : uint8 { Advance, Hold, Extract };
-enum class ERiverfrontAttackPosture : uint8 { Defensive, Tactical };
+enum class ERiverfrontAttackPosture : uint8 { Defensive, Tactical, Stealth, Aggressive };
+enum class ERiverfrontDiscipline : uint8 { Free, Return, Hold, Close, Medium, Extended };
+struct FRiverfrontPostureRules
+{
+    double Speed;
+    double Signature;
+    double VolleyInterval;
+    float OpenExposure;
+    ERiverfrontDiscipline Discipline;
+    const TCHAR* Description;
+};
+
+inline const FRiverfrontPostureRules& RiverfrontPostureRules(ERiverfrontAttackPosture Posture)
+{
+    using D = ERiverfrontDiscipline;
+    static constexpr FRiverfrontPostureRules Rules[] = {
+        {0.75, 0.70, 1.30, 0.78f, D::Return, TEXT("Stay low, deliberate return fire")},
+        {1.00, 1.00, 1.00, 1.00f, D::Free, TEXT("Seek firing angles, steady fire")},
+        {0.50, 0.45, 1.00, 1.00f, D::Hold, TEXT("Move quietly, hold fire for ambush")},
+        {1.25, 1.30, 0.72, 1.25f, D::Free, TEXT("Move fast, rapid fire, more exposed")}
+    };
+    return Rules[static_cast<uint8>(Posture)];
+}
+
 enum class ERiverfrontFlankPhase : uint8 { None, SmokeWait, Crossing, FlankBurst };
 
 struct FRiverfrontTechnicalDamage
@@ -71,14 +98,28 @@ public:
     void ClearAttackMove() { bAttackMoveActive = false; }
     bool OrderMoveToCover(FVector2D Destination, FVector2D FacingDir, bool bNaturalCover);
     void SetCoverThreatHint(FVector2D Dir);
-    bool OrderBoundMove(FVector2D Destination);
+    bool OrderBoundMove(FVector2D Destination, bool bForced = true);
+    bool OrderPlayerMove(FVector2D Destination);
+    void PairBoundWith(ARiverfrontUnit& Partner);
+    bool IsPairedBound() const { return bBoundingOverwatch && BoundPartner.IsValid(); }
+    const TCHAR* BoundRole(ERiverfrontTeam Team, double Now) const;
     bool OrderDigFoxhole(double Now);
     bool OrderBuddyAid();
     bool OrderAttack(ARiverfrontUnit& Target);
     bool OrderThrowHandGrenade(FVector2D TargetGround, double Now, FString& OutReason);
-    bool OrderThrowSmokeGrenade(FVector2D TargetGround, double Now, FString& OutReason);
-    bool OrderFireAT4(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, FString& OutReason);
-    bool OrderSuppressiveFire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, FString& OutReason);
+    bool OrderThrowSmokeGrenade(FVector2D TargetGround, double Now, FString& OutReason, bool bAutomatic = false);
+    bool OrderFireAT4(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, FString& OutReason, TOptional<double> HouseZ = {});
+    void SetReportFireEnd(double End, const ARiverfrontUnit* Contact, bool bAutomatic = false)
+    {
+        bAutoReportFire = bAutomatic;
+        SuppressContact = Contact;
+        SuppressUntil = End;
+        SuppressReloadUntil = End + RiverfrontSuppressReloadPause;
+    }
+    void RefreshSuppression(const ARiverfrontUnit& Target, const FRiverfrontIntelContact& Intel, double Now);
+    bool IsAutomaticReportFire() const { return bAutoReportFire; }
+    const FRiverfrontSuppressionPattern& GetSuppressPattern() const { return SuppressPattern; }
+    bool OrderSuppressiveFire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, double Now, FString& OutReason, bool bAreaReport = false, TOptional<double> HouseZ = {});
     void CancelSuppressiveFire();
     void StopOrders();
     void AdvanceAttack(double Now);
@@ -126,9 +167,12 @@ public:
     bool IsSuppressedProneReady(double Now) const { return IsSuppressed(Now) && !IsChargingPosition() && (Now - SuppressionStartedAt) >= RiverfrontSuppressionProneDelay; }
     void ApplySuppression(double Now, double Duration);
     void ApplyHeavySuppression(double Now, double Duration);
-    void AddSuppressionPressure(double Now, float Amount, double HoldDuration);
+    void AddSuppressionPressure(double Now, float Amount, double HoldDuration, double DecayDelay = 0);
     float GetSuppressionPressure() const { return SuppressionPressure; }
-    bool IsSuppressingFire(double Now) const { return bSuppressingFire && Now < SuppressUntil; }
+    bool SuppressContactLost() const { return SuppressContact.IsStale() || (SuppressContact.IsValid() && SuppressContact->IsWiped()); }
+    bool IsSuppressingFire(double Now) const { return bSuppressingFire && Now < SuppressUntil && !SuppressContactLost(); }
+    bool IsSuppressingGroundOnly() const { return bSuppressingFire && SuppressContact.IsExplicitlyNull(); }
+    void StopSuppressionOnWipe(double Now);
     bool IsDiggingFoxhole() const { return bDiggingFoxhole; }
     double GetFoxholeDigRemaining(double Now) const { return bDiggingFoxhole ? FMath::Max(0.0, FoxholeFinishAt - Now) : 0.0; }
     bool IsStackedOnBuildingWall() const;
@@ -137,6 +181,7 @@ public:
     bool IsSuppressReloading(double Now) const { return !IsSuppressingFire(Now) && Now < SuppressReloadUntil; }
     double GetSuppressCooldownRemaining(double Now) const { return FMath::Max(0.0, SuppressCooldownUntil - Now); }
     bool CanSuppressiveFireNow(double Now) const;
+    TOptional<double> GetSuppressHouseZ() const { return bAutoReportFire ? TOptional<double>() : SuppressHouseZ; }
     FVector2D GetSuppressTargetGround() const { return SuppressTargetGround; }
     ARiverfrontUnit* GetSuppressTargetUnit() const { return SuppressTargetUnit.Get(); }
     double GetNextAIFragCheckAt() const { return NextAIFragCheckAt; }
@@ -168,8 +213,14 @@ public:
     double NearestLivingSoldierDistanceM(FVector2D Point) const;
     bool IsOpponent(const ARiverfrontUnit& Other) const;
     bool CanDirectFire(const ARiverfrontUnit& Target) const;
+    bool IsSoldierReloading(int32 Index, double Now) const
+    {
+        return Soldiers.IsValidIndex(Index) && Soldiers[Index].ReloadEnd > Now;
+    }
     bool CanSoldierFireAt(int32 SoldierIndex, const ARiverfrontUnit& Target) const;
-    bool CanSoldierFireAtPoint(int32 SoldierIndex, FVector2D TargetGround, bool bTargetAircraft = false) const;
+    bool CanSoldierFireAtPoint(int32 SoldierIndex, FVector2D TargetGround, bool bTargetAircraft = false, double TargetEye = 1.55) const;
+    int32 SelectBestTargetSoldier(int32 SoldierIndex, const ARiverfrontUnit& Target, bool* OutHasClearShot = nullptr) const;
+    bool IsEnemySoldierSafeToTarget(int32 EnemyIdx, FVector2D ShooterPos, const ARiverfrontUnit& AttackerSquad) const;
     bool IsSoldierExposedToSmallArmsFrom(int32 SoldierIndex, const ARiverfrontUnit& Shooter) const;
     void GetSoldiersExposedToSmallArmsFrom(const ARiverfrontUnit& Shooter, TArray<int32>& OutIndices) const;
     void DebugInflictProofKIA(int32 SoldierIndex);
@@ -212,6 +263,9 @@ public:
     // US Infantry Persistent Posture (Defensive / Tactical) — independent from one-shot lifecycle Actions!
     ERiverfrontAttackPosture GetAttackPosture() const { return AttackPosture; }
     void SetAttackPosture(ERiverfrontAttackPosture NewPosture, double Now);
+    void SetPendingArrivalPosture(ERiverfrontAttackPosture NewPosture) { PendingArrivalPosture = NewPosture; }
+    void ClearPendingArrivalPosture() { PendingArrivalPosture.Reset(); }
+    bool HasPendingArrivalPosture() const { return PendingArrivalPosture.IsSet(); }
     static const TCHAR* AttackPostureLabel(ERiverfrontAttackPosture Posture);
     // US Infantry Action: Fire and Maneuver (Alpha suppresses, optional smoke, Bravo flanks -> opening bonus-damage FlankBurst -> ends!)
     bool OrderFireAndManeuver(double Now, ARiverfrontUnit* PreferredThreat, FString& OutReason);
@@ -300,12 +354,14 @@ public:
     bool IsSoldierInMelee(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bInMelee; }
     bool IsSoldierVaulting(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bVaulting; }
     bool IsSoldierOnElevatedWreck(int32 Index) const { return Soldiers.IsValidIndex(Index) && Soldiers[Index].bOnElevatedWreck; }
-    void DebugMarkRecentlyFiringForProof(double Now) { LastCombatShotAt = Now; }
+    void DebugMarkRecentlyFiringForProof(double Now) { RecordShot(Now); }
     void DebugSetFlankBurstForProof(double Until) { FlankPhase = ERiverfrontFlankPhase::FlankBurst; FlankBurstUntil = Until; }
     bool IsAnySoldierInMelee() const;
     bool HasFreeNonMeleeSoldiers() const;
     int32 FindSafeFireTargetSoldier(FVector2D ShooterPos, const ARiverfrontUnit& AttackerSquad) const;
     FVector2D GetSoldierWorldPos2D(int32 Index) const;
+    double GetSoldierEyeOffsetM(int32 Index) const;
+    bool IsSoldierProne(int32 Index) const;
     FVector GetSoldierSidearmMuzzleWorld(int32 Index) const;
     void StartSoldierMelee(int32 Index, ERiverfrontMeleeStyle Style, bool bOnBottom, bool bWinner,
         FVector2D FightPos, double FacingYaw, double Now, double Duration);
@@ -327,8 +383,20 @@ public:
     FVector MarkerPosition() const;
     const FString& GetCallsign() const { return Callsign; }
     bool IsAlive() const { return Combat.IsAlive(); }
+    bool IsWiped() const
+    {
+        return !IsAlive() || (IsInfantry() && !Soldiers.ContainsByPredicate([](const FRiverfrontSoldierVisual& S)
+        {
+            return !S.IsDown() && !S.bEvacuated && !S.bCapturedByEnemy;
+        }));
+    }
     ERiverfrontSide GetSide() const { return Side; }
     ERiverfrontUnitType GetUnitType() const { return Type; }
+    bool IsGarrisoned() const { return HouseFloor >= 0; }
+    int32 GetHouseFloor() const { return HouseFloor; }
+    void OccupyHouse(FVector2D Center, double Base, int32 Floor);
+    void LeaveHouse(FVector2D Exit);
+    bool WindowFaces(int32 Index, FVector2D Target) const;
     FVector2D GetGroundPosition() const { return GroundPosition; }
     const FRiverfrontCombatState& GetCombat() const { return Combat; }
     ARiverfrontUnit* GetAttackTarget() const { return AttackTarget; }
@@ -338,7 +406,20 @@ public:
     bool IsDShK() const { return Type == ERiverfrontUnitType::DShK; }
     bool IsAircraft() const { return IsBlackHawk() || IsApache(); }
     FVector CombatAimPoint() const;
-    bool IsInfantry() const { return Type == ERiverfrontUnitType::Infantry; }
+    bool IsSniperTeam() const { return Type == ERiverfrontUnitType::SniperTeam; }
+    bool HasLivingSpotter() const;
+    bool HasLivingSniperShooter() const;
+    bool HasSpotterPickedUpSniperRifle() const { return bSpotterPickedUpSniperRifle; }
+    bool IsSpotterCloseSupporting() const { return bSpotterCloseSupportActive && !bSpotterPickedUpSniperRifle; }
+    bool IsSpotterRecoveringSniperRifle(double Now) const { return SniperRiflePickupStartedAt > -5.0 && !bSpotterPickedUpSniperRifle && Now < SniperRiflePickupDoneAt; }
+    ERiverfrontSquadWeapon GetSoldierActiveWeapon(int32 Index) const;
+    void SyncSniperTeamEquipment(double Now);
+    void ApplySniperBiomeCamo();
+    void RequestSoldierAim(int32 SoldierIndex, double UntilTime);
+    void RequestSquadAim(double UntilTime, const FVector2D* TargetGround = nullptr);
+    bool IsSoldierWeaponRaisedToFire(int32 SoldierIndex, double Now) const;
+    bool HasAnySoldierWeaponRaised(double Now) const;
+    bool IsInfantry() const { return Type == ERiverfrontUnitType::Infantry || Type == ERiverfrontUnitType::SniperTeam; }
     bool IsOpforInfantry() const { return IsInfantry() && Side == ERiverfrontSide::Opfor; }
     bool IsMortar() const { return Type == ERiverfrontUnitType::Mortar; }
     bool IsHumvee() const { return Type == ERiverfrontUnitType::Humvee; }
@@ -351,17 +432,23 @@ public:
     bool AreDoorsOpen() const { return BlackHawkDoorSlide > 0.5; }
     void SetEmbarked(bool bInEmbarked, FVector2D DeployPosition = FVector2D::ZeroVector);
     void ClampToBounds(const FBox2D& Bounds);
-    void SetMortarAttached(bool bAttached);
-    bool IsMortarSplit() const { return bMortarAttached; }
-    FVector2D GetMortarRallyPoint() const { return MortarRallyPoint; }
-    FVector MortarReserveMarker() const { return MortarReserveTransforms[0].GetLocation() + FVector(0, 0, 190); }
-    bool IsMortarReady(double Now) const { return !IsMoving() && Now >= MortarReadyAt; }
+    EMortarDeployState GetMortarDeployState() const { return MortarDeployState; }
+    double GetMortarDeployProgress() const { return MortarDeployProgress; }
+    double GetMortarTransitionRemainingSec() const;
+    bool IsMortarDeployed() const { return MortarDeployState == EMortarDeployState::Deployed; }
+    bool IsMortarPacked() const { return MortarDeployState == EMortarDeployState::Packed; }
+    bool IsMortarReady(double Now) const { return IsMortarDeployed() && !IsMoving() && Now >= MortarReadyAt; }
+    bool ToggleMortarDeploy(double Now, FString& OutNotice);
+    void RecordMortarTubeShot(int32 TeamIndex, double Now);
+    double GetMortarTubeLastFiredAt(int32 TubeIndex) const { return MortarTubeLastFiredAt[FMath::Clamp(TubeIndex, 0, 1)]; }
     FVector MortarLaunchPoint(int32 TeamIndex) const;
     bool IsMoving() const { return NextPoint < Path.Num() || bBoundingOverwatch; }
     bool IsBounding() const { return bBoundingOverwatch; }
+    bool IsAdvancing() const { return bBoundingOverwatch ? bBoundTeamMoving : IsMoving(); }
+    bool IsSplitBound() const { return IsBounding() && !IsPairedBound(); }
     ERiverfrontTeam GetBoundingTeam() const { return BoundingTeam; }
     ERiverfrontTeam GetCoveringTeam() const { return BoundingTeam == ERiverfrontTeam::Alpha ? ERiverfrontTeam::Bravo : ERiverfrontTeam::Alpha; }
-    bool IsTeamMoving(ERiverfrontTeam Team) const { return bBoundingOverwatch ? (bBoundTeamMoving && Team == BoundingTeam) : (NextPoint < Path.Num()); }
+    bool IsTeamMoving(ERiverfrontTeam Team) const { return bBoundingOverwatch ? (bBoundTeamMoving && (IsPairedBound() || Team == BoundingTeam)) : (NextPoint < Path.Num()); }
     FVector2D GetTeamAnchor(ERiverfrontTeam Team) const { return bBoundingOverwatch ? TeamAnchors[Team == ERiverfrontTeam::Alpha ? 0 : 1] : GroundPosition; }
     FVector TeamMarkerPosition(ERiverfrontTeam Team) const;
     FVector2D GetBoundDestination() const { return BoundFinalDestination; }
@@ -376,7 +463,19 @@ public:
     ERiverfrontCoverType GetLastCoverType() const { return LastCoverType; }
     int32 GetLastCoverMitigationPct() const { return LastCoverMitigationPct; }
     double GetCombatRange() const { return Combat.Range; }
-    bool IsRecentlyFiring(double Now) const { return Now - LastCombatShotAt < 4.5; }
+    bool IsRecentlyFiring(double Now) const { return Now < SignatureUntil; }
+    double ShotTime() const { return LastCombatShotAt; }
+    void RecordShot(double Now);
+    void ForgetUnseenTarget(ARiverfrontUnit* Target, bool bSeen);
+    double Signature(double Now, bool bProtected) const;
+    bool AllowsFire(double Now, double Metres) const;
+    bool IsAmbushing(double Now) const { return Now >= AmbushAt; }
+    void CycleDiscipline();
+    const TCHAR* DisciplineLabel() const;
+    float GetMorale() const { return Morale; }
+    int32 GetActingLeader() const { return LastLeader; }
+    bool HasNearbySupport() const { return bNearbySupport; }
+    bool IsChangingCommand(double Now) const { return Now < SuccessionUntil; }
     int32 GetSoldierCount() const { return Soldiers.Num(); }
     const FRiverfrontSoldierSpec& GetSoldierSpec(int32 Index) const;
     ERiverfrontFireStance GetSoldierFireStance(int32 Index) const { return Soldiers.IsValidIndex(Index) ? Soldiers[Index].CombatFireStance : ERiverfrontFireStance::ShoulderedAim; }
@@ -405,11 +504,11 @@ private:
     void CancelAT4Order();
     FVector2D SampleBoundRoute(double Distance) const;
     FVector2D SampleBoundTangent(double Distance) const;
-    FVector2D PickNextBoundSpot(double TargetDistance, ERiverfrontTeam Team) const;
+    void PlanBoundLeg(FVector2D From, double Front, double Now);
     bool CanFireFrom(FVector2D From, const ARiverfrontUnit& Target) const;
 
     USceneComponent* Pivot(USceneComponent* Parent, FVector Location);
-    void MeshPart(UStaticMesh* Geometry, UMaterialInterface* Material, const FTransform& Transform, USceneComponent* Parent);
+    UStaticMeshComponent* MeshPart(UStaticMesh* Geometry, UMaterialInterface* Material, const FTransform& Transform, USceneComponent* Parent);
     void Part(ERiverShape Shape, FName Material, FVector Location, FVector Size,
         FRotator Rotation = FRotator::ZeroRotator, USceneComponent* Parent = nullptr);
     void BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Index);
@@ -423,6 +522,7 @@ private:
     void BuildHumvee();
     void BuildBlackHawk();
     void BuildMortar();
+    void UpdateMortarDeploy(double Now, float DeltaSeconds);
     void UpdateMortarVisual(double Now);
     void AnimateVehicle(double Now, float DeltaSeconds);
     void AnimateHumvee(double Now, float DeltaSeconds, const FVector2D& Direction);
@@ -486,6 +586,12 @@ private:
     double SupportRotorAngle = 0.0;
     int32 NextSupportParticle = 0;
     bool bAIControlledAsset = false;
+    bool bSpotterPickedUpSniperRifle = false;
+    bool bSpotterCloseSupportActive = false;
+    int8 AppliedSniperCamoBiome = -1;
+    double SniperRiflePickupStartedAt = -10.0;
+    double SniperRiflePickupDoneAt = -10.0;
+    double SpotterCloseSupportUntil = -10.0;
     int32 ApacheHellfireAmmo = 4;
     int32 ApacheHydraAmmo = 16;
     int32 ApacheChainGunBurstsRemaining = 12;
@@ -566,6 +672,18 @@ private:
     TArray<TObjectPtr<USceneComponent>> MortarStations;
 
     UPROPERTY()
+    TArray<TObjectPtr<USceneComponent>> MortarBaseplateParts;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USceneComponent>> MortarBipodParts;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USceneComponent>> MortarTubeParts;
+
+    UPROPERTY()
+    TArray<TObjectPtr<USceneComponent>> MortarAmmoBoxParts;
+
+    UPROPERTY()
     TObjectPtr<USceneComponent> BlackHawkBody;
 
     UPROPERTY()
@@ -620,6 +738,13 @@ private:
     FVector2D OrderedCoverFacingDir = FVector2D::ZeroVector;
     FVector2D CoverThreatHint = FVector2D::ZeroVector;
     FString Callsign;
+    int32 HouseFloor = -1;
+    double HouseFloorZ = 0;
+    int RoofWatch = INDEX_NONE;
+    FVector2D RoofIncoming = FVector2D::ZeroVector;
+    double RoofReviewAt = 0;
+    void UpdateRoofWatch(double Now);
+    void StepAlongRoof(FRiverfrontSoldierVisual& Soldier, double Dt) const;
     FVector2D GroundPosition = FVector2D::ZeroVector;
     TArray<FVector2D> Path;
     TArray<FVector2D> QueuedWaypoints;
@@ -630,9 +755,9 @@ private:
     ERiverfrontUnitType Type = ERiverfrontUnitType::Infantry;
     double HumveeWheelPitch = 0.0;
     double MortarReadyAt = 0.0;
-    bool bMortarAttached = false;
-    FVector2D MortarRallyPoint = FVector2D::ZeroVector;
-    TArray<FTransform, TInlineAllocator<4>> MortarReserveTransforms;
+    EMortarDeployState MortarDeployState = EMortarDeployState::Deployed;
+    double MortarDeployProgress = 1.0;
+    double MortarTubeLastFiredAt[2] = {-10.0, -10.0};
     bool bBoundingOverwatch = false;
     bool bBoundTeamMoving = false;
     ERiverfrontTeam BoundingTeam = ERiverfrontTeam::Bravo;
@@ -643,10 +768,32 @@ private:
     double BoundRouteLength = 0.0;
     double BoundRouteProgress = 0.0;
     double BoundSettleUntil = 0.0;
+    TWeakObjectPtr<ARiverfrontUnit> BoundPartner;
+    TArray<FVector2D> BoundLeg;
+    int32 BoundLegPoint = 0;
+    bool bBoundTurn = false;
+    bool bForcedBound = false;
+    bool bBoundWaiting = false;
+    bool bBoundRetreat = false;
+    bool bBoundWithdrawal = false;
+    double BoundThreatUntil = -1;
+    FVector2D BoundThreat = FVector2D::ZeroVector;
     double CoverCueUntil = -10.0;
     ERiverfrontCoverType LastCoverType = static_cast<ERiverfrontCoverType>(0);
     int32 LastCoverMitigationPct = 50;
-    double LastCombatShotAt = -10.0;
+    double SignatureUntil = -100;
+    double LastCombatShotAt = -100;
+    double AmbushAt = TNumericLimits<double>::Max();
+    double ReturnUntil = -100;
+    double ReactAt = -100;
+    void UpdateMorale(double Now, float DeltaSeconds);
+    bool bNearbySupport = false;
+    double NextSupportCheck = 0;
+    double RegroupAt = 0;
+    float Morale = 1;
+    int32 LastLeader = INDEX_NONE;
+    double SuccessionUntil = -100;
+    ERiverfrontDiscipline Discipline = ERiverfrontDiscipline::Free;
     double DefeatedAt = -10.0;
     bool bRenderingAid = false;
     int32 AidMedicIndex = INDEX_NONE;
@@ -654,7 +801,8 @@ private:
     double AidProgress = 0.0;
     bool bAidMedicArrived = false;
     ERiverfrontCommanderIntent CommanderIntent = ERiverfrontCommanderIntent::Advance;
-    ERiverfrontAttackPosture AttackPosture = ERiverfrontAttackPosture::Defensive;
+    ERiverfrontAttackPosture AttackPosture = ERiverfrontAttackPosture::Tactical;
+    TOptional<ERiverfrontAttackPosture> PendingArrivalPosture;
     ERiverfrontFlankPhase FlankPhase = ERiverfrontFlankPhase::None;
     bool bFlankTeamSplit = false;
     FVector2D FlankGoalPos = FVector2D::ZeroVector;
@@ -691,6 +839,7 @@ private:
     double NextAIFragCheckAt = 0.0;
     double SuppressionStartedAt = -100.0;
     float SuppressionPressure = 0.0f;
+    double PressureDecayAt = -100.0;
     double M203TargetLockUntil = 0.0;
     TWeakObjectPtr<const ARiverfrontUnit> LastM203Target;
     double NextSquadM203At = -10.0;
@@ -724,9 +873,16 @@ private:
     double SuppressedUntil = -10.0;
     double PinnedUntil = -10.0;
     bool bSuppressingFire = false;
+    TOptional<double> SuppressHouseZ;
     FVector2D SuppressTargetGround = FVector2D::ZeroVector;
     TWeakObjectPtr<ARiverfrontUnit> SuppressTargetUnit;
+    // Reported contacts can end fire on a wipe without providing live aim coordinates.
+    TWeakObjectPtr<const ARiverfrontUnit> SuppressContact;
+    FRiverfrontSuppressionPattern SuppressPattern;
+    double InfantryVolleyInterval(double Now, bool bClose) const;
+    bool bAutoReportFire = false;
     double SuppressUntil = -10.0;
+    void RecordSmallArmsShot(int32 Index, double Now);
     double SuppressReloadUntil = -10.0;
     double SuppressCooldownUntil = -10.0;
     double SuppressNextTickAt = -10.0;
@@ -746,6 +902,7 @@ private:
     double AT4WindupStart = -10.0;
     double AT4FireAt = -10.0;
     double AT4FollowThroughEnd = -10.0;
+    TOptional<double> AT4HouseZ;
     FVector2D AT4TargetWorld = FVector2D::ZeroVector;
     TWeakObjectPtr<ARiverfrontUnit> AT4TargetUnit;
     bool bAT4Fired = false;

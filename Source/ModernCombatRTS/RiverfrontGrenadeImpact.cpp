@@ -1911,6 +1911,7 @@ void ARiverfrontBulletPuffSystem::UpdateWorldShotEffects(const TArray<FRiverfron
         const double Flight = Age / Travel;
         const double HitAge = Age - Travel;
         const bool bArmor = Shot.Kind == ERiverfrontShotKind::Armor;
+        const bool bSniper = Shot.Kind == ERiverfrontShotKind::Sniper;
         const bool bAutomatic = Shot.Kind == ERiverfrontShotKind::Automatic;
         const bool bArc = Shot.HasArc();
         const bool bMortar = Shot.Kind == ERiverfrontShotKind::Mortar;
@@ -1923,7 +1924,8 @@ void ARiverfrontBulletPuffSystem::UpdateWorldShotEffects(const TArray<FRiverfron
         const bool bSmokeGrenade = Shot.Kind == ERiverfrontShotKind::SmokeGrenade;
         const bool bHandThrown = bHandGrenade || bSmokeGrenade;
         const bool bGrenade40mm = Shot.Kind == ERiverfrontShotKind::Grenade;
-        const double Scale = (bRPG || bAT4 || bMissile) ? (bHellfire ? 2.15 : 1.85) : (bArc ? 1.57 : (bArmor ? 1.0 : (bAutomatic ? 0.76 : 0.56)));
+        const double Scale = (bRPG || bAT4 || bMissile) ? (bHellfire ? 2.15 : 1.85)
+            : (bArc ? 1.57 : (bArmor ? 1.0 : (bSniper ? 0.96 : (bAutomatic ? 0.76 : 0.56))));
 
         if (bRPG && Age < 0.16)
         {
@@ -1939,7 +1941,7 @@ void ARiverfrontBulletPuffSystem::UpdateWorldShotEffects(const TArray<FRiverfron
                 FLinearColor(1.0f, 0.62f, 0.18f, static_cast<float>(0.85 * Flash)), 0.55);
         }
 
-        const double MuzzleLife = (bArmor || bArc) ? 0.080 : 0.048;
+        const double MuzzleLife = (bArmor || bArc || bSniper) ? 0.088 : 0.048;
         if (!bHandThrown && !bAT4 && Age < MuzzleLife)
         {
             const double Flash = 1.0 - Age / MuzzleLife;
@@ -1956,7 +1958,7 @@ void ARiverfrontBulletPuffSystem::UpdateWorldShotEffects(const TArray<FRiverfron
         if (bArc && !bRPG && !bAT4 && !bMissile && !bGrenade40mm && Flight < 1.0)
         {
             const double HorizCm = FVector::Dist2D(Shot.Muzzle, Shot.Impact);
-            const double ArcHeight = bMortar ? 6800.0
+            const double ArcHeight = bMortar ? FMath::Clamp(5200.0 + HorizCm * 0.22, 5200.0, 18000.0)
                 : (bSmokeGrenade ? (4.0 * FMath::Clamp(HorizCm * 0.21, 300.0, 820.0))
                 : (bHandGrenade ? (4.0 * FMath::Clamp(HorizCm * 0.24, 340.0, 880.0)) : 2160.0));
             FVector PrevPt = FVector::ZeroVector;
@@ -1985,6 +1987,78 @@ void ARiverfrontBulletPuffSystem::UpdateWorldShotEffects(const TArray<FRiverfron
                 }
                 PrevPt = OnArc;
                 bHasPrev = true;
+            }
+        }
+        else if (bSniper && Age >= 0.0)
+        {
+            // Dedicated 3D sniper bullet-in-flight animation: bright supersonic projectile + luminous ballistic streak
+            // + subtle parabolic drop arc + lingering Mach vapor contrail that fades smoothly after impact.
+            const double DistCm = FVector::Distance(Shot.Muzzle, Shot.Impact);
+            const double DropArcCm = FMath::Clamp(DistCm * 0.0045, 6.0, 72.0);
+            auto SniperPosAt = [&](double T) -> FVector
+            {
+                return FMath::Lerp(Shot.Muzzle, Shot.Impact, T) + FVector(0.0, 0.0, DropArcCm * 4.0 * T * (1.0 - T));
+            };
+            const bool bAllied = Shot.Side == ERiverfrontSide::Allied;
+
+            // 1. Lingering supersonic vapor wake (trails smoothly behind bullet in flight, dissipates over 0.45 s)
+            const double WakeMaxT = FMath::Clamp(Flight, 0.0, 1.0);
+            const double WakeFade = (HitAge <= 0.0)
+                ? 1.0
+                : FMath::Clamp(1.0 - HitAge / FMath::Max(0.05, Shot.ImpactDuration()), 0.0, 1.0);
+            if (WakeMaxT > 0.02 && WakeFade > 0.01)
+            {
+                constexpr int32 WakeSegs = 6;
+                FVector PrevPt = SniperPosAt(0.0);
+                for (int32 s = 1; s <= WakeSegs; ++s)
+                {
+                    const double T0 = WakeMaxT * (static_cast<double>(s - 1) / WakeSegs);
+                    const double T1 = WakeMaxT * (static_cast<double>(s) / WakeSegs);
+                    const FVector CurPt = SniperPosAt(T1);
+                    const float A0 = static_cast<float>(0.26 * WakeFade * (0.30 + 0.70 * (T0 / FMath::Max(0.01, WakeMaxT))));
+                    const float A1 = static_cast<float>(0.26 * WakeFade * (0.30 + 0.70 * (T1 / FMath::Max(0.01, WakeMaxT))));
+                    const FLinearColor W0(0.92f, 0.94f, 0.96f, A0);
+                    const FLinearColor W1(0.96f, 0.97f, 0.99f, A1);
+                    const double WakeHalfW = (3.4 + 2.6 * (1.0 - WakeFade)) * DistScale(CurPt);
+                    EmitRibbonQuad(PrevPt, CurPt, WakeHalfW, SmokeU0, SmokeV0, SmokeU1, SmokeV1, W0, W1, 0.08);
+                    PrevPt = CurPt;
+                }
+            }
+
+            // 2. Supersonic sniper bullet core + bright luminous streak in flight
+            if (Flight >= 0.0 && Flight <= 1.06)
+            {
+                const double BoltSpan = FMath::Clamp(1650.0 / FMath::Max(1200.0, DistCm), 0.06, 0.24);
+                const double TipT = FMath::Clamp(Flight, 0.0, 1.0);
+                const double TailT = FMath::Clamp(TipT - BoltSpan, 0.0, 1.0);
+                const double MidT = FMath::Lerp(TailT, TipT, 0.62);
+                const float FadeEnd = static_cast<float>(FMath::Clamp((1.06 - Flight) / 0.10, 0.0, 1.0));
+                const FVector TailPt = SniperPosAt(TailT);
+                const FVector MidPt = SniperPosAt(MidT);
+                const FVector TipPt = SniperPosAt(TipT);
+                const FLinearColor TailCol = bAllied
+                    ? FLinearColor(1.0f, 0.68f, 0.24f, 0.48f * FadeEnd)
+                    : FLinearColor(0.76f, 0.96f, 0.36f, 0.46f * FadeEnd);
+                const FLinearColor HeadCol = bAllied
+                    ? FLinearColor(1.0f, 0.97f, 0.80f, 0.98f * FadeEnd)
+                    : FLinearColor(0.94f, 1.0f, 0.72f, 0.96f * FadeEnd);
+                const double HalfW = 7.4 * DistScale(MidPt);
+                if (TipT > TailT + 0.003)
+                {
+                    EmitRibbonQuad(TailPt, MidPt, HalfW * 0.80, StreakU0, StreakV0, StreakU1, StreakV1, TailCol, HeadCol, 0.72);
+                    EmitRibbonQuad(MidPt, TipPt, HalfW, StreakU0, StreakV0, StreakU1, StreakV1, HeadCol, HeadCol, 0.98);
+                }
+                const double BulletGlowR = 11.5 * DistScale(TipPt);
+                EmitBillboardQuad(TipPt, CameraRight * BulletGlowR, CameraUp * BulletGlowR, FireU0, FireV0, FireU1, FireV1, HeadCol, 1.0);
+            }
+
+            // 3. Crisp supersonic impact flash spark right as the round lands
+            if (HitAge >= 0.0 && HitAge < 0.14)
+            {
+                const float SparkFade = static_cast<float>(1.0 - HitAge / 0.14);
+                const double SparkR = (10.0 + 18.0 * (1.0 - SparkFade)) * DistScale(Shot.Impact);
+                EmitBillboardQuad(Shot.Impact, CameraRight * SparkR, CameraUp * SparkR, FireU0, FireV0, FireU1, FireV1,
+                    FLinearColor(1.0f, 0.88f, 0.52f, 0.85f * SparkFade), 0.78);
             }
         }
         else if (!bArc && Shot.bIsTracer && Flight >= 0.0 && Flight < 1.14)

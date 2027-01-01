@@ -7,7 +7,7 @@ class UStaticMeshComponent;
 class UPoseableMeshComponent;
 
 enum class ERiverfrontTeam : uint8 { Alpha, Bravo };
-enum class ERiverfrontSquadRole : uint8 { SquadLeader, TeamLeader, Rifleman, AutomaticRifleman, Grenadier, Marksman, Launcher, Spotter };
+enum class ERiverfrontSquadRole : uint8 { SquadLeader, TeamLeader, Rifleman, AutomaticRifleman, Grenadier, Marksman, Launcher, Spotter, Officer, JTAC };
 enum class ERiverfrontSquadWeapon : uint8 { M4A1, M249SAW, M16A1WithM203, AK47, PKM, SVD, RPG, M40, LeupoldScope, Binoculars };
 enum class ERiverfrontIdlePose : uint8 { Scan, Wander, Pack, Kneel, Rest };
 enum class ERiverfrontSoldierHealth : uint8 { Healthy, Limping, Incapacitated, Killed };
@@ -103,6 +103,16 @@ inline constexpr FRiverfrontSoldierSpec RiverfrontUSSniperRoster[] = {
 inline constexpr FRiverfrontSoldierSpec RiverfrontOpforSniperRoster[] = {
     {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Marksman, ERiverfrontSquadWeapon::SVD, ERiverfrontIdlePose::Kneel, 0.55, -0.75},
     {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Spotter,  ERiverfrontSquadWeapon::Binoculars, ERiverfrontIdlePose::Kneel, 0.25, 0.80},
+};
+
+// Task Force Commander HQ element: 1 Officer + 1 JTAC (manpack tactical radio) + 4-soldier security detail (6 total)
+inline constexpr FRiverfrontSoldierSpec RiverfrontTaskForceCommandRoster[] = {
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Officer,  ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan,   0.45, -0.45},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::JTAC,     ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, -0.40,  0.85},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan,   2.25, -2.10},
+    {ERiverfrontTeam::Alpha, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel,  2.10,  2.15},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Scan,  -2.20, -2.25},
+    {ERiverfrontTeam::Bravo, ERiverfrontSquadRole::Rifleman, ERiverfrontSquadWeapon::M4A1, ERiverfrontIdlePose::Kneel, -2.35,  2.05},
 };
 
 // The actor owns these components through AddInstanceComponent.

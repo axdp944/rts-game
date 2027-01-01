@@ -34,6 +34,7 @@ inline constexpr FRiverfrontUnitSpec RiverfrontUnitSpecs[] = {
     { ERiverfrontUnitType::Technical,  ERiverfrontSide::Opfor,  RiverfrontTechnicalMaxHealth, RiverfrontTechnicalDamage, RiverfrontTechnicalRange, RiverfrontTechnicalInterval, 180.0, 0, 0, 0, true, false, TEXT("Taliban Technical") },
     { ERiverfrontUnitType::SniperTeam, ERiverfrontSide::Allied, RiverfrontUSSniperMaxHealth,    RiverfrontUSSniperDamage,    RiverfrontUSSniperRange,    RiverfrontUSSniperInterval,    -12.0, 0, 1, 0, false, false, TEXT("US Sniper Team") },
     { ERiverfrontUnitType::SniperTeam, ERiverfrontSide::Opfor,  RiverfrontOpforSniperMaxHealth, RiverfrontOpforSniperDamage, RiverfrontOpforSniperRange, RiverfrontOpforSniperInterval, 180.0, 0, 1, 0, false, false, TEXT("Taliban Sniper Team") },
+    { ERiverfrontUnitType::TaskForceCommander, ERiverfrontSide::Allied, 84, 6, RiverfrontAlliedRifleRange, 1.95, -12.0, 2, 2, 0, false, false, TEXT("Task Force Commander (HQ + JTAC)") },
 };
 
 inline const FRiverfrontUnitSpec& GetRiverfrontUnitSpec(ERiverfrontUnitType Type, ERiverfrontSide Side)

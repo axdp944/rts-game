@@ -66,11 +66,13 @@ def format_radio_spoken(text: str) -> str:
     out = re.sub(r"\b(\d{4}|\d{6})\b", _spell_compact_grid, out)
     # Callsign numbers like "Alpha 1" -> "Alpha one" (natural single number without weird pause)
     out = re.sub(
-        r"\b(Alpha|Bravo|Charlie|Delta|Longbow|Rover|Mortar|Chalk|Jackal|Viper)\s+(\d)\b",
+        r"\b(HQ|Command|Alpha|Bravo|Charlie|Delta|Echo|Foxtrot|Golf|Hotel|Kilo|Lima|Sierra|Longbow|Rover|Redleg|Mortar|Chalk|Jackal|Viper|Cinder)\s+(\d)\b",
         lambda m: f"{m.group(1)} {('nine' if m.group(2) == '9' else DIGIT_WORDS[m.group(2)])}",
         out,
         flags=re.IGNORECASE,
     )
+    # Expand compact metric range abbreviations like "230m" -> "230 meters" for natural TTS speech
+    out = re.sub(r"\b(\d{2,4})\s*m\b", r"\1 meters", out)
     # Spell common acronyms cleanly for TTS
     out = re.sub(r"\bDShK\b", "heavy machine gun", out, flags=re.IGNORECASE)
     out = re.sub(r"\bWIA\b", "wounded", out)
@@ -283,20 +285,24 @@ class RadioSpeechJob:
     callsign: str
     caption: str
     urgent: bool = False
-    priority: int = 1  # 2 = direct commander reply (preempts lower priority), 1 = proactive sitrep
+    priority: int = 1  # 2 = direct commander reply (preempts lower priority), 1 = proactive sitrep / TF net chatter
     prebaked_pcm: np.ndarray | None = None  # When set: instant <20 ms locked Qwen3-1.7B playback (0% GPU!)
     on_audio_ready: Any = None  # Optional zero-arg callback fired right when radio playback starts (keeps unit movement in sync!)
+    display_callsign: str = ""  # Optional HUD callsign override (e.g. 'DELTA 1 -> ALPHA 1')
+    channel: str = ""  # Empty = CMD NET (always audible); non-empty = Task Force channel (e.g. 'DELTA 1')
+    net_tag: str = "CMD"  # 'CMD' or 'TF'
 
 
 class RealtimeRadioSpeaker:
     """Background worker that plays instant pre-baked locked Qwen3-1.7B acks (<20 ms, 0% GPU)
-    and streams live FasterQwen3TTS 1.7B-VoiceDesign (or Kokoro) for dynamic SitReps & Cortex calls."""
+    and streams live FasterQwen3TTS 1.7B-VoiceDesign (or Kokoro) for dynamic SitReps, Cortex, and tuned TF Net chatter."""
 
-    def __init__(self, backend: str = "qwen3", chunk_size: int = 10, on_start=None, is_busy_fn=None) -> None:
+    def __init__(self, backend: str = "qwen3", chunk_size: int = 10, on_start=None, is_busy_fn=None, is_llm_busy_fn=None) -> None:
         self.backend = backend.lower()
         self.chunk_size = chunk_size
         self._on_start = on_start
         self._is_busy_fn = is_busy_fn
+        self._is_llm_busy_fn = is_llm_busy_fn
         self._personas = self._load_locked_personas()
         self._ack_bank: dict[tuple[str, str], list[tuple[str, np.ndarray]]] = {}
         self._ack_cursor: dict[tuple[str, str], int] = {}
@@ -307,7 +313,55 @@ class RealtimeRadioSpeaker:
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
         self._loaded = False
+        self._recent_captions: dict[str, float] = {}
         self._ewma_rtf: float = 0.88  # Rolling live RTF under UE5 GPU load for exact underrun-free pre-buffering
+        self._channel_lock = threading.Lock()
+        self._tuned_channel: str = ""
+        self._active_tf_channel: str = ""
+        self._cancel_tf_evt = threading.Event()
+        self.stats_live_clips: int = 0
+        self.stats_bank_clips: int = 0
+        self.stats_dropped_tf: int = 0
+        self.stats_ttfa_ms: list[float] = []
+        self.stats_rtf: list[float] = []
+
+    def stats_summary(self) -> str:
+        avg_ttfa = (sum(self.stats_ttfa_ms) / len(self.stats_ttfa_ms)) if self.stats_ttfa_ms else 0.0
+        max_ttfa = max(self.stats_ttfa_ms) if self.stats_ttfa_ms else 0.0
+        avg_rtf = (sum(self.stats_rtf) / len(self.stats_rtf)) if self.stats_rtf else 0.0
+        return (
+            f"live={self.stats_live_clips} bank={self.stats_bank_clips} dropped_tf={self.stats_dropped_tf} "
+            f"avg_ttfa={avg_ttfa:.0f}ms max_ttfa={max_ttfa:.0f}ms avg_rtf={avg_rtf:.2f}"
+        )
+
+    def set_tuned_channel(self, channel: str) -> None:
+        """Switch active Task Force radio channel; flushes queued/active internal chatter from previous channel."""
+        norm = (channel or "").strip().upper()
+        with self._channel_lock:
+            if norm == self._tuned_channel:
+                return
+            self._tuned_channel = norm
+            active_old = self._active_tf_channel
+            if active_old and active_old != norm:
+                self._cancel_tf_evt.set()
+                self._player.stop_immediately()
+        # Drain queued TF-net jobs belonging to other channels while keeping CMD-net jobs intact
+        kept: list[RadioSpeechJob] = []
+        while True:
+            try:
+                item = self._queue.get_nowait()
+                if item is None:
+                    continue
+                if item.net_tag != "TF" or item.channel.upper() == norm:
+                    kept.append(item)
+            except queue.Empty:
+                break
+        for item in kept:
+            self._queue.put(item)
+
+    def get_tuned_channel(self) -> str:
+        with self._channel_lock:
+            return self._tuned_channel
 
     def _load_ack_bank(self) -> None:
         manifest_path = ACK_BANK_DIR / "manifest.json"
@@ -338,7 +392,10 @@ class RealtimeRadioSpeaker:
     def _resolve_bank_squad(self, callsign: str) -> str:
         up = callsign.strip().upper()
         for key, bank_key in (
-            ("STEEL RAIN", "STEEL_RAIN"), ("MORTAR", "STEEL_RAIN"),
+            ("STEEL RAIN", "STEEL_RAIN"),
+            ("REDLEG", "REDLEG"), ("MORTAR", "REDLEG"),
+            ("HQ", "BRAVO"), ("COMMAND", "BRAVO"),
+            ("ALPHA 2", "CHARLIE"), ("ALPHA 3", "CHARLIE"),
             ("ALPHA", "ALPHA"), ("BRAVO", "BRAVO"), ("CHARLIE", "CHARLIE"),
             ("LONGBOW", "LONGBOW"), ("SNIPER", "LONGBOW"),
             ("ROVER", "ROVER"), ("JACKAL", "ROVER"), ("CHALK", "ROVER"),
@@ -358,6 +415,7 @@ class RealtimeRadioSpeaker:
             "bound": "bound", "take_and_hold": "take_and_hold", "withdraw": "withdraw",
             "stealth_move": "stealth", "halt": "hold", "hold_position": "hold",
             "posture": "posture", "mortar_deploy": "mortar_deploy", "mortar_undeploy": "mortar_undeploy",
+            "artillery_adjust": "artillery_adjust", "artillery_cancel": "artillery_cancel",
             "move": f"move_{feat}" if feat in ("treeline", "house", "wall", "high_ground") else "move_calm",
         }
         intent_key = intent_map.get(act, "")
@@ -368,7 +426,18 @@ class RealtimeRadioSpeaker:
             return True
         return intent_key.startswith("move_") and (sq, "move_calm") in self._ack_bank
 
-    def speak_prebaked(self, callsign: str, intent_key: str, urgent: bool = False, grid_suffix: str = "") -> bool:
+    def speak_prebaked(
+        self,
+        callsign: str,
+        intent_key: str,
+        urgent: bool = False,
+        grid_suffix: str = "",
+        display_callsign: str = "",
+        caption_override: str = "",
+        priority: int = 2,
+        channel: str = "",
+        net_tag: str = "CMD",
+    ) -> bool:
         """Queue an instant (<20 ms, 0% GPU) pre-baked locked Qwen3-1.7B radio ack; returns False if not in bank."""
         if self.backend == "off" or not intent_key or not self._ack_bank:
             return False
@@ -382,22 +451,58 @@ class RealtimeRadioSpeaker:
         idx = self._ack_cursor.get(key, 0) % len(takes)
         self._ack_cursor[key] = idx + 1
         caption, pcm = takes[idx]
-        if grid_suffix:
+        if caption_override:
+            caption = caption_override
+        elif grid_suffix:
             caption = f"{caption} [{grid_suffix}]"
-        self._enqueue_job(RadioSpeechJob(callsign=callsign, caption=caption, urgent=urgent, priority=2, prebaked_pcm=pcm))
+        self._enqueue_job(RadioSpeechJob(
+            callsign=callsign, caption=caption, urgent=urgent, priority=priority,
+            prebaked_pcm=pcm, display_callsign=display_callsign,
+            channel=channel, net_tag=net_tag,
+        ))
         return True
 
     def _enqueue_job(self, job: RadioSpeechJob) -> None:
+        # Strict Task Force radio channel gate: never queue internal TF chatter for an untuned channel!
+        if job.net_tag == "TF":
+            tuned = self.get_tuned_channel()
+            if not tuned or job.channel.strip().upper() != tuned:
+                return
+
+        now = time.monotonic()
+        cap_key = f"{job.net_tag}:{job.channel}:{job.display_callsign or job.callsign}:{job.caption.strip().lower()}"
+        if job.priority <= 1 and (now - self._recent_captions.get(cap_key, -999.0)) < 25.0:
+            return  # Drop duplicate Cortex / repeating 2-line TF chatter cleanly!
+        self._recent_captions[cap_key] = now
+        if len(self._recent_captions) > 32:
+            self._recent_captions = {k: t for k, t in self._recent_captions.items() if (now - t) < 30.0}
+
+        kept_cmd: list[RadioSpeechJob] = []
+        kept_tf: list[RadioSpeechJob] = []
+        while True:
+            try:
+                item = self._queue.get_nowait()
+                if item is None:
+                    continue
+                if item.priority >= 2:
+                    kept_cmd.append(item)
+                elif item.net_tag == "TF" and job.net_tag == "TF":
+                    kept_tf.append(item)  # Keep 1 prior TF job so 2-way Commander->Unit + Unit->Commander plays in order!
+                elif job.priority < 2 and item.net_tag != "TF":
+                    kept_cmd.append(item)
+            except queue.Empty:
+                break
         if job.priority >= 2:
-            kept: list[RadioSpeechJob] = []
-            while True:
-                try:
-                    item = self._queue.get_nowait()
-                    if item is not None and item.priority >= 2:
-                        kept.append(item)
-                except queue.Empty:
-                    break
-            for item in kept[-1:]:
+            # Player PTT / direct commander call preempts old low-priority chatter cleanly
+            self.stats_dropped_tf += len(kept_tf)
+            for item in kept_cmd[-1:]:
+                self._queue.put(item)
+        else:
+            for item in kept_cmd[-1:]:
+                self._queue.put(item)
+            if len(kept_tf) > 2:
+                self.stats_dropped_tf += len(kept_tf) - 2
+            for item in kept_tf[-2:]:
                 self._queue.put(item)
         self._queue.put(job)
 
@@ -419,12 +524,18 @@ class RealtimeRadioSpeaker:
         hs_charlie = tuple(float(x) for x in units["us_mortar_radio"]["handsets_dsp"]["Charlie"])
 
         return {
+            # Task Force Commander HQ uses locked O4_Deep_Senior_NCO so HQ is unmistakably distinct from ALPHA 1 (O1)!
+            "HQ": RadioPersona("HQ", o4, o4, hs_obs, "am_onyx", 8104),
+            "COMMAND": RadioPersona("COMMAND", o4, o4, hs_obs, "am_onyx", 8104),
+            "ALPHA 2": RadioPersona("ALPHA 2", o5, squad["VOICE_BRAVO"], hs_bravo, "am_michael", 8105),
+            "ALPHA 3": RadioPersona("ALPHA 3", o4, squad["VOICE_CHARLIE"], hs_charlie, "am_fenrir", 8106),
             "ALPHA": RadioPersona("ALPHA", o1, squad["VOICE_ALPHA"], hs_obs, "am_fenrir", 8101),
             "BRAVO": RadioPersona("BRAVO", o4, squad["VOICE_BRAVO"], hs_bravo, "am_michael", 8104),
             "CHARLIE": RadioPersona("CHARLIE", o5, squad["VOICE_CHARLIE"], hs_charlie, "am_fenrir", 8105),
             "LONGBOW": RadioPersona("LONGBOW", spotter, spotter, hs_obs, "am_michael", 8301),
             "SNIPER": RadioPersona("SNIPER", spotter, spotter, hs_obs, "am_michael", 8301),
-            "MORTAR": RadioPersona("MORTAR", f6, f6, hs_fdc, "am_onyx", 8206),
+            "REDLEG": RadioPersona("REDLEG", f6, f6, hs_fdc, "am_onyx", 8207),
+            "MORTAR": RadioPersona("MORTAR", f6, f6, hs_fdc, "am_onyx", 8207),
             "STEEL RAIN": RadioPersona("STEEL RAIN", f6, f6, hs_fdc, "am_onyx", 8206),
             "ROVER": RadioPersona("ROVER", o4, o4, hs_fdc, "am_onyx", 8401),
             "JACKAL": RadioPersona("JACKAL", o5, o5, hs_obs, "am_fenrir", 8402),
@@ -434,7 +545,7 @@ class RealtimeRadioSpeaker:
 
     def resolve_persona(self, callsign: str) -> RadioPersona:
         up = callsign.strip().upper()
-        for key in ("STEEL RAIN", "MORTAR", "ALPHA", "BRAVO", "CHARLIE", "LONGBOW", "SNIPER", "ROVER", "JACKAL", "CHALK"):
+        for key in ("STEEL RAIN", "REDLEG", "MORTAR", "HQ", "COMMAND", "ALPHA 2", "ALPHA 3", "ALPHA", "BRAVO", "CHARLIE", "LONGBOW", "SNIPER", "ROVER", "JACKAL", "CHALK"):
             if key in up:
                 return self._personas[key]
         return self._personas["DEFAULT"]
@@ -494,7 +605,17 @@ class RealtimeRadioSpeaker:
             self._thread = None
         self._player.close()
 
-    def speak(self, callsign: str, caption: str, urgent: bool = False, priority: int = 1, on_audio_ready=None) -> None:
+    def speak(
+        self,
+        callsign: str,
+        caption: str,
+        urgent: bool = False,
+        priority: int = 1,
+        on_audio_ready=None,
+        display_callsign: str = "",
+        channel: str = "",
+        net_tag: str = "CMD",
+    ) -> None:
         if self.backend == "off" or not caption.strip():
             if on_audio_ready is not None:
                 try:
@@ -503,7 +624,9 @@ class RealtimeRadioSpeaker:
                     pass
             return
         self._enqueue_job(RadioSpeechJob(
-            callsign=callsign, caption=caption, urgent=urgent, priority=priority, on_audio_ready=on_audio_ready,
+            callsign=callsign, caption=caption, urgent=urgent, priority=priority,
+            on_audio_ready=on_audio_ready, display_callsign=display_callsign,
+            channel=channel, net_tag=net_tag,
         ))
 
     def synthesize_to_pcm(self, callsign: str, caption: str, urgent: bool = False) -> tuple[np.ndarray, float, float]:
@@ -544,13 +667,41 @@ class RealtimeRadioSpeaker:
             job = self._queue.get()
             if job is None or self._stop_evt.is_set():
                 break
+            # Re-verify TF radio channel right before synthesis in case player clicked another TF while queued!
+            if job.net_tag == "TF":
+                tuned = self.get_tuned_channel()
+                if not tuned or job.channel.strip().upper() != tuned:
+                    continue
             # Yield cleanly while UE5 Mortar CFF or Apache radio is actively speaking (up to 4s)
             wait_until = time.perf_counter() + 4.0
             while self._is_busy_fn and self._is_busy_fn() and time.perf_counter() < wait_until and not self._stop_evt.is_set():
                 time.sleep(0.12)
+            # Yield live GPU TTS for internal TF chatter while Qwen3-4B is actively running so LLM latency stays fast!
+            if job.net_tag == "TF" and job.prebaked_pcm is None and self._is_llm_busy_fn:
+                llm_wait_until = time.perf_counter() + 3.5
+                while self._is_llm_busy_fn() and time.perf_counter() < llm_wait_until and not self._stop_evt.is_set():
+                    time.sleep(0.08)
+                tuned = self.get_tuned_channel()
+                if not tuned or job.channel.strip().upper() != tuned:
+                    continue
             if self._stop_evt.is_set():
                 break
-            self._stream_job(job)
+            with self._channel_lock:
+                self._active_tf_channel = job.channel.strip().upper() if job.net_tag == "TF" else ""
+                self._cancel_tf_evt.clear()
+            try:
+                self._stream_job(job)
+            finally:
+                with self._channel_lock:
+                    self._active_tf_channel = ""
+
+    def _emit_on_start(self, hud_callsign: str, caption: str, est_dur: float, urgent: bool, channel: str, net_tag: str) -> None:
+        if not self._on_start:
+            return
+        try:
+            self._on_start(hud_callsign, caption, est_dur, urgent, channel, net_tag)
+        except TypeError:
+            self._on_start(hud_callsign, caption, est_dur, urgent)
 
     def _stream_job(self, job: RadioSpeechJob) -> None:
         ready_fired = False
@@ -564,17 +715,19 @@ class RealtimeRadioSpeaker:
                 except Exception as exc:
                     print(f"[RADIO-TX] on_audio_ready err: {exc}", flush=True)
 
+        hud_callsign = job.display_callsign or job.callsign
         if job.prebaked_pcm is not None:
             t0 = time.perf_counter()
             dur_s = job.prebaked_pcm.size / float(PLAYBACK_RATE)
             fire_ready()
-            if self._on_start:
-                self._on_start(job.callsign, job.caption, max(2.8, dur_s + 0.6), job.urgent)
+            self._emit_on_start(hud_callsign, job.caption, max(2.8, dur_s + 0.6), job.urgent, job.channel, job.net_tag)
             self._player.write(job.prebaked_pcm)
             ttfa_ms = (time.perf_counter() - t0) * 1000.0
+            self.stats_bank_clips += 1
             self._player.drain(timeout_s=12.0)
+            net_lbl = f"{job.channel} NET" if job.channel else job.net_tag
             print(
-                f"[RADIO-TX] {job.callsign} (INSTANT-BANK) TTFA={ttfa_ms:.0f}ms dur={dur_s:.2f}s | \"{job.caption}\"",
+                f"[RADIO-TX] [{net_lbl}] {hud_callsign} (INSTANT-BANK voice={job.callsign}) TTFA={ttfa_ms:.0f}ms dur={dur_s:.2f}s | \"{job.caption}\"",
                 flush=True,
             )
             return
@@ -599,9 +752,8 @@ class RealtimeRadioSpeaker:
                 return
             ttfa_ms = (time.perf_counter() - t0) * 1000.0
             fire_ready()
-            if self._on_start:
-                est_dur = max(3.0, min(10.0, est_total_dur_s + 0.8))
-                self._on_start(job.callsign, job.caption, est_dur, job.urgent)
+            est_dur = max(3.0, min(10.0, est_total_dur_s + 0.8))
+            self._emit_on_start(hud_callsign, job.caption, est_dur, job.urgent, job.channel, job.net_tag)
             # Combine key-in chirp + pre-buffered chunks into ONE contiguous waveOut buffer (zero initial gap!)
             head = np.concatenate([dsp.key_in_packet(), *buffered_pcm])
             buffered_pcm.clear()
@@ -610,7 +762,7 @@ class RealtimeRadioSpeaker:
 
         try:
             for raw_chunk, sr in self._iter_raw_chunks(persona, spoken, job.urgent):
-                if self._stop_evt.is_set():
+                if self._stop_evt.is_set() or (job.net_tag == "TF" and self._cancel_tf_evt.is_set()):
                     break
                 pcm = dsp.process_chunk(raw_chunk, sr)
                 if pcm.size == 0:
@@ -628,17 +780,13 @@ class RealtimeRadioSpeaker:
                     buffered_pcm.append(pcm)
                     buffered_samples += pcm.size
                     buf_s = buffered_samples / float(PLAYBACK_RATE)
-                    # Exact underrun-free pre-buffer math:
-                    # - At RTF <= 0.90 (normal play): needs only ~0.75s (starts right on chunk 0 -> ~0.8-1.0s TTFA!)
-                    # - At RTF = 1.05..1.25 (heavy UE5 GPU load): pre-buffers only the deficit + 0.55s cushion
-                    #   (e.g. ~1.2-1.8s instead of waiting for the entire clip!) so waveOut never runs dry.
                     eff_rtf = max(self._ewma_rtf, live_rtf if audio_so_far_s >= 0.70 else self._ewma_rtf)
                     deficit_s = est_total_dur_s * max(0.0, eff_rtf - 0.88)
                     needed_buf_s = max(0.75, deficit_s + 0.55)
                     if buf_s >= needed_buf_s:
                         flush_start()
 
-            if total_samples > 0:
+            if total_samples > 0 and not (job.net_tag == "TF" and self._cancel_tf_evt.is_set()):
                 if not playback_started:
                     mode_tag = "SHORT-BUF"
                     flush_start()
@@ -648,8 +796,12 @@ class RealtimeRadioSpeaker:
                 dur_s = total_samples / float(PLAYBACK_RATE)
                 final_rtf = (total_ms / 1000.0) / max(0.1, dur_s)
                 self._ewma_rtf = 0.50 * self._ewma_rtf + 0.50 * final_rtf
+                self.stats_live_clips += 1
+                self.stats_ttfa_ms.append(ttfa_ms)
+                self.stats_rtf.append(final_rtf)
+                net_lbl = f"{job.channel} NET" if job.channel else job.net_tag
                 print(
-                    f"[RADIO-TX] {job.callsign} ({'URGENT' if job.urgent else 'CALM'} {mode_tag}) "
+                    f"[RADIO-TX] [{net_lbl}] {hud_callsign} ({'URGENT' if job.urgent else 'CALM'} {mode_tag} voice={job.callsign}) "
                     f"TTFA={ttfa_ms:.0f}ms total={total_ms:.0f}ms dur={dur_s:.2f}s RTF={final_rtf:.2f} | \"{job.caption}\"",
                     flush=True,
                 )

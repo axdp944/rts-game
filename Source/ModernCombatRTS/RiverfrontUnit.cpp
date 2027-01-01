@@ -43,6 +43,7 @@ void ARiverfrontUnit::Initialize(ARiverfrontEnvironment* InEnvironment, FString 
     TeamAnchors[1] = Position;
     Side = InSide;
     Type = InType;
+    ResetRoleDefaultConstraints();
     const FRiverfrontUnitSpec& UnitSpec = GetRiverfrontUnitSpec(Type, Side);
     Combat.MaxHealth = UnitSpec.MaxHealth;
     Combat.Health = UnitSpec.MaxHealth;
@@ -415,6 +416,8 @@ bool ARiverfrontUnit::OrderMove(FVector2D Destination)
         CasevacLoadStartAt = -10.0;
     }
     QRFTargetSquad.Reset();
+    OrderedHoldAnchor = Destination;
+    bHasOrderedHoldAnchor = true;
     ++OrderRevision;
     return true;
 }
@@ -543,7 +546,9 @@ void ARiverfrontUnit::SetCoverThreatHint(FVector2D Dir)
 
 bool ARiverfrontUnit::OrderPlayerMove(FVector2D Destination)
 {
-    if (Side == ERiverfrontSide::Allied && IsInfantry() && AttackPosture == ERiverfrontAttackPosture::Tactical)
+    // 2-man Sniper Teams and Command HQ move as cohesive teams — never split/freeze in fireteam bounding overwatch!
+    if (Side == ERiverfrontSide::Allied && IsInfantry() && !IsSniperTeam() && !IsTaskForceCommander()
+        && AttackPosture == ERiverfrontAttackPosture::Tactical)
         return OrderBoundMove(Destination, false);
     return OrderMove(Destination);
 }
@@ -553,6 +558,10 @@ bool ARiverfrontUnit::OrderBoundMove(FVector2D Destination, bool bForced)
     if (!IsAlive() || !IsInfantry() || bEmbarked)
     {
         return false;
+    }
+    if (IsSniperTeam() || IsTaskForceCommander())
+    {
+        return OrderMove(Destination);
     }
     const bool bWasOnBuildingWall = IsStackedOnBuildingWall();
     const FVector2D PrevAttackPos = (AttackTarget && AttackTarget->IsAlive()) ? AttackTarget->GetGroundPosition() : FVector2D::ZeroVector;
@@ -599,6 +608,8 @@ bool ARiverfrontUnit::OrderBoundMove(FVector2D Destination, bool bForced)
     }
 
     ClearAttackPostureManeuver();
+    OrderedHoldAnchor = Destination;
+    bHasOrderedHoldAnchor = true;
     BoundFinalDestination = Destination;
     TeamAnchors[0] = TeamAnchors[1] = GroundPosition;
     BoundPartner.Reset();
@@ -1405,10 +1416,11 @@ void ARiverfrontUnit::UpdateAttackPosture(double Now, float DeltaSeconds, ARiver
         int32 ActiveElevCount = 0;
         int32 ActiveAngleCount = 0;
         const bool bSpread = !bAllowOnlyAlpha;
-        if (bSpread && IsPinned(Now)) return;
+        if (bSpread && (IsPinned(Now) || !Constraints.bAllowLocalFlank || Constraints.LeashRadiusM < 5.0)) return;
         const bool bAggressive = AttackPosture == ERiverfrontAttackPosture::Aggressive;
         const int32 Limit = bSpread ? Soldiers.Num() : 5;
-        const double Radius = bSpread ? (bAggressive ? 30.0 : 25.0) : 13.5;
+        const double BaseRadius = bSpread ? (bAggressive ? 30.0 : 25.0) : 13.5;
+        const double Radius = bSpread ? FMath::Clamp(Constraints.LeashRadiusM, 6.0, BaseRadius) : BaseRadius;
         int32 Movers = 0;
 
         for (int32 i = 0; i < Soldiers.Num(); ++i)
@@ -2413,7 +2425,11 @@ void ARiverfrontUnit::Tick(float DeltaSeconds)
         const double CornerScale = bLast ? 0.22 : 0.74 + 0.26 * Alignment;
         SquadSpeed *= FMath::Lerp(CornerScale, 1.0, FMath::SmoothStep(0.0, 1.7, Distance));
     }
-    const double Speed = IsApache() ? (bAIControlledAsset ? 18.5 : 15.0) : (IsBlackHawk() ? 13.5 : (IsHumvee() ? 12.5 : (IsVehicle() ? 9.2 : (IsMortar() ? 4.4 : SquadSpeed))));
+    double Speed = IsApache() ? (bAIControlledAsset ? 18.5 : 15.0) : (IsBlackHawk() ? 13.5 : (IsHumvee() ? 12.5 : (IsVehicle() ? 9.2 : (IsMortar() ? 4.4 : SquadSpeed))));
+    if (!IsAircraft() && TaskForceEscortSpeedCapMps >= 0.0)
+    {
+        Speed = FMath::Min(Speed, TaskForceEscortSpeedCapMps);
+    }
     const bool bHoldForDoors = IsBlackHawk() && (PendingBoardingSquad.IsValid() || bBlackHawkPendingUnload || BlackHawkDoorSlide > 0.05);
     double Step = bHoldForDoors ? 0.0 : DeltaSeconds * Speed;
     FVector2D Direction = FVector2D::ZeroVector;
@@ -3798,6 +3814,282 @@ bool ARiverfrontUnit::CanFireFrom(FVector2D From, const ARiverfrontUnit& Target)
     return false;
 }
 
+bool ARiverfrontUnit::RepositionHumveeToStandoff(const ARiverfrontUnit& Threat, double Now)
+{
+    if (!IsHumvee() || !IsAlive() || bEmbarked || !Environment || IsMoving() || Now < NextAttackPlanAt)
+    {
+        return false;
+    }
+    NextAttackPlanAt = Now + 1.25;
+    const FVector2D TargetPos = Threat.GroundPosition;
+    const FVector2D Delta = GroundPosition - TargetPos;
+    const double CurDist = Delta.Size();
+    const FVector2D Away = CurDist > 0.5 ? (Delta / CurDist) : FVector2D(-1.0, 0.0);
+    const FBox2D Bounds = Environment->GetPlayableBounds();
+
+    // If already past 40m min arming range (just LOS-blocked by cover/tree), try short lateral firing-lane nudges first!
+    if (CurDist >= Riverfront40mmMinRange + 6.0)
+    {
+        const FVector2D LatDir(-Away.Y, Away.X);
+        for (const double Lat : { 10.0, -10.0, 18.0, -18.0, 26.0, -26.0 })
+        {
+            for (const double Back : { 0.0, 8.0, -6.0 })
+            {
+                const FVector2D Spot = GroundPosition + LatDir * Lat + Away * Back;
+                if (Bounds.IsInside(Spot) && CanFireFrom(Spot, Threat) && PlanMove(Spot))
+                {
+                    bAttackRouteBlocked = false;
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Inside Mk 19 40m minimum arming dead-zone (or lateral nudges blocked): displace cleanly to 62-96m standoff with clear LOS
+    for (const double Dist : { 62.0, 78.0, 96.0 })
+    {
+        for (const double Angle : { 0.0, -25.0, 25.0, -55.0, 55.0, -90.0, 90.0 })
+        {
+            const FVector2D Spot = TargetPos + Away.GetRotated(Angle) * Dist;
+            if (Bounds.IsInside(Spot) && CanFireFrom(Spot, Threat) && PlanMove(Spot))
+            {
+                bAttackRouteBlocked = false;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void ARiverfrontUnit::ResetRoleDefaultConstraints()
+{
+    Constraints = {};
+    if (IsSniperTeam())
+    {
+        Constraints.LeashRadiusM = 38.0;
+        Constraints.PullbackThreatM = 115.0;
+        Constraints.bAllowLocalFlank = true;
+        Constraints.bAllowAutoOrdnance = true;
+        Constraints.TargetPriority = ERiverfrontTargetPriority::Heavy;
+        Constraints.DoctrineName = TEXT("overwatch");
+    }
+    else if (IsTaskForceCommander())
+    {
+        Constraints.LeashRadiusM = 18.0;
+        Constraints.PullbackThreatM = 120.0;
+        Constraints.bAllowLocalFlank = false;
+        Constraints.bAllowAutoOrdnance = true;
+        Constraints.TargetPriority = ERiverfrontTargetPriority::Any;
+        Constraints.DoctrineName = TEXT("hq_rear");
+    }
+    else if (IsHumvee() || Type == ERiverfrontUnitType::Armor)
+    {
+        Constraints.LeashRadiusM = 45.0;
+        Constraints.PullbackThreatM = 45.0;
+        Constraints.bAllowLocalFlank = true;
+        Constraints.bAllowAutoOrdnance = true;
+        Constraints.TargetPriority = ERiverfrontTargetPriority::Heavy;
+        Constraints.DoctrineName = TEXT("escort");
+    }
+    else
+    {
+        Constraints.LeashRadiusM = 28.0;
+        Constraints.PullbackThreatM = 0.0;
+        Constraints.bAllowLocalFlank = true;
+        Constraints.bAllowAutoOrdnance = true;
+        Constraints.TargetPriority = ERiverfrontTargetPriority::Any;
+        Constraints.DoctrineName = TEXT("tactical");
+    }
+}
+
+void ARiverfrontUnit::SetTacticalConstraints(const FRiverfrontTacticalConstraints& InConstraints)
+{
+    Constraints.LeashRadiusM = FMath::Clamp(InConstraints.LeashRadiusM, 0.0, 65.0);
+    Constraints.PullbackThreatM = FMath::Clamp(InConstraints.PullbackThreatM, 0.0, 180.0);
+    Constraints.bAllowLocalFlank = InConstraints.bAllowLocalFlank;
+    Constraints.bAllowAutoOrdnance = InConstraints.bAllowAutoOrdnance;
+    Constraints.TargetPriority = InConstraints.TargetPriority;
+    if (!InConstraints.DoctrineName.IsEmpty())
+    {
+        Constraints.DoctrineName = InConstraints.DoctrineName;
+    }
+}
+
+bool ARiverfrontUnit::AutoPullbackFromThreat(const ARiverfrontUnit& Threat, double Now, FVector2D& OutDest)
+{
+    if (!IsAlive() || !IsInfantry() || IsMortar() || bEmbarked || !Environment
+        || bBoundingOverwatch || IsPinned(Now) || bRenderingAid || bDiggingFoxhole
+        || IsAnySoldierInMelee() || Constraints.PullbackThreatM <= 1.0 || Now < NextAutoPullbackAt)
+    {
+        return false;
+    }
+    const FVector2D ThreatPos = Threat.GroundPosition;
+    const double CurDist = FVector2D::Distance(GroundPosition, ThreatPos);
+    if (CurDist > Constraints.PullbackThreatM)
+    {
+        return false;
+    }
+    // If already moving cleanly away from the threat, don't interrupt!
+    if (IsMoving())
+    {
+        const FVector2D MoveDir = (GetDestination() - GroundPosition).GetSafeNormal();
+        const FVector2D AwayDir = (GroundPosition - ThreatPos).GetSafeNormal();
+        if (!MoveDir.IsNearlyZero() && FVector2D::DotProduct(MoveDir, AwayDir) > 0.35
+            && FVector2D::Distance(GetDestination(), ThreatPos) > Constraints.PullbackThreatM + 15.0)
+        {
+            return false;
+        }
+    }
+
+    NextAutoPullbackAt = Now + 10.0;
+    const FVector2D Away = (GroundPosition - ThreatPos).GetSafeNormal();
+    const FVector2D SafeAway = Away.IsNearlyZero() ? FVector2D(-1.0, 0.0) : Away;
+    const FBox2D Bounds = Environment->GetPlayableBounds();
+    const bool bSniper = IsSniperTeam();
+    const double TargetStandoff = FMath::Max(Constraints.PullbackThreatM + 35.0, bSniper ? 165.0 : 155.0);
+    const double BaseZ = Environment->SurfaceZ(GroundPosition);
+
+    FVector2D BestSpot = FVector2D::ZeroVector;
+    double BestScore = -1e9;
+    for (const double StepM : { 45.0, 62.0, 80.0 })
+    {
+        for (const double AngDeg : { 0.0, -25.0, 25.0, -52.0, 52.0 })
+        {
+            const FVector2D Cand = GroundPosition + SafeAway.GetRotated(AngDeg) * StepM;
+            if (!Bounds.IsInside(Cand) || !Environment->CanMoveTo(Cand, 0.45f)) continue;
+            const double DistT = FVector2D::Distance(Cand, ThreatPos);
+            if (DistT <= CurDist + 18.0) continue;
+            double Score = 60.0 - FMath::Abs(DistT - TargetStandoff) * 0.35 - FMath::Abs(AngDeg) * 0.25;
+            if (Environment->IsInDirectionalCover(Cand, ThreatPos)) Score += 32.0;
+            ERiverfrontConcealmentType ConcType;
+            float DetMult = 1.0f, AimMult = 1.0f;
+            if (Environment->EvaluateConcealment(Cand, ConcType, DetMult, AimMult) && ConcType != ERiverfrontConcealmentType::SmokeScreen)
+            {
+                Score += (1.0 - DetMult) * 35.0;
+            }
+            if (bSniper)
+            {
+                Score += (Environment->SurfaceZ(Cand) - BaseZ) * 14.0;
+                if (Environment->HasClearShot(Cand, ThreatPos, 0.65, 1.45)) Score += 26.0;
+            }
+            if (Score > BestScore)
+            {
+                BestScore = Score;
+                BestSpot = Cand;
+            }
+        }
+    }
+    if (BestScore <= -1e8 || !OrderMove(BestSpot))
+    {
+        return false;
+    }
+    OrderedHoldAnchor = BestSpot;
+    bHasOrderedHoldAnchor = true;
+    OutDest = BestSpot;
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUTO_PULLBACK unit=%s doctrine=%s threat=%s dist=%.0fm limit=%.0fm -> (%.1f,%.1f)"),
+        *Callsign, *Constraints.DoctrineName, *Threat.Callsign, CurDist, Constraints.PullbackThreatM, BestSpot.X, BestSpot.Y);
+    return true;
+}
+
+bool ARiverfrontUnit::RepositionToLocalFiringAngle(const ARiverfrontUnit& Threat, double Now)
+{
+    if (!IsAlive() || !IsInfantry() || IsMortar() || IsTaskForceCommander() || bEmbarked || !Environment
+        || IsMoving() || bBoundingOverwatch || IsPinned(Now) || bRenderingAid || bDiggingFoxhole
+        || Now < NextLocalLosShiftAt)
+    {
+        return false;
+    }
+    if (Constraints.LeashRadiusM < 5.0)
+    {
+        return false; // Strict hold doctrine (leash=0m) — hold exact ordered spot!
+    }
+    if (AttackPosture == ERiverfrontAttackPosture::Stealth || AttackPosture == ERiverfrontAttackPosture::Defensive)
+    {
+        return false;
+    }
+    if (CanDirectFire(Threat))
+    {
+        return false;
+    }
+    NextLocalLosShiftAt = Now + 6.5;
+
+    const bool bSniper = IsSniperTeam();
+    const FVector2D Anchor = bHasOrderedHoldAnchor ? OrderedHoldAnchor : GroundPosition;
+    const FVector2D TargetPos = Threat.GroundPosition;
+    const FBox2D Bounds = Environment->GetPlayableBounds();
+    const double MaxShiftM = Constraints.bAllowLocalFlank
+        ? FMath::Clamp(Constraints.LeashRadiusM, 7.0, 52.0)
+        : FMath::Clamp(Constraints.LeashRadiusM, 7.0, 18.0);
+    const double MinSafeDistM = bSniper ? FMath::Max(110.0, Constraints.PullbackThreatM) : 35.0;
+    const double MaxRangeM = bSniper ? 430.0 : 215.0;
+    const double BaseZ = Environment->SurfaceZ(GroundPosition);
+
+    FVector2D BestSpot = FVector2D::ZeroVector;
+    double BestScore = -1e9;
+    const double Radii[] = { 7.0, 14.0, 22.0, 30.0, 38.0, 46.0 };
+    for (const double R : Radii)
+    {
+        if (R > MaxShiftM) continue;
+        for (int32 k = 0; k < 16; ++k)
+        {
+            const double Ang = (2.0 * PI * k) / 16.0;
+            const FVector2D Cand = Anchor + FVector2D(FMath::Cos(Ang), FMath::Sin(Ang)) * R;
+            if (!Bounds.IsInside(Cand) || !Environment->CanMoveTo(Cand, 0.45f)) continue;
+            const double DistToTarget = FVector2D::Distance(Cand, TargetPos);
+            if (DistToTarget < MinSafeDistM || DistToTarget > MaxRangeM) continue;
+            if (!CanFireFrom(Cand, Threat)) continue;
+            // For snipers, also verify true prone muzzle sightline (0.65m eye height) so they don't settle behind a berm!
+            if (bSniper && !Environment->HasClearShot(Cand, TargetPos, 0.65, 1.45)) continue;
+
+            const double TravelM = FVector2D::Distance(Cand, GroundPosition);
+            const double ElevDelta = Environment->SurfaceZ(Cand) - BaseZ;
+            double Score = 80.0 - TravelM * 1.15 - R * 0.45 + ElevDelta * (bSniper ? 18.0 : 8.0);
+            ERiverfrontConcealmentType ConcType;
+            float DetMult = 1.0f, AimMult = 1.0f;
+            if (Environment->EvaluateConcealment(Cand, ConcType, DetMult, AimMult) && ConcType != ERiverfrontConcealmentType::SmokeScreen)
+            {
+                Score += (1.0 - DetMult) * (bSniper ? 42.0 : 24.0);
+            }
+            if (!bSniper && Environment->IsInDirectionalCover(Cand, TargetPos))
+            {
+                Score += 28.0;
+            }
+            if (bSniper)
+            {
+                // Ideal M40 standoff band: 150-290m
+                Score -= FMath::Abs(DistToTarget - 210.0) * 0.14;
+            }
+            if (Score > BestScore)
+            {
+                BestScore = Score;
+                BestSpot = Cand;
+            }
+        }
+        // If an inner ring already found a strong firing lane, stop scanning wider rings so the shift stays tight!
+        if (BestScore > 65.0 && R >= 14.0)
+        {
+            break;
+        }
+    }
+    if (BestScore <= -1e8)
+    {
+        return false;
+    }
+
+    // Preserve OrderedHoldAnchor so repeated local micro-shifts never drift far away from the player's/commander's ordered spot!
+    const FVector2D SavedAnchor = Anchor;
+    if (!OrderMove(BestSpot))
+    {
+        return false;
+    }
+    OrderedHoldAnchor = SavedAnchor;
+    bHasOrderedHoldAnchor = true;
+    UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_LOCAL_LOS_SHIFT unit=%s from=(%.1f,%.1f) to=(%.1f,%.1f) shift=%.1fm target=%s dist=%.0fm"),
+        *Callsign, GroundPosition.X, GroundPosition.Y, BestSpot.X, BestSpot.Y,
+        FVector2D::Distance(GroundPosition, BestSpot), *Threat.Callsign, FVector2D::Distance(BestSpot, TargetPos));
+    return true;
+}
+
 void ARiverfrontUnit::AdvanceAttack(double Now)
 {
     if (!AttackTarget)
@@ -3815,9 +4107,17 @@ void ARiverfrontUnit::AdvanceAttack(double Now)
         bAttackRouteBlocked = false;
         return;
     }
-    if (IsDShK() || (IsHumvee() && !Riverfront40mmInRange(GroundPosition, AttackTarget->GroundPosition)))
+    if (IsDShK())
     {
         bAttackRouteBlocked = true;
+        return;
+    }
+    if (IsHumvee() && !Riverfront40mmInRange(GroundPosition, AttackTarget->GroundPosition))
+    {
+        if (!RepositionHumveeToStandoff(*AttackTarget, Now))
+        {
+            bAttackRouteBlocked = true;
+        }
         return;
     }
     if (IsMoving() || Now < NextAttackPlanAt)

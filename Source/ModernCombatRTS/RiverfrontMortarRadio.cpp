@@ -19,6 +19,13 @@ struct FMortarRadioTake
 
 const FMortarRadioTake Takes[] = {
 #include "RiverfrontMortarRadioLines.inl"
+    {-1, 0, TEXT("REDLEG"), EMortarRadioEvent::RedlegCopyHE, TEXT("SW_Arty_Redleg_CopyHE"), TEXT("Redleg, copy. HE, fire for effect.")},
+    {-1, 0, TEXT("STEEL RAIN"), EMortarRadioEvent::SteelRainCopyHE, TEXT("SW_Arty_SteelRain_CopyHE"), TEXT("Steel Rain, copy. HE, fire for effect.")},
+    {-1, 0, TEXT("REDLEG"), EMortarRadioEvent::RedlegFFE, TEXT("SW_Arty_Redleg_FFE"), TEXT("Redleg, copy. Fire for effect, shot, out.")},
+    {-1, 0, TEXT("STEEL RAIN"), EMortarRadioEvent::SteelRainFFE, TEXT("SW_Arty_SteelRain_FFE"), TEXT("Steel Rain, copy. Fire for effect, shot, out.")},
+    {-1, 0, TEXT("REDLEG"), EMortarRadioEvent::RedlegAdjust, TEXT("SW_Arty_Redleg_Adjust"), TEXT("Redleg, copy correction. Adjusting fire, shot, out.")},
+    {-1, 0, TEXT("STEEL RAIN"), EMortarRadioEvent::SteelRainAdjust, TEXT("SW_Arty_SteelRain_Adjust"), TEXT("Steel Rain, copy correction. Adjusting fire, shot, out.")},
+    {-1, 0, TEXT("FDC"), EMortarRadioEvent::CannotComply, TEXT("SW_Arty_CannotComply"), TEXT("Cannot comply.")},
 };
 
 constexpr double ChannelGap = 0.14;
@@ -29,7 +36,14 @@ bool IsSharedMortarRadioEvent(EMortarRadioEvent Event)
         || Event == EMortarRadioEvent::ObsShot
         || Event == EMortarRadioEvent::FdcSplash
         || Event == EMortarRadioEvent::ObsSplash
-        || Event == EMortarRadioEvent::Cancel;
+        || Event == EMortarRadioEvent::Cancel
+        || Event == EMortarRadioEvent::RedlegCopyHE
+        || Event == EMortarRadioEvent::SteelRainCopyHE
+        || Event == EMortarRadioEvent::RedlegFFE
+        || Event == EMortarRadioEvent::SteelRainFFE
+        || Event == EMortarRadioEvent::RedlegAdjust
+        || Event == EMortarRadioEvent::SteelRainAdjust
+        || Event == EMortarRadioEvent::CannotComply;
 }
 
 int32 ResolveMissionVoiceSlot(int32 DialogueIndex, bool bObserver)
@@ -110,12 +124,19 @@ int32 ARiverfrontController::SelectNextMortarDialogue()
     return Picked;
 }
 
-double ARiverfrontController::QueueMortarRadioEvent(EMortarRadioEvent Event, int32 DialogueIndex, double Now)
+double ARiverfrontController::QueueMortarRadioEvent(EMortarRadioEvent Event, int32 DialogueIndex, double Now, bool bRedlegCallsign)
 {
     const int32 SafeDialogue = FMath::Clamp(DialogueIndex, 0, RiverfrontMortarDialogueCount - 1);
     const bool bShared = IsSharedMortarRadioEvent(Event);
     const bool bObserverShared = (Event == EMortarRadioEvent::ObsShot || Event == EMortarRadioEvent::ObsSplash);
-    const int32 WantedVoiceSlot = bShared ? ResolveMissionVoiceSlot(SafeDialogue, bObserverShared) : INDEX_NONE;
+    const bool bSingleSlot = (Event == EMortarRadioEvent::RedlegCopyHE
+        || Event == EMortarRadioEvent::SteelRainCopyHE
+        || Event == EMortarRadioEvent::RedlegFFE
+        || Event == EMortarRadioEvent::SteelRainFFE
+        || Event == EMortarRadioEvent::RedlegAdjust
+        || Event == EMortarRadioEvent::SteelRainAdjust
+        || Event == EMortarRadioEvent::CannotComply);
+    const int32 WantedVoiceSlot = bSingleSlot ? 0 : (bShared ? ResolveMissionVoiceSlot(SafeDialogue, bObserverShared) : INDEX_NONE);
 
     int32 MatchedIndex = INDEX_NONE;
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Takes); ++Index)
@@ -140,7 +161,7 @@ double ARiverfrontController::QueueMortarRadioEvent(EMortarRadioEvent Event, int
     const USoundBase* Sound = MortarRadioSounds.IsValidIndex(MatchedIndex) ? MortarRadioSounds[MatchedIndex].Get() : nullptr;
     const double Duration = (Sound && Sound->GetDuration() > 0.1f) ? static_cast<double>(Sound->GetDuration()) : 1.6;
     const double At = FMath::Max(Now, MortarRadioTail);
-    MortarRadioQueue.Add({MatchedIndex, At, Duration});
+    MortarRadioQueue.Add({MatchedIndex, At, Duration, bRedlegCallsign});
     // Crisp PTT release -> readback handoff gap between JTAC and FDC.
     MortarRadioTail = At + Duration + FMath::FRandRange(0.22f, 0.36f);
     return MortarRadioTail;
@@ -159,22 +180,36 @@ void ARiverfrontController::TickMortarRadio(double Now)
     const FRiverfrontQueuedRadio Line = MortarRadioQueue[0];
     MortarRadioQueue.RemoveAt(0);
     const FMortarRadioTake& Take = Takes[Line.TakeIndex];
-    MortarRadioCaption = FString::Printf(TEXT("%s: %s"), Take.Callsign, Take.Line);
+    const TCHAR* SpeakerLabel = (Line.bRedlegCallsign && FCString::Strcmp(Take.Callsign, TEXT("STEEL RAIN")) == 0)
+        ? TEXT("REDLEG") : Take.Callsign;
+    MortarRadioCaption = FString::Printf(TEXT("%s: %s"), SpeakerLabel, Take.Line);
     MortarRadioUntil = Now + Line.Duration;
     if (USoundBase* Sound = MortarRadioSounds.IsValidIndex(Line.TakeIndex) ? MortarRadioSounds[Line.TakeIndex].Get() : nullptr)
     {
         PlayTacticalRadio2D(Sound, 0.94f);
     }
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_MORTAR_RADIO cue=%s time=%.3f line=\"%s: %s\""),
-        Take.Asset, Now, Take.Callsign, Take.Line);
+        Take.Asset, Now, SpeakerLabel, Take.Line);
     if (bCaptureMortarRadio && Take.Event == EMortarRadioEvent::ObsAdjust)
     {
         Capture(FString::Printf(TEXT("mortar-radio-observation-%d"), CaptureStage));
     }
 }
 
-void ARiverfrontController::ClearQueuedMortarRadio(double Now)
+void ARiverfrontController::ClearQueuedMortarRadio(double Now, TOptional<bool> OnlyRedleg)
 {
+    if (OnlyRedleg.IsSet())
+    {
+        const bool bTargetRedleg = OnlyRedleg.GetValue();
+        MortarRadioQueue.RemoveAll([bTargetRedleg](const FRiverfrontQueuedRadio& Item)
+        {
+            return Item.bRedlegCallsign == bTargetRedleg;
+        });
+        MortarRadioTail = MortarRadioQueue.IsEmpty()
+            ? FMath::Max(Now, MortarRadioUntil + ChannelGap)
+            : (MortarRadioQueue.Last().At + MortarRadioQueue.Last().Duration + ChannelGap);
+        return;
+    }
     MortarRadioQueue.Reset();
     MortarRadioTail = FMath::Max(Now, MortarRadioUntil + ChannelGap);
 }

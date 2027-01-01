@@ -559,6 +559,38 @@ void ARiverfrontGrenadeImpact::BeginPlay()
         AddArcingEmberTrails(14, 300.0, 840.0, 480.0, 1020.0, 5, 22.0, 0.08);
         AddDarkDebrisSpecks(26, 220.0, 860.0, 300.0, 840.0, 18.0);
     }
+    else if (Style == ERiverfrontImpactStyle::Artillery155mm)
+    {
+        // Off-map 155 mm Heavy Artillery ("Steel Rain"): colossal >2.2x towering dirt/smoke column,
+        // dual incandescent fireballs, dual wide ground shockwaves, and massive ballistic debris fountain!
+        SetLifeSpan(5.2f);
+        PeakLightIntensity = 240000.0f;
+        LightDuration = 0.52;
+        if (BlastLight)
+        {
+            BlastLight->SetAttenuationRadius(4200.0f);
+            BlastLight->SetLightColor(FLinearColor(1.0f, 0.52f, 0.12f));
+        }
+
+        DirtPlumes.Add({FVector::ZeroVector, FLinearColor(0.92f, 0.89f, 0.84f, 0.96f),
+            0.0, 4.60, 440.0, 920.0, 1.38, 0.74, 1.05f, false});
+        DirtPlumes.Add({Direction() * 190.0, FLinearColor(0.84f, 0.80f, 0.75f, 0.88f),
+            0.07, 4.10, 360.0, 760.0, 1.24, 0.78, 0.82f, true});
+        DirtPlumes.Add({Direction() * 210.0, FLinearColor(0.76f, 0.73f, 0.69f, 0.82f),
+            0.14, 3.85, 320.0, 690.0, 1.18, 0.82, 0.70f, false});
+
+        FireballPlumes.Add({FVector(0.0, 0.0, 28.0), FLinearColor(1.0f, 0.94f, 0.82f, 0.98f),
+            0.0, 3.45, 390.0, 740.0, 1.14, 0.72, 1.25f, Random.FRand() < 0.5f});
+        FireballPlumes.Add({Direction() * 145.0 + FVector(0.0, 0.0, 60.0), FLinearColor(1.0f, 0.82f, 0.54f, 0.90f),
+            0.06, 2.95, 300.0, 610.0, 1.06, 0.76, 1.10f, Random.FRand() < 0.5f});
+
+        ShockRings.Add({0.0, 1.25, 110.0, 1450.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(0.92f, 0.88f, 0.80f, 0.72f)});
+        ShockRings.Add({0.08, 1.45, 90.0, 1150.0, Random.FRandRange(0.0f, 2.0f * HalfTurn), FLinearColor(1.0f, 0.74f, 0.42f, 0.48f)});
+
+        Particles.Reserve(210);
+        AddArcingEmberTrails(24, 480.0, 1380.0, 740.0, 1620.0, 6, 44.0, 0.12);
+        AddDarkDebrisSpecks(48, 360.0, 1420.0, 520.0, 1450.0, 32.0);
+    }
     else if (Style == ERiverfrontImpactStyle::GlassShatter)
     {
         // Crisp bursting shower of pale frosted glass shards spraying outward from shattered Hilux windows
@@ -1915,6 +1947,7 @@ void ARiverfrontBulletPuffSystem::UpdateWorldShotEffects(const TArray<FRiverfron
         const bool bAutomatic = Shot.Kind == ERiverfrontShotKind::Automatic;
         const bool bArc = Shot.HasArc();
         const bool bMortar = Shot.Kind == ERiverfrontShotKind::Mortar;
+        const bool bHeavyArty = Shot.Kind == ERiverfrontShotKind::HeavyArtillery;
         const bool bRPG = Shot.Kind == ERiverfrontShotKind::RPG;
         const bool bAT4 = Shot.Kind == ERiverfrontShotKind::AT4;
         const bool bHellfire = Shot.Kind == ERiverfrontShotKind::Hellfire;
@@ -1958,17 +1991,20 @@ void ARiverfrontBulletPuffSystem::UpdateWorldShotEffects(const TArray<FRiverfron
         if (bArc && !bRPG && !bAT4 && !bMissile && !bGrenade40mm && Flight < 1.0)
         {
             const double HorizCm = FVector::Dist2D(Shot.Muzzle, Shot.Impact);
-            const double ArcHeight = bMortar ? FMath::Clamp(5200.0 + HorizCm * 0.22, 5200.0, 18000.0)
+            const double ArcHeight = bHeavyArty ? FMath::Clamp(14000.0 + HorizCm * 0.28, 14000.0, 32000.0)
+                : (bMortar ? FMath::Clamp(5200.0 + HorizCm * 0.22, 5200.0, 18000.0)
                 : (bSmokeGrenade ? (4.0 * FMath::Clamp(HorizCm * 0.21, 300.0, 820.0))
-                : (bHandGrenade ? (4.0 * FMath::Clamp(HorizCm * 0.24, 340.0, 880.0)) : 2160.0));
+                : (bHandGrenade ? (4.0 * FMath::Clamp(HorizCm * 0.24, 340.0, 880.0)) : 2160.0)));
             FVector PrevPt = FVector::ZeroVector;
             bool bHasPrev = false;
-            const FLinearColor TrailCol = bSmokeGrenade
-                ? FLinearColor(0.80f, 0.92f, 0.98f, 0.62f)
-                : (bHandGrenade ? FLinearColor(0.76f, 0.82f, 0.64f, 0.58f) : FLinearColor(0.79f, 0.77f, 0.62f, 0.72f));
+            const FLinearColor TrailCol = bHeavyArty
+                ? FLinearColor(0.96f, 0.86f, 0.68f, 0.88f)
+                : (bSmokeGrenade
+                    ? FLinearColor(0.80f, 0.92f, 0.98f, 0.62f)
+                    : (bHandGrenade ? FLinearColor(0.76f, 0.82f, 0.64f, 0.58f) : FLinearColor(0.79f, 0.77f, 0.62f, 0.72f)));
             for (int32 Sample = 0; Sample <= 5; ++Sample)
             {
-                const double Progress = FMath::Max(0.0, Flight - (5 - Sample) * (bHandThrown ? 0.032 : 0.039));
+                const double Progress = FMath::Max(0.0, Flight - (5 - Sample) * (bHandThrown ? 0.032 : (bHeavyArty ? 0.046 : 0.039)));
                 const FVector OnArc = FMath::Lerp(Shot.Muzzle, Shot.Impact, Progress) + FVector(0.0, 0.0, ArcHeight * Progress * (1.0 - Progress));
                 if (bHasPrev)
                 {
@@ -1976,14 +2012,14 @@ void ARiverfrontBulletPuffSystem::UpdateWorldShotEffects(const TArray<FRiverfron
                     const double Alpha1 = static_cast<double>(Sample) / 5.0;
                     const FLinearColor C0(TrailCol.R, TrailCol.G, TrailCol.B, static_cast<float>(TrailCol.A * Alpha0));
                     const FLinearColor C1(TrailCol.R, TrailCol.G, TrailCol.B, static_cast<float>(TrailCol.A * Alpha1));
-                    const double HalfW = (bHandThrown ? 5.5 : 8.5) * DistScale(OnArc);
+                    const double HalfW = (bHeavyArty ? 16.5 : (bHandThrown ? 5.5 : 8.5)) * DistScale(OnArc);
                     EmitRibbonQuad(PrevPt, OnArc, HalfW, SmokeU0, SmokeV0, SmokeU1, SmokeV1, C0, C1, 0.04);
                 }
                 if (Sample == 5 && !bHandThrown)
                 {
-                    const double TipR = 14.0 * DistScale(OnArc);
+                    const double TipR = (bHeavyArty ? 28.0 : 14.0) * DistScale(OnArc);
                     EmitBillboardQuad(OnArc, CameraRight * TipR, CameraUp * TipR, FireU0, FireV0, FireU1, FireV1,
-                        FLinearColor(1.0f, 0.87f, 0.58f, 0.95f), 0.75);
+                        bHeavyArty ? FLinearColor(1.0f, 0.78f, 0.36f, 0.98f) : FLinearColor(1.0f, 0.87f, 0.58f, 0.95f), 0.78);
                 }
                 PrevPt = OnArc;
                 bHasPrev = true;

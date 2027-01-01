@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "RiverfrontCombat.h"
+#include "RiverfrontGrid.h"
 #include "RiverfrontSquad.h"
 #include "RiverfrontUnit.generated.h"
 
@@ -19,7 +20,7 @@ class USkeletalMesh;
 enum class ERiverShape : uint8;
 enum class ERiverfrontCoverType : uint8;
 
-enum class ERiverfrontUnitType : uint8 { Infantry, Armor, Humvee, Mortar, BlackHawk, Apache, DShK, Technical, SniperTeam };
+enum class ERiverfrontUnitType : uint8 { Infantry, Armor, Humvee, Mortar, BlackHawk, Apache, DShK, Technical, SniperTeam, TaskForceCommander };
 enum class EMortarDeployState : uint8 { Deployed, Undeploying, Packed, Deploying };
 inline constexpr double RiverfrontMortarDeployDuration = 20.0;
 inline constexpr double RiverfrontMortarUndeployDuration = 20.0;
@@ -123,6 +124,13 @@ public:
     void CancelSuppressiveFire();
     void StopOrders();
     void AdvanceAttack(double Now);
+    bool RepositionHumveeToStandoff(const ARiverfrontUnit& Threat, double Now);
+    bool RepositionToLocalFiringAngle(const ARiverfrontUnit& Threat, double Now);
+    bool AutoPullbackFromThreat(const ARiverfrontUnit& Threat, double Now, FVector2D& OutDest);
+    const FRiverfrontTacticalConstraints& GetTacticalConstraints() const { return Constraints; }
+    void SetTacticalConstraints(const FRiverfrontTacticalConstraints& InConstraints);
+    void ResetRoleDefaultConstraints();
+    void SetTaskForceEscortSpeedCap(double MaxSpeedMps) { TaskForceEscortSpeedCapMps = MaxSpeedMps; }
     bool AdvanceSuppressiveFire(double Now, FVector2D& OutTargetGround, ARiverfrontUnit*& OutTargetUnit);
     bool AdvanceHandGrenade(double Now, FVector& OutReleasePos, FVector2D& OutTargetGround, int32& OutThrowerIndex, bool& OutIsSmoke);
     bool AdvanceAT4(double Now, FVector& OutMuzzlePos, FVector& OutVenturiPos, FVector& OutTargetPos, int32& OutShooterIndex, ARiverfrontUnit*& OutTargetUnit);
@@ -407,6 +415,7 @@ public:
     bool IsAircraft() const { return IsBlackHawk() || IsApache(); }
     FVector CombatAimPoint() const;
     bool IsSniperTeam() const { return Type == ERiverfrontUnitType::SniperTeam; }
+    bool IsTaskForceCommander() const { return Type == ERiverfrontUnitType::TaskForceCommander; }
     bool HasLivingSpotter() const;
     bool HasLivingSniperShooter() const;
     bool HasSpotterPickedUpSniperRifle() const { return bSpotterPickedUpSniperRifle; }
@@ -419,7 +428,7 @@ public:
     void RequestSquadAim(double UntilTime, const FVector2D* TargetGround = nullptr);
     bool IsSoldierWeaponRaisedToFire(int32 SoldierIndex, double Now) const;
     bool HasAnySoldierWeaponRaised(double Now) const;
-    bool IsInfantry() const { return Type == ERiverfrontUnitType::Infantry || Type == ERiverfrontUnitType::SniperTeam; }
+    bool IsInfantry() const { return Type == ERiverfrontUnitType::Infantry || Type == ERiverfrontUnitType::SniperTeam || Type == ERiverfrontUnitType::TaskForceCommander; }
     bool IsOpforInfantry() const { return IsInfantry() && Side == ERiverfrontSide::Opfor; }
     bool IsMortar() const { return Type == ERiverfrontUnitType::Mortar; }
     bool IsHumvee() const { return Type == ERiverfrontUnitType::Humvee; }
@@ -847,6 +856,12 @@ private:
     double AutoTargetHoldUntil = -10.0;
     TWeakObjectPtr<const ARiverfrontUnit> LastHumveeTarget;
     double HumveeTargetAcquireUntil = -10.0;
+    double TaskForceEscortSpeedCapMps = -1.0; // <0 = uncapped, >=0 = max m/s while escorting Task Force foot squads
+    FVector2D OrderedHoldAnchor = FVector2D::ZeroVector;
+    bool bHasOrderedHoldAnchor = false;
+    double NextLocalLosShiftAt = -10.0;
+    double NextAutoPullbackAt = -10.0;
+    FRiverfrontTacticalConstraints Constraints;
     ERiverfrontOpforPosture OpforPosture = ERiverfrontOpforPosture::Patrol;
     FVector2D PatrolHome = FVector2D::ZeroVector;
     TArray<FVector2D> PatrolWaypoints;

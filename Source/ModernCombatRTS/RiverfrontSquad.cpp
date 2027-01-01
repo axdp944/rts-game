@@ -51,6 +51,10 @@ TConstArrayView<FRiverfrontSoldierSpec> ARiverfrontUnit::GetSoldierRoster() cons
             ? MakeArrayView(RiverfrontOpforSniperRoster)
             : MakeArrayView(RiverfrontUSSniperRoster);
     }
+    if (IsTaskForceCommander())
+    {
+        return MakeArrayView(RiverfrontTaskForceCommandRoster);
+    }
     return IsOpforInfantry() ? MakeArrayView(RiverfrontOpforRoster) : MakeArrayView(RiverfrontSquadRoster);
 }
 
@@ -64,6 +68,10 @@ int32 ARiverfrontUnit::GetTeamLeader(ERiverfrontTeam Team) const
     if (IsSniperTeam())
     {
         return 0;
+    }
+    if (IsTaskForceCommander())
+    {
+        return Team == ERiverfrontTeam::Alpha ? 0 : 4;
     }
     if (IsOpforInfantry())
     {
@@ -498,7 +506,7 @@ void ARiverfrontUnit::BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Ind
     Soldier.MeleeBayonetProp->SetVisibility(false, true);
 
     // M136 AT4 (84 mm disposable anti-tank launcher) slung diagonally across back of Alpha Rifleman (Index 3)
-    if (Side == ERiverfrontSide::Allied && IsInfantry() && !IsSniperTeam() && Index == RiverfrontUSAT4CarrierIndex)
+    if (Side == ERiverfrontSide::Allied && IsInfantry() && !IsSniperTeam() && !IsTaskForceCommander() && Index == RiverfrontUSAT4CarrierIndex)
     {
         Soldier.bCarriesAT4 = true;
         Soldier.AT4TubeProp = Pivot(Soldier.Torso, StowedAT4Loc / Cm);
@@ -507,6 +515,31 @@ void ARiverfrontUnit::BuildSoldier(const FRiverfrontSoldierSpec& Spec, int32 Ind
         Soldier.SmoothedAT4Loc = StowedAT4Loc;
         Soldier.SmoothedAT4Quat = StowedAT4Rot.Quaternion();
         Soldier.AT4TubeProp->SetVisibility(AT4Count > 0, true);
+    }
+
+    // Task Force Commander HQ distinctive soldier gear:
+    // - Officer (Index 0): gold command insignia bar on helmet & chest + tactical map case on hip
+    // - JTAC (Index 1): AN/PRC-117F manpack tactical radio with tall 1.15 m whip antenna + shoulder handset
+    if (IsTaskForceCommander() && Spec.Role == ERiverfrontSquadRole::Officer)
+    {
+        Part(ERiverShape::Box, "SmokeYellow", {0.118, 0.0, 0.145}, {0.014, 0.056, 0.022}, FRotator(-12, 0, 0), Soldier.Head);
+        Part(ERiverShape::Box, "SmokeYellow", {0.148, 0.0, 0.345}, {0.016, 0.068, 0.028}, FRotator::ZeroRotator, Soldier.Torso);
+        Part(ERiverShape::Box, "Dark", {0.020, -0.175, 0.050}, {0.155, 0.048, 0.195}, FRotator(8, 0, 0), Soldier.Hips);
+        Part(ERiverShape::Box, "Sand", {0.022, -0.182, 0.095}, {0.135, 0.036, 0.045}, FRotator(8, 0, 0), Soldier.Hips);
+    }
+    else if (IsTaskForceCommander() && Spec.Role == ERiverfrontSquadRole::JTAC)
+    {
+        Soldier.WallIdleActivity = ERiverfrontWallIdle::RadioCall;
+        // Ruggedized AN/PRC-117F tactical satcom/VHF manpack radio on back
+        Part(ERiverShape::Box, "Dark", {-0.085, 0.0, 0.065}, {0.145, 0.245, 0.315}, FRotator::ZeroRotator, Soldier.Pack);
+        Part(ERiverShape::Box, "Olive", {-0.105, 0.0, 0.075}, {0.125, 0.220, 0.275}, FRotator::ZeroRotator, Soldier.Pack);
+        Part(ERiverShape::Box, "Steel", {-0.082, 0.0, 0.225}, {0.095, 0.210, 0.032}, FRotator::ZeroRotator, Soldier.Pack);
+        // Tall flexible 1.15 m VHF whip antenna rising clearly above the JTAC's shoulder + bright safety tip
+        Part(ERiverShape::Cylinder, "Steel", {-0.090, 0.085, 0.285}, {0.024, 0.024, 0.115}, FRotator(-8, 0, 4), Soldier.Pack);
+        Part(ERiverShape::Cylinder, "Dark", {-0.155, 0.115, 0.865}, {0.011, 0.011, 1.120}, FRotator(-8, 0, 4), Soldier.Pack);
+        Part(ERiverShape::Sphere, "SmokeYellow", {-0.228, 0.150, 1.415}, {0.026, 0.026, 0.026}, FRotator::ZeroRotator, Soldier.Pack);
+        // Shoulder-clipped H-250/U tactical handset on left chest strap
+        Part(ERiverShape::Box, "Dark", {0.145, -0.115, 0.425}, {0.038, 0.036, 0.155}, FRotator(16, -12, 8), Soldier.Torso);
     }
 }
 
@@ -606,6 +639,12 @@ const TCHAR* ARiverfrontUnit::SoldierWeaponName(int32 SoldierIndex) const
             return Side == ERiverfrontSide::Opfor ? TEXT("AK-47 (Close Support)") : TEXT("M4A1 / ACOG (Close Support)");
         }
         return Side == ERiverfrontSide::Opfor ? TEXT("Binoculars + AK-47") : TEXT("Leupold Scope + M4A1");
+    }
+    if (IsTaskForceCommander())
+    {
+        if (Spec.Role == ERiverfrontSquadRole::Officer) return TEXT("M4A1 (TF Officer)");
+        if (Spec.Role == ERiverfrontSquadRole::JTAC) return TEXT("M4A1 + AN/PRC-117F JTAC Radio");
+        return TEXT("M4A1 (HQ Security)");
     }
     const ERiverfrontSquadWeapon Weapon = GetSoldierActiveWeapon(SoldierIndex);
     if (Weapon == ERiverfrontSquadWeapon::M4A1 && Side == ERiverfrontSide::Allied)

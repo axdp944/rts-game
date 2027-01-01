@@ -32,6 +32,8 @@ LLAMA_ZIPS = (
 )
 GGUF_REPO = "unsloth/Qwen3-4B-Instruct-2507-GGUF"
 GGUF_FILE = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+DRAFT_GGUF_REPO = "unsloth/Qwen3-0.6B-GGUF"
+DRAFT_GGUF_FILE = "Qwen3-0.6B-Q4_K_M.gguf"
 MANIFEST_PATH = LLM_DIR / "runtime.json"
 
 
@@ -68,9 +70,9 @@ def ensure_llama_server() -> Path:
     return SERVER_EXE
 
 
-def ensure_gguf() -> Path:
-    print(f"[LLM-SETUP] Ensuring {GGUF_REPO}/{GGUF_FILE} ...", flush=True)
-    local_path = Path(hf_hub_download(repo_id=GGUF_REPO, filename=GGUF_FILE))
+def ensure_gguf(repo: str = GGUF_REPO, filename: str = GGUF_FILE) -> Path:
+    print(f"[LLM-SETUP] Ensuring {repo}/{filename} ...", flush=True)
+    local_path = Path(hf_hub_download(repo_id=repo, filename=filename))
     print(f"[LLM-SETUP] GGUF ready: {local_path} ({local_path.stat().st_size / 1e9:.2f} GB)", flush=True)
     return local_path
 
@@ -78,7 +80,8 @@ def ensure_gguf() -> Path:
 def main() -> None:
     LLM_DIR.mkdir(parents=True, exist_ok=True)
     exe = ensure_llama_server()
-    gguf = ensure_gguf()
+    gguf = ensure_gguf(GGUF_REPO, GGUF_FILE)
+    draft_gguf = ensure_gguf(DRAFT_GGUF_REPO, DRAFT_GGUF_FILE)
     res = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=15)
     ver_line = (res.stdout.strip() or res.stderr.strip()).splitlines()[-1] if (res.stdout or res.stderr) else "unknown"
     manifest = {
@@ -87,6 +90,9 @@ def main() -> None:
         "gguf_repo": GGUF_REPO,
         "gguf_file": GGUF_FILE,
         "gguf_path": str(gguf),
+        "draft_gguf_repo": DRAFT_GGUF_REPO,
+        "draft_gguf_file": DRAFT_GGUF_FILE,
+        "draft_gguf_path": str(draft_gguf),
         "version": ver_line,
     }
     MANIFEST_PATH.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

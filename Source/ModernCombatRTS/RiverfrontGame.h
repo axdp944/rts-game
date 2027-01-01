@@ -31,13 +31,21 @@ enum class EMortarRadioEvent : uint8
     FdcSplash, ObsSplash,
     ObsAdjust, FdcAdjust,
     ObsEOM, FdcEOM,
-    Cancel
+    Cancel,
+    RedlegCopyHE,
+    SteelRainCopyHE,
+    RedlegFFE,
+    SteelRainFFE,
+    RedlegAdjust,
+    SteelRainAdjust,
+    CannotComply
 };
 enum class EMortarMissionPhase : uint8
 {
     Idle,
     CallForFire,
-    AdjustmentInFlight,
+    Spotting,
+    AwaitingAdjustment,
     AdjustingFFE,
     FireForEffect,
     AwaitingImpact
@@ -51,10 +59,78 @@ inline constexpr double RiverfrontMortarTubeBaseInterval = 6.0;
 inline constexpr double RiverfrontMortarTubeJitter = 2.0;
 inline constexpr double RiverfrontMortarTubeMinInterval = 4.0;
 inline constexpr double RiverfrontMortarMinTubeStagger = 1.35;
-inline constexpr int32 RiverfrontMortarTargetedRounds = 5; // 1 adjustment + 4 FFE (2/tube)
-inline constexpr int32 RiverfrontMortarAreaRounds = 7;     // 1 adjustment + 6 FFE (3/tube)
-inline constexpr int32 RiverfrontMortarDefaultAmmo = 35;
+inline constexpr int32 RiverfrontMortarSpottingRounds = 2;
+inline constexpr int32 RiverfrontMortarTargetedRounds = 6; // 2 spotting + 4 FFE (2/tube)
+inline constexpr int32 RiverfrontMortarAreaRounds = 8;     // 2 spotting + 6 FFE (3/tube)
+inline constexpr int32 RiverfrontMortarDefaultAmmo = 36;
 inline constexpr int32 RiverfrontMortarDialogueCount = 10;
+
+// Off-map 155mm Heavy Artillery ("Steel Rain"): voice / AI activated, streamlined fast CFF protocol,
+// 2 spotting rounds -> AwaitingAdjustment (FFE or OT Left/Right/Add/Drop in 100s) -> 6-round Barrage 1 -> 6-round Barrage 2.
+enum class EOffMapArtyPhase : uint8
+{
+    Idle,
+    CallForFire,
+    Spotting,
+    AwaitingAdjustment,
+    AdjustingBarrage1,
+    Barrage1,
+    InterBarragePause,
+    Barrage2,
+    AwaitingImpact
+};
+inline constexpr int32 RiverfrontOffMapArtySpottingRounds = 2;
+inline constexpr int32 RiverfrontOffMapArtyBarrageRounds = 6;
+inline constexpr int32 RiverfrontOffMapArtyTotalBarrages = 2;
+inline constexpr double RiverfrontOffMapArtyEffectRadius = 14.5;         // >2.2x light mortar lethal radius
+inline constexpr double RiverfrontOffMapArtyHeavySuppressRadius = 24.0;
+inline constexpr double RiverfrontOffMapArtyAreaSuppressRadius = 34.0;
+inline constexpr double RiverfrontOffMapArtyDispersion = 19.0;           // Wide 155mm battery sheaf
+inline constexpr int32 RiverfrontOffMapArtyRoundDamage = 88;             // Devastating 155mm HE blast
+inline constexpr double RiverfrontOffMapArtyCooldownSec = 45.0;          // Rearm/fire-mission cooldown after EOM
+inline constexpr double RiverfrontOffMapArtyInterBarragePauseSec = 5.0;  // Correction window between Barrage 1 & 2
+
+struct FRiverfrontOffMapArtyMission
+{
+    EOffMapArtyPhase Phase = EOffMapArtyPhase::Idle;
+    TWeakObjectPtr<ARiverfrontUnit> ObserverUnit;
+    FVector2D ObserverOrigin = FVector2D::ZeroVector;
+    FVector2D ReferencePoint = FVector2D::ZeroVector; // Exact 4-digit square center or 6-digit minor mark
+    FVector2D ActivePoint = FVector2D::ZeroVector;
+    FVector2D PendingCorrectionPoint = FVector2D::ZeroVector;
+    FString RequesterLabel;
+    FString CorrectionRequester;
+    FString AmmoType = TEXT("HE");
+    int32 InitialPrecisionM = 50;
+    double NextShotAt = 0.0;
+    double FirstSalvoImpactAt = 0.0;
+    double PhaseResumeAt = 0.0;
+    double CooldownUntil = -100.0;
+    int32 DialogueIndex = 0;
+    int32 SpottingRemaining = 0;
+    int32 SpottingImpacted = 0;
+    int32 BarrageIndex = 0; // 0 = spotting, 1 = barrage 1, 2 = barrage 2
+    int32 BarrageRoundsRemaining = 0;
+    uint32 Id = 0;
+    bool bHasPendingCorrection = false;
+    bool bShotAnnounced = false;
+    bool bSplashAnnounced = false;
+    bool bBarrage1CompleteNotified = false;
+    bool bFromAutonomy = false;
+
+    bool bIsActive() const { return Phase != EOffMapArtyPhase::Idle; }
+    bool IsAwaitingAdjustment() const { return Phase == EOffMapArtyPhase::AwaitingAdjustment; }
+    bool CanAcceptCorrection() const
+    {
+        return Phase == EOffMapArtyPhase::CallForFire
+            || Phase == EOffMapArtyPhase::Spotting
+            || Phase == EOffMapArtyPhase::AwaitingAdjustment
+            || Phase == EOffMapArtyPhase::AdjustingBarrage1
+            || Phase == EOffMapArtyPhase::Barrage1
+            || Phase == EOffMapArtyPhase::InterBarragePause
+            || (Phase == EOffMapArtyPhase::Barrage2 && BarrageRoundsRemaining > 0);
+    }
+};
 
 inline double ComputeNextMortarTubeFireTime(double Now, double OtherTubeNextAt, double RandomUnit01)
 {
@@ -72,7 +148,12 @@ inline double ComputeNextMortarTubeFireTime(double Now, double OtherTubeNextAt, 
 struct FRiverfrontMortarMission
 {
     TWeakObjectPtr<ARiverfrontUnit> TargetUnit;
+    TWeakObjectPtr<ARiverfrontUnit> ObserverUnit;
+    FVector2D ObserverOrigin = FVector2D::ZeroVector;
+    FVector2D ReferencePoint = FVector2D::ZeroVector;
     FVector2D Point = FVector2D::ZeroVector;
+    FString AmmoType = TEXT("HE");
+    int32 InitialPrecisionM = 50;
     ERiverfrontMortarFireKind FireKind = ERiverfrontMortarFireKind::AreaFire;
     EMortarMissionPhase Phase = EMortarMissionPhase::Idle;
     double DispersionRadius = RiverfrontMortarAreaDispersion;
@@ -81,13 +162,20 @@ struct FRiverfrontMortarMission
     double AdjustmentImpactAt = 0.0;
     double FirstFFEImpactAt = 0.0;
     int32 DialogueIndex = 0;
+    int32 SpottingRemaining = 0;
+    int32 SpottingImpacted = 0;
     int32 RoundsRemaining = 0;
     int32 RoundsTotal = 0;
     int32 RoundsFired = 0;
     uint32 Id = 0;
+    double AwaitingAdjustDeadline = 0.0;
+    bool bAdjustShotAnnounced = false;
     bool bAdjustSplashAnnounced = false;
     bool bFFEShotAnnounced = false;
     bool bFFESplashAnnounced = false;
+    bool bFromAutonomy = false;
+
+    bool IsAwaitingAdjustment() const { return Phase == EMortarMissionPhase::AwaitingAdjustment; }
 };
 
 struct FRiverfrontQueuedRadio
@@ -95,6 +183,7 @@ struct FRiverfrontQueuedRadio
     int32 TakeIndex;
     double At;
     double Duration;
+    bool bRedlegCallsign = false;
 };
 
 struct FRiverfrontVoiceMarker
@@ -107,6 +196,32 @@ struct FRiverfrontVoiceMarker
     int32 PrecisionM = 50;
     double CreatedAt = 0.0;
     double ExpiresAt = 0.0;
+};
+
+struct FRiverfrontRadioLogEntry
+{
+    FString Channel; // e.g. "DELTA 1" or empty for CMD NET
+    FString Speaker; // e.g. "DELTA 1 -> ALPHA 1" or "ALPHA 1"
+    FString Caption;
+    FString NetTag;  // "CMD" or "TF"
+    double ExpiresAt = 0.0;
+    bool bUrgent = false;
+};
+
+struct FRiverfrontTaskForce
+{
+    int32 Slot = 0; // 1..9 Ctrl+Slot binding
+    FString Callsign;
+    FString MissionSummary;
+    FVector2D MissionAnchor = FVector2D::ZeroVector;
+    bool bHasMission = false;
+    bool bCustomNamed = false;
+    double NextCommanderEvalAt = 0.0;
+    double LastSupportThreatAt = -100.0;
+    double LastContactReportAt = -100.0;
+    int32 CommanderEvalCount = 0;
+    TSet<TWeakObjectPtr<const ARiverfrontUnit>> ReportedContacts;
+    TArray<TWeakObjectPtr<ARiverfrontUnit>> Members;
 };
 
 struct FRiverfrontShipment
@@ -412,7 +527,13 @@ public:
     FString GetMortarDetail() const;
     FString GetMortarStatus() const;
     bool GetMortarAimPoint(FVector& Point, double* OutRadius = nullptr) const;
+    const FRiverfrontMortarMission& GetMortarMission() const { return MortarMission; }
     bool HasFriendlyInMortarZone(FVector2D Point, double Radius) const;
+    const FRiverfrontOffMapArtyMission& GetOffMapArtyMission() const { return OffMapArtyMission; }
+    bool HasAvailableOffMapArty() const;
+    FString GetOffMapArtyStatus() const;
+    FVector2D GetMortarObserverPos() const;
+    FVector2D GetOffMapArtyObserverPos() const;
     const FString& GetMortarRadioCaption() const { return MortarRadioCaption; }
     const FString& GetApacheRadioCaption() const { return ApacheRadioCaption; }
     bool IsVoicePTTActive() const { return bVoicePTTActive; }
@@ -422,12 +543,25 @@ public:
     FVector2D GetCameraFocus2D() const { return Focus; }
     bool IsVoiceMovementOnly() const { return bVoiceMovementOnly; }
     bool IsMissionCommandInitiative() const { return bMissionCommandInitiative; }
+    bool IsDynamicVocalDialogueEnabled() const { return bDynamicVocalDialogue; }
     const FString& GetLiveRadioCaption() const { return LiveRadioCaption; }
     bool IsLiveRadioUrgent() const { return bLiveRadioUrgent; }
+    int32 GetTunedRadioChannelSlot() const { return TunedRadioChannelSlot; }
+    const FRiverfrontTaskForce* GetTunedRadioTaskForce() const;
+    FString GetTunedRadioChannelLabel() const;
+    const TArray<FRiverfrontRadioLogEntry>& GetRadioLog() const { return RadioLog; }
     const FString& GetVoiceBannerText() const { return VoiceBannerText; }
     bool IsVoiceBannerError() const { return bVoiceBannerError; }
     double GetVoiceBannerUntil() const { return VoiceBannerUntil; }
     const TArray<FRiverfrontVoiceMarker>& GetVoiceMarkers() const { return VoiceMarkers; }
+    const FRiverfrontTaskForce* FindActiveTaskForceForSelection() const;
+    const FRiverfrontTaskForce* FindTaskForceForUnit(const ARiverfrontUnit& Unit) const;
+    const FRiverfrontTaskForce* GetTaskForceBySlot(int32 Slot) const;
+    TArray<const FRiverfrontTaskForce*> GetActiveTaskForces() const;
+    TArray<ARiverfrontUnit*> GetTaskForceAliveMembers(const FRiverfrontTaskForce& TaskForce) const;
+    ARiverfrontUnit* GetTaskForceLeadUnit(const FRiverfrontTaskForce& TaskForce) const;
+    ARiverfrontUnit* FindSelectedInfantry() const;
+    ARiverfrontUnit* FindSelectedMortar() const;
     bool GetCursorGroundPoint(FVector2D& OutGround) const { return GetGroundPointAtCursor(OutGround); }
     bool GetActiveHoverGridBox(FBox2D& OutBox, bool& OutIsDragging) const;
     void TriggerCameraShake(const FVector& WorldPosCm, float Strength);
@@ -504,18 +638,33 @@ private:
     void ToggleMortarTargetedOrderMode();
     void ToggleSelectedMortarDeploy();
     ARiverfrontUnit* ResolveActiveMortar(const ARiverfrontUnit* Preferred = nullptr) const;
+    ARiverfrontUnit* ResolveSelectedArtilleryObserver() const;
+    ARiverfrontUnit* GetTaskForceCommanderUnit(const FRiverfrontTaskForce& TaskForce) const;
     bool RequestMortarFire(FVector2D Point, ERiverfrontMortarFireKind FireKind = ERiverfrontMortarFireKind::AreaFire,
-        ARiverfrontUnit* TargetUnit = nullptr, const ARiverfrontUnit* Requester = nullptr);
+        ARiverfrontUnit* TargetUnit = nullptr, const ARiverfrontUnit* Observer = nullptr,
+        int32 InitialPrecisionM = 50, const FString& AmmoType = TEXT("HE"), bool bFromAutonomy = false);
+    bool ConfirmMortarFireForEffect();
+    bool AdjustMortarMissionOT(int32 RightDelta100, int32 AddDelta100, const FString& RequesterLabel = TEXT("ACTUAL"));
+    bool AdjustMortarMissionPoint(FVector2D NewPoint, const FString& RequesterLabel = TEXT("ACTUAL"));
     void UpdateMortarMission(double Now);
     void CancelMortarMission();
     double LaunchMortarRound(ARiverfrontUnit& Mortar, FVector2D CenterPoint, double DispersionRadius,
         ARiverfrontUnit* TargetUnit, int32 TeamIndex, double Now, double MinSpreadM = 0.0);
     void OnMortarImpact(uint32 MissionId, const FVector& Impact, double Now);
+    bool RequestOffMapArtillery(FVector2D Point, const ARiverfrontUnit* Observer, const FString& RequesterLabel = TEXT("ACTUAL"),
+        int32 InitialPrecisionM = 50, const FString& AmmoType = TEXT("HE"), bool bFromAutonomy = false);
+    bool ConfirmOffMapArtilleryFireForEffect();
+    bool AdjustOffMapArtilleryOT(int32 RightDelta100, int32 AddDelta100, const FString& RequesterLabel = TEXT("ACTUAL"));
+    bool AdjustOffMapArtillery(FVector2D NewPoint, const FString& RequesterLabel = TEXT("ACTUAL"));
+    void CancelOffMapArtillery(bool bPlayRadio = true);
+    void UpdateOffMapArtillery(double Now);
+    double LaunchOffMapArtilleryRound(FVector2D CenterPoint, double DispersionRadius, double Now, double MinSpreadM = 0.0);
+    void OnOffMapArtilleryImpact(uint32 MissionId, const FVector& Impact, double Now);
     void LoadMortarRadio();
     int32 SelectNextMortarDialogue();
-    double QueueMortarRadioEvent(EMortarRadioEvent Event, int32 DialogueIndex, double Now);
+    double QueueMortarRadioEvent(EMortarRadioEvent Event, int32 DialogueIndex, double Now, bool bRedlegCallsign = false);
     void TickMortarRadio(double Now);
-    void ClearQueuedMortarRadio(double Now);
+    void ClearQueuedMortarRadio(double Now, TOptional<bool> OnlyRedleg = {});
     static void ConfigureNonSpatialRadioSound(USoundBase* Sound);
     bool PlayTacticalRadio2D(USoundBase* Sound, float Volume = 1.0f);
     void LoadApacheRadio();
@@ -528,14 +677,29 @@ private:
     FString BuildBattlefieldStateJson(double Now, const TCHAR* CmdName, const FString& ExtraJsonFields = FString()) const;
     void SendVoiceOrderResult(double Now, const FString& Unit, bool bOk, const FString& Grid,
         const FString& Spot, const FString& Intent, const FString& Reason, const FString& Transcript, bool bSkipReadback);
+    void SendUnitFieldReport(double Now, const ARiverfrontUnit& Unit, const TCHAR* Kind, const FString& Detail,
+        const FString& TargetGrid = FString(), int32 DistM = -1);
+    void SyncTunedRadioChannelFromSelection();
+    void SetTunedRadioChannelSlot(int32 NewSlot);
     void PollAndEmitTacticalTriggers(double Now);
     void TickVoiceCommands(double Now);
+    void TickTFSimTest(double Now);
     void BeginVoicePTT();
     void EndVoicePTT();
     void ToggleTacticalGridOverlay();
     void ToggleVoiceCommanderMode();
     void ToggleMissionCommandAutonomy();
+    void ToggleDynamicVocalDialogue();
     void ExecuteVoiceOrder(const FRiverfrontVoiceOrder& Order, double Now);
+    FRiverfrontTaskForce* FindTaskForceByCallsign(const FString& Query);
+    const FRiverfrontTaskForce* FindTaskForceByCallsign(const FString& Query) const;
+    FRiverfrontTaskForce* AssignTaskForceSlot(int32 Slot, const TArray<ARiverfrontUnit*>& Members,
+        const FString& OptionalCallsign = FString());
+    bool DisbandTaskForceSlot(int32 Slot);
+    void UpdateTaskForceCohesionSpeeds(double Now);
+    void SendTaskForceCommandEvent(double Now, const FRiverfrontTaskForce& TaskForce, const FString& IntentCmd,
+        const FString& GridLabel, const FString& TargetCallsign = FString());
+    bool HandleTaskForceHudClick(FVector2D Mouse, int32 ViewWidth, int32 ViewHeight);
     void RunMortarCapture();
     void RunMortarRadioCapture();
     void TickCombat();
@@ -826,6 +990,7 @@ private:
     float MeleeCinematicBlend = 0.0f;
     double LastMeleeSlowMoCueAt = -10.0;
     FRiverfrontMortarMission MortarMission;
+    FRiverfrontOffMapArtyMission OffMapArtyMission;
     TArray<FRiverfrontQueuedRadio> MortarRadioQueue;
     int32 LastMortarDialogue = INDEX_NONE;
     FString MortarRadioCaption;
@@ -843,6 +1008,8 @@ private:
     FString LiveRadioCaption;
     double LiveRadioCaptionUntil = 0.0;
     bool bLiveRadioUrgent = false;
+    int32 TunedRadioChannelSlot = 0; // 0 = CMD NET only; 1..9 = tuned into Task Force internal tactical net
+    TArray<FRiverfrontRadioLogEntry> RadioLog;
     double LastVoiceHeartbeatAt = -100.0;
     double NextVoicePingAt = 0.0;
     double NextVoiceStateSyncAt = 0.0;
@@ -851,16 +1018,25 @@ private:
     ERiverfrontGridOverlayMode GridOverlayMode = ERiverfrontGridOverlayMode::MajorOnly;
     bool bVoiceMovementOnly = false;
     bool bMissionCommandInitiative = true;
+    bool bDynamicVocalDialogue = false;
+    bool bDynamicDialogueSyncedToDaemon = false;
     TMap<TWeakObjectPtr<const ARiverfrontUnit>, bool> LastTriggerPinned;
     TMap<TWeakObjectPtr<const ARiverfrontUnit>, int32> LastTriggerWia;
     TMap<TWeakObjectPtr<const ARiverfrontUnit>, bool> LastTriggerPendingDef;
     TSet<TWeakObjectPtr<const ARiverfrontUnit>> LastTriggerHeavySpotted;
+    TMap<TWeakObjectPtr<const ARiverfrontUnit>, bool> LastTriggerSupportThreat;
+    TMap<TWeakObjectPtr<const ARiverfrontUnit>, EMortarDeployState> LastTriggerMortarDeploy;
+    TMap<TWeakObjectPtr<const ARiverfrontUnit>, bool> LastTriggerMortarMoving;
     bool bHoverBoxDragArmed = false;
     FVector2D GridDragStartGround = FVector2D::ZeroVector;
     FVector2D GridDragCurrentGround = FVector2D::ZeroVector;
     FBox2D PinnedHoverGridBox = FBox2D(ForceInit);
     bool bHasPinnedHoverGridBox = false;
     uint32 NextMortarMissionId = 0;
+    uint32 NextOffMapArtyMissionId = 0;
+    uint32 LastTriggerArtyAdjustMissionId = 0;
+    uint32 LastTriggerArtySpotMissionId = 0;
+    uint32 LastTriggerMortarSpotMissionId = 0;
     int32 MortarAmmo = RiverfrontMortarDefaultAmmo;
     double MortarNextRequestAt = 0.0;
     TWeakObjectPtr<ARiverfrontUnit> SpeakingSquad;
@@ -913,6 +1089,10 @@ private:
     bool bCaptureRescueProof = false;
     bool bCaptureCASQRFProof = false;
     bool bCaptureTerrainProof = false;
+    bool bTFSimTest = false;
+    int32 TFSimPhase = 0;
+    double TFSimStartAt = 0.0;
+    double TFSimNextStatAt = 0.0;
     bool bCaptureTacticalShowcase = false;
     bool bCapturePerfBench = false;
     TArray<double> PerfBenchSamplesMs;
@@ -938,7 +1118,7 @@ private:
     double LastObservationAt = -1;
     bool bFogOfWarEnabled = true;
     TMap<TWeakObjectPtr<const ARiverfrontUnit>, FRiverfrontIntelContact> EnemyIntel;
-    TArray<TWeakObjectPtr<ARiverfrontUnit>> ControlGroups[9];
+    FRiverfrontTaskForce TaskForces[9];
     int32 LastRecalledControlGroup = INDEX_NONE;
     double LastControlGroupRecallAt = -10.0;
     bool bHudCollapsed = false;
@@ -980,13 +1160,22 @@ private:
     void DrawSandboxControls(const ARiverfrontController& Controller);
     void DrawShotEffects(const ARiverfrontController& Controller);
     void EnsureUnitIconsLoaded();
+    void EnsureHudThemeLoaded();
     UTexture2D* ResolveUnitIcon(const ARiverfrontUnit& Unit) const;
+    UTexture2D* ResolveHudTexture(FName Key) const;
+    void DrawMilitaryPanel(float X, float Y, float W, float H, const FLinearColor& AccentColor, float Sf);
+    void DrawMilitaryButton(const FBox2D& Bounds, FName IconKey, const FString& Label, const FString& Hotkey,
+        bool bActive, bool bEnabled, bool bHovered, const FLinearColor& ActiveTint, float Sf, float ProgressFill = -1.0f);
     void DrawUnitIconBadge(const ARiverfrontUnit& Unit, FVector2D Center, float Size, bool bSelected, bool bAttackTarget, float PulseTime);
     void Text(const FString& Value, FVector2D Point, FLinearColor Color, float Scale, bool bCentered = false);
 
     UPROPERTY()
     TMap<FName, TObjectPtr<UTexture2D>> UnitIconTextures;
     bool bUnitIconsLoaded = false;
+
+    UPROPERTY()
+    TMap<FName, TObjectPtr<UTexture2D>> HudThemeTextures;
+    bool bHudThemeLoaded = false;
 };
 
 UCLASS()

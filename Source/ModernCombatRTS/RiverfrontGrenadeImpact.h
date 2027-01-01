@@ -28,7 +28,8 @@ enum class ERiverfrontImpactStyle : uint8
     HydraImpact,
     TechnicalFireball,
     GlassShatter,
-    Mortar81mm
+    Mortar81mm,
+    Artillery155mm
 };
 
 // Presentation only. Impact location and damage are resolved by the controller.

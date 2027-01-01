@@ -57,29 +57,69 @@ enum class ERiverfrontVoiceAction : uint8
     Posture,
     MortarArea,
     MortarTargeted,
+    MortarFireForEffect, // Proceed with FFE on Redleg spotting target (no adjustment)
+    MortarAdjust,        // OT-line Left/Right/Add/Drop (in 100s) or grid adjustment for Redleg
     MortarDeploy,
     MortarUndeploy,
-    Batch,        // Multi-unit coordinated orders (commander compound order or autonomous Squad Cortex)
-    RadioCaption, // Synchronized live AI radio speaker + caption bar
-    Status        // Heartbeat / mic / error feedback from daemon
+    ArtilleryFire,       // Off-map 155mm heavy artillery ("Steel Rain") — 2 spotting -> adjust/FFE -> 6 + 6 barrages
+    ArtilleryFireForEffect, // Proceed with FFE on Steel Rain spotting target (no adjustment)
+    ArtilleryAdjust,     // OT-line Left/Right/Add/Drop (in 100s) or grid correction for Steel Rain
+    ArtilleryCancel,     // Check fire / abort off-map artillery mission
+    FormTaskForce,       // Create/rename a named Task Force bound to a Ctrl+1..9 slot
+    DisbandTaskForce,    // Dissolve a named Task Force
+    Batch,               // Multi-unit coordinated orders (commander compound/task-force order or Squad Cortex)
+    RadioCaption,        // Synchronized live AI radio speaker + caption bar
+    Status               // Heartbeat / mic / error feedback from daemon
+};
+
+enum class ERiverfrontTargetPriority : uint8
+{
+    Any,
+    Heavy,
+    Infantry,
+    Sniper
+};
+
+struct FRiverfrontTacticalConstraints
+{
+    double LeashRadiusM = 28.0;     // Max local LOS/flank micro-shift radius around OrderedHoldAnchor (0 = strict hold)
+    double PullbackThreatM = 0.0;   // If >0 and known hostile closes inside this radius, auto-peel back at 0ms GPU cost
+    bool bAllowLocalFlank = true;   // Authorizes local angle-seeking / flanking micro-shifts within LeashRadiusM
+    bool bAllowAutoOrdnance = true; // Authorizes autonomous M18 smoke, M67 frag, and M136 AT4 use
+    ERiverfrontTargetPriority TargetPriority = ERiverfrontTargetPriority::Any;
+    FString DoctrineName;           // Compact doctrine tag (e.g. "overwatch", "flank_free", "fix_suppress", "hold_strict")
 };
 
 struct FRiverfrontVoiceOrder
 {
     ERiverfrontVoiceAction Action = ERiverfrontVoiceAction::Unknown;
     ERiverfrontGridFeature Feature = ERiverfrontGridFeature::None;
-    FString Callsign;       // Empty = currently selected unit(s); "ALL" = all allied ground squads
-    FString GridRaw;        // Normalized 4-digit ("1412") or 6-digit ("143128") string
-    FString PostureName;    // Optional posture ("defensive", "tactical", "aggressive", "stealth")
-    FString Transcript;     // Raw STT transcript for HUD banner
-    FString ErrorMessage;   // Non-empty if daemon reported mic/STT error or unrecognized order
-    FString RadioCaption;   // Spoken radio caption for live AI radio subtitle bar
+    FString Callsign;          // Empty = currently selected unit(s); "ALL" = all allied ground squads; or Task Force callsign
+    FString GridRaw;           // Normalized 4-digit ("1412") or 6-digit ("143128") string
+    FString PostureName;       // Optional posture ("defensive", "tactical", "aggressive", "stealth")
+    FString MissionSummary;    // Optional concise mission label for Task Force HUD & follow-up triggers
+    FString TaskForceCallsign; // Optional Task Force owning this batch/order (e.g. "DELTA 4")
+    int32 TaskForceSlot = 0;   // Optional 1..9 slot for FormTaskForce / DisbandTaskForce
+    TArray<FString> MemberCallsigns; // Optional explicit member callsigns for FormTaskForce ("ALPHA 1", "MORTAR 1")
+    FString Transcript;        // Raw STT transcript for HUD banner
+    FString ErrorMessage;      // Non-empty if daemon reported mic/STT error or unrecognized order
+    FString RadioCaption;      // Spoken radio caption for live AI radio subtitle bar
+    FString RadioChannel;      // Optional Task Force radio channel owning this transmission (e.g. "DELTA 1", empty = CMD NET)
+    FString RadioNetTag;       // Optional net badge ("CMD" or "TF")
+    FString AmmoType = TEXT("HE"); // Artillery shell type (default HE)
+    int32 ShiftRight100 = 0;   // Signed OT lateral adjustment in 100-unit steps (+Right, -Left); 100 = 1 minor grid (5m)
+    int32 ShiftAdd100 = 0;     // Signed OT range adjustment in 100-unit steps (+Add, -Drop); 100 = 1 minor grid (5m)
+    bool bHasOTShift = false;
     double RadioDuration = 5.5;
-    int32 PrecisionM = 0;   // 50 for 4-digit major square, 5 for 6-digit minor square
+    int32 PrecisionM = 0;      // 50 for 4-digit major square, 5 for 6-digit minor square
     bool bHasGrid = false;
     bool bRadioUrgent = false;
     bool bSkipReadback = false;
     bool bFromAutonomy = false;
+    bool bHasDynamicDialogue = false;
+    bool bDynamicDialogue = false;
+    bool bHasConstraints = false;
+    FRiverfrontTacticalConstraints Constraints;
     TArray<FRiverfrontVoiceOrder> BatchOrders;
 };
 
@@ -140,6 +180,15 @@ inline const TCHAR* FeatureLabel(ERiverfrontGridFeature Feature)
     case ERiverfrontGridFeature::Cover:      return TEXT("COVER");
     default:                                 return TEXT("OPTIMAL COVER");
     }
+}
+
+inline ERiverfrontTargetPriority ParseTargetPriorityName(const FString& Name)
+{
+    const FString Lower = Name.TrimStartAndEnd().ToLower();
+    if (Lower == TEXT("heavy") || Lower == TEXT("armor") || Lower == TEXT("hvt")) return ERiverfrontTargetPriority::Heavy;
+    if (Lower == TEXT("infantry") || Lower == TEXT("troops")) return ERiverfrontTargetPriority::Infantry;
+    if (Lower == TEXT("sniper")) return ERiverfrontTargetPriority::Sniper;
+    return ERiverfrontTargetPriority::Any;
 }
 
 inline ERiverfrontGridFeature ParseGridFeatureName(const FString& Name)
@@ -233,6 +282,25 @@ inline bool GridToWorld(const FString& RawGrid, const FBox2D& Bounds, FVector2D&
     return GridToBoundsAndCenter(RawGrid, Bounds, UnusedCell, OutWorldPos, OutPrecisionM);
 }
 
+inline FVector2D ApplyObserverTargetCorrection(
+    FVector2D ObserverPos, FVector2D ReferenceTargetPos,
+    int32 RightDelta100, int32 AddDelta100, const FBox2D& PlayableBounds)
+{
+    FVector2D Forward = (ReferenceTargetPos - ObserverPos).GetSafeNormal();
+    if (Forward.IsNearlyZero())
+    {
+        Forward = FVector2D(1.0, 0.0);
+    }
+    // Unreal Engine Z-up left-handed coordinates: +90 deg CW around +Z is the observer's Right = (-Forward.Y, Forward.X)
+    const FVector2D Right(-Forward.Y, Forward.X);
+    const double LateralM = (static_cast<double>(RightDelta100) / 100.0) * RiverfrontGridMinorSizeM;
+    const double RangeM = (static_cast<double>(AddDelta100) / 100.0) * RiverfrontGridMinorSizeM;
+    FVector2D Adjusted = ReferenceTargetPos + Right * LateralM + Forward * RangeM;
+    Adjusted.X = FMath::Clamp(Adjusted.X, PlayableBounds.Min.X + 1.0, PlayableBounds.Max.X - 1.0);
+    Adjusted.Y = FMath::Clamp(Adjusted.Y, PlayableBounds.Min.Y + 1.0, PlayableBounds.Max.Y - 1.0);
+    return Adjusted;
+}
+
 inline FBox2D SnapBoxToMinorGrid(FVector2D PointA, FVector2D PointB, const FBox2D& PlayableBounds)
 {
     const FVector2D RawMin(FMath::Min(PointA.X, PointB.X), FMath::Min(PointA.Y, PointB.Y));
@@ -248,6 +316,17 @@ inline FBox2D SnapBoxToMinorGrid(FVector2D PointA, FVector2D PointB, const FBox2
         FMath::Clamp(PlayableBounds.Min.X + MaxIx * RiverfrontGridMinorSizeM, SnappedMin.X + RiverfrontGridMinorSizeM, PlayableBounds.Max.X),
         FMath::Clamp(PlayableBounds.Min.Y + MaxIy * RiverfrontGridMinorSizeM, SnappedMin.Y + RiverfrontGridMinorSizeM, PlayableBounds.Max.Y));
     return FBox2D(SnappedMin, SnappedMax);
+}
+
+inline FString DefaultTaskForceCallsign(int32 Slot)
+{
+    static const TCHAR* Defaults[9] = {
+        TEXT("DELTA 1"), TEXT("ECHO 2"), TEXT("FOXTROT 3"),
+        TEXT("DELTA 4"), TEXT("GOLF 5"), TEXT("HOTEL 6"),
+        TEXT("KILO 7"), TEXT("LIMA 8"), TEXT("SIERRA 9")
+    };
+    const int32 Idx = FMath::Clamp(Slot - 1, 0, 8);
+    return FString(Defaults[Idx]);
 }
 
 inline ERiverfrontVoiceAction ParseVoiceActionName(const FString& Name)
@@ -266,8 +345,16 @@ inline ERiverfrontVoiceAction ParseVoiceActionName(const FString& Name)
     if (Lower == TEXT("posture")) return ERiverfrontVoiceAction::Posture;
     if (Lower == TEXT("mortar_area")) return ERiverfrontVoiceAction::MortarArea;
     if (Lower == TEXT("mortar_targeted")) return ERiverfrontVoiceAction::MortarTargeted;
+    if (Lower == TEXT("mortar_ffe") || Lower == TEXT("mortar_fire_for_effect")) return ERiverfrontVoiceAction::MortarFireForEffect;
+    if (Lower == TEXT("mortar_adjust")) return ERiverfrontVoiceAction::MortarAdjust;
     if (Lower == TEXT("mortar_deploy")) return ERiverfrontVoiceAction::MortarDeploy;
     if (Lower == TEXT("mortar_undeploy")) return ERiverfrontVoiceAction::MortarUndeploy;
+    if (Lower == TEXT("artillery_fire")) return ERiverfrontVoiceAction::ArtilleryFire;
+    if (Lower == TEXT("artillery_ffe") || Lower == TEXT("artillery_fire_for_effect")) return ERiverfrontVoiceAction::ArtilleryFireForEffect;
+    if (Lower == TEXT("artillery_adjust")) return ERiverfrontVoiceAction::ArtilleryAdjust;
+    if (Lower == TEXT("artillery_cancel")) return ERiverfrontVoiceAction::ArtilleryCancel;
+    if (Lower == TEXT("form_task_force")) return ERiverfrontVoiceAction::FormTaskForce;
+    if (Lower == TEXT("disband_task_force")) return ERiverfrontVoiceAction::DisbandTaskForce;
     if (Lower == TEXT("batch")) return ERiverfrontVoiceAction::Batch;
     if (Lower == TEXT("radio_caption")) return ERiverfrontVoiceAction::RadioCaption;
     if (Lower == TEXT("status")) return ERiverfrontVoiceAction::Status;
@@ -297,9 +384,84 @@ inline void ParseVoiceOrderObject(const TSharedPtr<FJsonObject>& Obj, FRiverfron
         OutOrder.Feature = ParseGridFeatureName(FeatureStr);
     }
     Obj->TryGetStringField(TEXT("posture"), OutOrder.PostureName);
+    Obj->TryGetStringField(TEXT("mission"), OutOrder.MissionSummary);
+    Obj->TryGetStringField(TEXT("task_force"), OutOrder.TaskForceCallsign);
+    OutOrder.TaskForceCallsign.TrimStartAndEndInline();
+    int32 SlotNum = 0;
+    if (Obj->TryGetNumberField(TEXT("slot"), SlotNum))
+    {
+        OutOrder.TaskForceSlot = FMath::Clamp(SlotNum, 0, 9);
+    }
+    const TArray<TSharedPtr<FJsonValue>>* MembersArr = nullptr;
+    if (Obj->TryGetArrayField(TEXT("members"), MembersArr) && MembersArr)
+    {
+        for (const TSharedPtr<FJsonValue>& Val : *MembersArr)
+        {
+            FString MStr;
+            if (Val.IsValid() && Val->TryGetString(MStr) && !MStr.TrimStartAndEnd().IsEmpty())
+            {
+                OutOrder.MemberCallsigns.Add(MStr.TrimStartAndEnd());
+            }
+        }
+    }
     Obj->TryGetStringField(TEXT("transcript"), OutOrder.Transcript);
     Obj->TryGetStringField(TEXT("error"), OutOrder.ErrorMessage);
     Obj->TryGetStringField(TEXT("caption"), OutOrder.RadioCaption);
+    Obj->TryGetStringField(TEXT("channel"), OutOrder.RadioChannel);
+    OutOrder.RadioChannel.TrimStartAndEndInline();
+    Obj->TryGetStringField(TEXT("net"), OutOrder.RadioNetTag);
+    OutOrder.RadioNetTag.TrimStartAndEndInline();
+    FString DoctrineStr;
+    if (Obj->TryGetStringField(TEXT("doctrine"), DoctrineStr) && !DoctrineStr.TrimStartAndEnd().IsEmpty())
+    {
+        OutOrder.Constraints.DoctrineName = DoctrineStr.TrimStartAndEnd().ToLower();
+        OutOrder.bHasConstraints = true;
+    }
+    double LeashM = 0.0;
+    if (Obj->TryGetNumberField(TEXT("leash_m"), LeashM) && FMath::IsFinite(LeashM))
+    {
+        OutOrder.Constraints.LeashRadiusM = FMath::Clamp(LeashM, 0.0, 65.0);
+        OutOrder.bHasConstraints = true;
+    }
+    double PullbackM = 0.0;
+    if (Obj->TryGetNumberField(TEXT("pullback_m"), PullbackM) && FMath::IsFinite(PullbackM))
+    {
+        OutOrder.Constraints.PullbackThreatM = FMath::Clamp(PullbackM, 0.0, 180.0);
+        OutOrder.bHasConstraints = true;
+    }
+    bool bAllowFlank = true;
+    if (Obj->TryGetBoolField(TEXT("allow_flank"), bAllowFlank))
+    {
+        OutOrder.Constraints.bAllowLocalFlank = bAllowFlank;
+        OutOrder.bHasConstraints = true;
+    }
+    bool bAllowOrd = true;
+    if (Obj->TryGetBoolField(TEXT("allow_ordnance"), bAllowOrd))
+    {
+        OutOrder.Constraints.bAllowAutoOrdnance = bAllowOrd;
+        OutOrder.bHasConstraints = true;
+    }
+    FString PrioStr;
+    if (Obj->TryGetStringField(TEXT("priority"), PrioStr) && !PrioStr.TrimStartAndEnd().IsEmpty())
+    {
+        OutOrder.Constraints.TargetPriority = ParseTargetPriorityName(PrioStr);
+        OutOrder.bHasConstraints = true;
+    }
+    FString AmmoStr;
+    if (Obj->TryGetStringField(TEXT("ammo"), AmmoStr) && !AmmoStr.TrimStartAndEnd().IsEmpty())
+    {
+        OutOrder.AmmoType = AmmoStr.TrimStartAndEnd().ToUpper();
+    }
+    int32 ShiftR = 0;
+    int32 ShiftA = 0;
+    const bool bGotR = Obj->TryGetNumberField(TEXT("shift_right"), ShiftR);
+    const bool bGotA = Obj->TryGetNumberField(TEXT("shift_add"), ShiftA);
+    if (bGotR || bGotA)
+    {
+        OutOrder.ShiftRight100 = ShiftR;
+        OutOrder.ShiftAdd100 = ShiftA;
+        OutOrder.bHasOTShift = (ShiftR != 0 || ShiftA != 0);
+    }
     double Dur = 5.5;
     if (Obj->TryGetNumberField(TEXT("duration"), Dur))
     {
@@ -307,6 +469,12 @@ inline void ParseVoiceOrderObject(const TSharedPtr<FJsonObject>& Obj, FRiverfron
     }
     Obj->TryGetBoolField(TEXT("urgent"), OutOrder.bRadioUrgent);
     Obj->TryGetBoolField(TEXT("skip_readback"), OutOrder.bSkipReadback);
+    bool bDynDlg = false;
+    if (Obj->TryGetBoolField(TEXT("dynamic_dialogue"), bDynDlg))
+    {
+        OutOrder.bHasDynamicDialogue = true;
+        OutOrder.bDynamicDialogue = bDynDlg;
+    }
     FString SourceStr;
     if (Obj->TryGetStringField(TEXT("source"), SourceStr))
     {
@@ -342,6 +510,7 @@ inline bool ParseVoiceCommandJson(const FString& JsonText, FRiverfrontVoiceOrder
                 ParseVoiceOrderObject(ChildObj, Child);
                 Child.bFromAutonomy = OutOrder.bFromAutonomy;
                 Child.bSkipReadback = OutOrder.bSkipReadback;
+                if (Child.TaskForceCallsign.IsEmpty()) Child.TaskForceCallsign = OutOrder.TaskForceCallsign;
                 if (Child.Transcript.IsEmpty()) Child.Transcript = OutOrder.Transcript;
                 if (Child.Action != ERiverfrontVoiceAction::Unknown && Child.Action != ERiverfrontVoiceAction::Batch)
                 {

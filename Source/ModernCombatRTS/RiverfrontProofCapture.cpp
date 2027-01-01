@@ -1316,9 +1316,10 @@ void ARiverfrontController::RunTacticalShowcaseCapture(float DeltaSeconds)
         if (Alpha)
         {
             SetSingleSelection(Alpha);
-            ControlGroups[0].Reset();
-            ControlGroups[0].Add(Alpha);
-            if (Bravo) ControlGroups[0].Add(Bravo);
+            TArray<ARiverfrontUnit*> Group0;
+            Group0.Add(Alpha);
+            if (Bravo) Group0.Add(Bravo);
+            AssignTaskForceSlot(1, Group0);
             Alpha->OrderMove(FVector2D(-34.0, -14.0));
             Alpha->QueueMove(FVector2D(-18.0, -10.0));
             Alpha->QueueMove(FVector2D(-4.0, -14.0));

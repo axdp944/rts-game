@@ -2381,7 +2381,8 @@ void ARiverfrontController::ResolveGrenadeImpacts(double Now)
     }
 
     TArray<TPair<uint32, FVector>, TInlineAllocator<4>> MortarImpacts;
-    PendingGrenades.RemoveAll([this, Now, &MortarImpacts](const FRiverfrontPendingGrenade& Grenade)
+    TArray<TPair<uint32, FVector>, TInlineAllocator<4>> HeavyArtyImpacts;
+    PendingGrenades.RemoveAll([this, Now, &MortarImpacts, &HeavyArtyImpacts](const FRiverfrontPendingGrenade& Grenade)
     {
         if (Now < Grenade.ArrivesAt)
         {
@@ -2678,12 +2679,93 @@ void ARiverfrontController::ResolveGrenadeImpacts(double Now)
         if (ARiverfrontGrenadeImpact* ImpactActor = GetWorld()->SpawnActorDeferred<ARiverfrontGrenadeImpact>(
                 ARiverfrontGrenadeImpact::StaticClass(), FTransform(Grenade.Impact)))
         {
-            ImpactActor->SetStyle(Grenade.Kind == ERiverfrontShotKind::Mortar
-                ? ERiverfrontImpactStyle::Mortar81mm : ERiverfrontImpactStyle::Grenade40mm);
+            const ERiverfrontImpactStyle Style = (Grenade.Kind == ERiverfrontShotKind::HeavyArtillery)
+                ? ERiverfrontImpactStyle::Artillery155mm
+                : (Grenade.Kind == ERiverfrontShotKind::Mortar
+                    ? ERiverfrontImpactStyle::Mortar81mm : ERiverfrontImpactStyle::Grenade40mm);
+            ImpactActor->SetStyle(Style);
             UGameplayStatics::FinishSpawningActor(ImpactActor, FTransform(Grenade.Impact));
         }
         ARiverfrontUnit* Target = Grenade.Target.Get();
         const FVector2D GroundImpact2D(Grenade.Impact.X / 100.0, Grenade.Impact.Y / 100.0);
+        if (Grenade.Kind == ERiverfrontShotKind::HeavyArtillery)
+        {
+            // Colossal 155 mm off-map artillery impact ("Steel Rain"): layered deep sub-bass boom, huge crater, earth-shaking blast!
+            USoundBase* DeepCue = nullptr;
+            if (!MortarImpactSounds.IsEmpty())
+            {
+                LastMortarImpact = (LastMortarImpact + 1) % MortarImpactSounds.Num();
+                DeepCue = MortarImpactSounds[LastMortarImpact];
+                if (DeepCue)
+                {
+                    UGameplayStatics::PlaySoundAtLocation(this, DeepCue, Grenade.Impact, 1.48f, FMath::FRandRange(0.64f, 0.72f), 0.0f, WeaponAttenuation);
+                }
+            }
+            const TArray<TObjectPtr<USoundBase>>& SecondaryBank = !VehicleCookoffSounds.IsEmpty() ? VehicleCookoffSounds : AT4ImpactSounds;
+            if (!SecondaryBank.IsEmpty())
+            {
+                const int32 SecIdx = FMath::RandHelper(SecondaryBank.Num());
+                if (USoundBase* SecCue = SecondaryBank[SecIdx])
+                {
+                    UGameplayStatics::PlaySoundAtLocation(this, SecCue, Grenade.Impact, 1.15f, FMath::FRandRange(0.70f, 0.80f), 0.0f, WeaponAttenuation);
+                }
+            }
+            if (Environment)
+            {
+                Environment->AddBlastCrater(GroundImpact2D, 6.80f);
+                Environment->ApplyCoverExplosionDamage(GroundImpact2D, 6.50f, 4);
+            }
+            TriggerCameraShake(Grenade.Impact, 2.35f);
+            int32 Affected = 0;
+            bool bHitFriendlyAllied = false;
+            if (!bEncounterEnded)
+            {
+                for (ARiverfrontUnit* Unit : Units)
+                {
+                    if (!Unit->IsAlive() || Unit->IsEmbarked() || Unit->IsAircraft())
+                    {
+                        continue;
+                    }
+                    const double CenterDist = FVector2D::Distance(Unit->GetGroundPosition(), GroundImpact2D);
+                    const double SoldierDist = Unit->IsInfantry() ? Unit->NearestLivingSoldierDistanceM(GroundImpact2D) : CenterDist;
+                    const double EffectiveDist = FMath::Min(CenterDist, SoldierDist + 0.75);
+                    if (Unit->IsInfantry() && EffectiveDist <= RiverfrontOffMapArtyAreaSuppressRadius)
+                    {
+                        if (EffectiveDist <= RiverfrontOffMapArtyHeavySuppressRadius)
+                        {
+                            Unit->ApplyHeavySuppression(Now, 8.5);
+                        }
+                        else
+                        {
+                            Unit->ApplySuppression(Now, 7.2);
+                        }
+                    }
+                    if (EffectiveDist <= RiverfrontOffMapArtyEffectRadius)
+                    {
+                        const double Falloff = FMath::Clamp(1.0 - EffectiveDist / (RiverfrontOffMapArtyEffectRadius * 1.25), 0.45, 1.0);
+                        int32 BlastDmg = FMath::Max(28, FMath::RoundToInt(Grenade.Damage * Falloff));
+                        if (Unit->IsVehicle() && !Unit->IsHumvee() && !Unit->IsTechnical())
+                        {
+                            BlastDmg = FMath::Max(22, FMath::RoundToInt(BlastDmg * 0.72));
+                        }
+                        if (Unit->GetSide() == ERiverfrontSide::Allied)
+                        {
+                            bHitFriendlyAllied = true;
+                        }
+                        ApplyCombatDamage(*Unit, Attacker, BlastDmg, true, ERiverfrontDamageClass::HeavyAntiArmor);
+                        ++Affected;
+                    }
+                }
+            }
+            if (bHitFriendlyAllied)
+            {
+                Notice = TEXT("DANGER CLOSE! Friendly unit caught in 155mm Steel Rain blast!");
+            }
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_OFFMAP_ARTY_IMPACT mission=%u affected=%d time=%.3f x=%.1f y=%.1f cue=%s"),
+                Grenade.MortarMissionId, Affected, Now, GroundImpact2D.X, GroundImpact2D.Y, *GetNameSafe(DeepCue));
+            HeavyArtyImpacts.Emplace(Grenade.MortarMissionId, Grenade.Impact);
+            return true;
+        }
         if (Grenade.Kind == ERiverfrontShotKind::Mortar)
         {
             USoundBase* Cue = PlaySpatialTake(MortarImpactSounds, LastMortarImpact, Grenade.Impact, 1.15f, WeaponAttenuation);
@@ -2822,6 +2904,10 @@ void ARiverfrontController::ResolveGrenadeImpacts(double Now)
     for (const TPair<uint32, FVector>& ImpactPair : MortarImpacts)
     {
         OnMortarImpact(ImpactPair.Key, ImpactPair.Value, Now);
+    }
+    for (const TPair<uint32, FVector>& ImpactPair : HeavyArtyImpacts)
+    {
+        OnOffMapArtilleryImpact(ImpactPair.Key, ImpactPair.Value, Now);
     }
 }
 

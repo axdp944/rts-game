@@ -19,6 +19,18 @@ int32 ARiverfrontController::GetActiveCount(ERiverfrontSide Side) const
 void ARiverfrontController::IssueAttack(ARiverfrontUnit& Target)
 {
     PruneInvalidSelections();
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    if (Environment && IsVoiceDaemonConnected(Now))
+    {
+        if (const FRiverfrontTaskForce* TF = FindActiveTaskForceForSelection())
+        {
+            const FString GridLbl = RiverfrontGrid::WorldToGrid4(Target.GetGroundPosition(), Environment->GetPlayableBounds());
+            SendTaskForceCommandEvent(Now, *TF, TEXT("attack"), GridLbl, Target.GetCallsign());
+            Notice = FString::Printf(TEXT("TASK FORCE %s // AI coordinating attack on %s (AB %s)..."),
+                *TF->Callsign, *Target.GetCallsign(), *GridLbl);
+            return;
+        }
+    }
     bool bAnyOrdered = false;
     for (ARiverfrontUnit* Unit : SelectedUnits)
     {
@@ -91,7 +103,7 @@ void ARiverfrontController::StopSelected()
 
 void ARiverfrontController::UnloadTransport()
 {
-    if (!bOperational && Selected && Selected->IsMortar())
+    if (!bOperational && FindSelectedMortar() != nullptr)
     {
         ToggleSelectedMortarDeploy();
         return;
@@ -395,6 +407,30 @@ ARiverfrontUnit* ARiverfrontController::FindGuardTarget(const ARiverfrontUnit& U
         {
             Score += OtherSameSideSquads * 9.0 + InFlight40mm * 6.0;
             Score += FMath::FRandRange(0.0f, 3.0f);
+        }
+
+        // Honor doctrine target-priority constraints (0 ms GPU cost target focus)
+        const ERiverfrontTargetPriority Prio = Unit.GetTacticalConstraints().TargetPriority;
+        if (Prio == ERiverfrontTargetPriority::Heavy)
+        {
+            if (Candidate->IsDShK() || Candidate->IsTechnical() || (Candidate->IsVehicle() && !Candidate->IsAircraft()) || Candidate->IsSniperTeam())
+            {
+                Score -= 55.0;
+            }
+        }
+        else if (Prio == ERiverfrontTargetPriority::Sniper)
+        {
+            if (Candidate->IsSniperTeam())
+            {
+                Score -= 65.0;
+            }
+        }
+        else if (Prio == ERiverfrontTargetPriority::Infantry)
+        {
+            if (Candidate->IsInfantry() && !Candidate->IsSniperTeam())
+            {
+                Score -= 35.0;
+            }
         }
 
         if (Score < BestScore)
@@ -1062,6 +1098,55 @@ void ARiverfrontController::TickAutonomousAlliedSOPs(double Now)
             continue;
         }
         Sq->SetNextAutoSOPCheckAt(Now + FMath::FRandRange(1.4f, 2.2f));
+
+        const FRiverfrontTacticalConstraints& SqConstraints = Sq->GetTacticalConstraints();
+        if (!SqConstraints.bAllowAutoOrdnance)
+        {
+            continue; // Strict hold / conserve-ordnance doctrine — do not auto-spend smoke, frags, or AT4!
+        }
+
+        // 1b. Autonomous suppression/pinned smoke screen (0 ms GPU micro-autonomy inside allowed constraints!)
+        if (!Sq->IsSniperTeam() && !Sq->IsMoving() && !Sq->IsBounding() && !Sq->IsAnySoldierInMelee()
+            && !Sq->IsPreparingSmokeGrenade() && (Sq->IsPinned(Now) || Sq->GetSuppressionPressure() >= 0.72f)
+            && Sq->CanThrowSmokeGrenadeNow(Now))
+        {
+            ARiverfrontUnit* Shooter = Sq->GetEffectiveEngagementTarget();
+            if (!Shooter || !Shooter->IsAlive())
+            {
+                double BestD = 185.0;
+                for (ARiverfrontUnit* U : Units)
+                {
+                    if (U && U->IsAlive() && !U->IsEmbarked() && Sq->IsOpponent(*U) && !U->IsAircraft() && PersonallySpots(*Sq, *U))
+                    {
+                        const double D = FVector2D::Distance(Sq->GetGroundPosition(), U->GetGroundPosition());
+                        if (D >= 24.0 && D < BestD) { BestD = D; Shooter = U; }
+                    }
+                }
+            }
+            if (Shooter && Environment)
+            {
+                const FVector2D SqPos = Sq->GetGroundPosition();
+                const FVector2D EnemyPos = Shooter->GetGroundPosition();
+                const double Dist = FVector2D::Distance(SqPos, EnemyPos);
+                if (Dist >= 24.0 && Dist <= 190.0 && !Environment->IsLineBlockedBySmoke(SqPos, EnemyPos))
+                {
+                    const FVector2D ToThreat = (EnemyPos - SqPos).GetSafeNormal();
+                    const double SmokeDist = FMath::Clamp(Dist * 0.42, 11.0, 22.0);
+                    const FVector2D SmokePt = SqPos + ToThreat * SmokeDist;
+                    FString Unused;
+                    if (Sq->OrderThrowSmokeGrenade(SmokePt, Now, Unused, true))
+                    {
+                        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_AUTO_SUPPRESS_SMOKE squad=%s target=%s dist=%.0fm"),
+                            *Sq->GetCallsign(), *Shooter->GetCallsign(), Dist);
+                        SendUnitFieldReport(Now, *Sq, TEXT("auto_smoke"),
+                            FString::Printf(TEXT("Popping M18 smoke under fire from %s"), *Shooter->GetCallsign()),
+                            RiverfrontGrid::WorldToGrid4(EnemyPos, Environment->GetPlayableBounds()),
+                            FMath::RoundToInt(Dist));
+                        continue;
+                    }
+                }
+            }
+        }
 
         if (Sq->IsMoving() || Sq->IsBounding() || Sq->IsAnySoldierInMelee() || Sq->IsSuppressingFire(Now) || Sq->IsPinned(Now) || Sq->IsPreparingSmokeGrenade())
         {
@@ -2187,6 +2272,7 @@ void ARiverfrontController::TickCombat()
         return;
     }
     UpdateMortarMission(Now);
+    UpdateOffMapArtillery(Now);
     TickAutonomousAlliedSOPs(Now);
     TickDynamicCASAndQRF(Now);
     TickBodyCaptureAndAccountability(Now);
@@ -2440,6 +2526,43 @@ void ARiverfrontController::TickCombat()
             }
         }
 
+        // Continuous 0 ms GPU danger-close pullback inside unit doctrine constraints (Snipers, HQ, Break-Contact)!
+        if (Unit->GetSide() == ERiverfrontSide::Allied && Unit->IsInfantry() && !Unit->IsMortar()
+            && Unit->GetTacticalConstraints().PullbackThreatM > 1.0
+            && (!IsSandboxMode() || bSandboxAIEnabled || bOppositionAlerted))
+        {
+            const double PullLimitM = Unit->GetTacticalConstraints().PullbackThreatM;
+            const ARiverfrontUnit* DangerThreat = nullptr;
+            double BestDangerDist = PullLimitM;
+            for (const ARiverfrontUnit* Cand : Units)
+            {
+                if (!Cand || !Cand->IsAlive() || Cand->IsEmbarked() || !Unit->IsOpponent(*Cand) || Cand->IsAircraft()) continue;
+                bool bKnown = IsUnitSpottedForPlayer(*Cand);
+                if (!bKnown)
+                {
+                    if (const FRiverfrontIntelContact* Intel = EnemyIntel.Find(Cand))
+                    {
+                        bKnown = Intel->IsFresh(Now) && (Now - Intel->LastSeenAt) <= 10.0;
+                    }
+                }
+                if (!bKnown) continue;
+                const double D = FVector2D::Distance(Unit->GetGroundPosition(), Cand->GetGroundPosition());
+                if (D <= BestDangerDist)
+                {
+                    BestDangerDist = D;
+                    DangerThreat = Cand;
+                }
+            }
+            FVector2D PullDest = FVector2D::ZeroVector;
+            if (DangerThreat && Unit->AutoPullbackFromThreat(*DangerThreat, Now, PullDest) && Environment)
+            {
+                SendUnitFieldReport(Now, *Unit, TEXT("auto_pullback"),
+                    FString::Printf(TEXT("Displacing away from danger-close %s"), *DangerThreat->GetCallsign()),
+                    RiverfrontGrid::WorldToGrid4(PullDest, Environment->GetPlayableBounds()),
+                    FMath::RoundToInt(BestDangerDist));
+            }
+        }
+
         if (ARiverfrontUnit* Explicit = Unit->GetAttackTarget(); Explicit && !PersonallySpots(*Unit, *Explicit))
         {
             Unit->ForgetUnseenTarget(Explicit, false);
@@ -2450,7 +2573,8 @@ void ARiverfrontController::TickCombat()
         {
             if (IsSandboxMode())
             {
-                if (bSandboxAIEnabled || Unit->IsSuppressed(Now) || Unit->IsBounding() || Unit->IsStackedOnBuildingWall())
+                if (bSandboxAIEnabled || Unit->IsSuppressed(Now) || Unit->IsBounding() || Unit->IsStackedOnBuildingWall()
+                    || (Unit->IsVehicle() && !Unit->IsAircraft() && (Now - Unit->GetLastDamagedAt() <= 10.0)))
                 {
                     Target = FindGuardTarget(*Unit);
                 }
@@ -2468,6 +2592,67 @@ void ARiverfrontController::TickCombat()
         }
         if (!Target || !PersonallySpots(*Unit, *Target))
         {
+            // Prevent Mk 19 Humvee from freezing silently inside <40m minimum arming dead-zone or behind a LOS-blocking tree/wall
+            if (Unit->IsHumvee() && !Unit->IsMoving()
+                && (!IsSandboxMode() || bSandboxAIEnabled || (Now - Unit->GetLastDamagedAt() <= 10.0)))
+            {
+                const ARiverfrontUnit* StandoffThreat = nullptr;
+                double BestThreatDist = 220.0;
+                const bool bInTaskForce = (FindTaskForceForUnit(*Unit) != nullptr);
+                for (const ARiverfrontUnit* Cand : Units)
+                {
+                    if (!Cand || !Cand->IsAlive() || Cand->IsEmbarked() || !Unit->IsOpponent(*Cand) || Cand->IsAircraft()) continue;
+                    const double D = FVector2D::Distance(Unit->GetGroundPosition(), Cand->GetGroundPosition());
+                    const bool bTooClose = PersonallySpots(*Unit, *Cand) && !Riverfront40mmInRange(Unit->GetGroundPosition(), Cand->GetGroundPosition());
+                    const bool bTaskForceSpottedBlocked = bInTaskForce && IsUnitSpottedForPlayer(*Cand) && D <= 220.0
+                        && !Unit->CanDirectFire(*Cand);
+                    if ((bTooClose || bTaskForceSpottedBlocked) && D < BestThreatDist)
+                    {
+                        BestThreatDist = D;
+                        StandoffThreat = Cand;
+                    }
+                }
+                if (StandoffThreat)
+                {
+                    Unit->RepositionHumveeToStandoff(*StandoffThreat, Now);
+                }
+            }
+            // Local firing-angle autonomy around ordered position: if a settled US Sniper Team or Rifle Squad in
+            // Tactical/Aggressive posture is LOS-blocked from engaging nearby known hostiles, micro-shift 7-38m around its
+            // ordered anchor into a clear prone/covered firing lane and immediately engage!
+            else if (Unit->GetSide() == ERiverfrontSide::Allied && Unit->IsInfantry()
+                && !Unit->IsMortar() && !Unit->IsTaskForceCommander()
+                && !Unit->IsMoving() && !Unit->IsBounding() && !Unit->IsPinned(Now)
+                && (Unit->GetAttackPosture() == ERiverfrontAttackPosture::Tactical || Unit->GetAttackPosture() == ERiverfrontAttackPosture::Aggressive)
+                && (!IsSandboxMode() || bSandboxAIEnabled || bOppositionAlerted))
+            {
+                const double MaxCheckM = Unit->IsSniperTeam() ? 430.0 : 210.0;
+                const ARiverfrontUnit* BlockedThreat = nullptr;
+                double BestDist = MaxCheckM;
+                for (const ARiverfrontUnit* Cand : Units)
+                {
+                    if (!Cand || !Cand->IsAlive() || Cand->IsEmbarked() || !Unit->IsOpponent(*Cand) || Cand->IsAircraft()) continue;
+                    bool bKnown = IsUnitSpottedForPlayer(*Cand);
+                    if (!bKnown)
+                    {
+                        if (const FRiverfrontIntelContact* Intel = EnemyIntel.Find(Cand))
+                        {
+                            bKnown = Intel->IsFresh(Now) && (Now - Intel->LastSeenAt) <= 12.0;
+                        }
+                    }
+                    if (!bKnown) continue;
+                    const double D = FVector2D::Distance(Unit->GetGroundPosition(), Cand->GetGroundPosition());
+                    if (D <= BestDist && !Unit->CanDirectFire(*Cand))
+                    {
+                        BestDist = D;
+                        BlockedThreat = Cand;
+                    }
+                }
+                if (BlockedThreat)
+                {
+                    Unit->RepositionToLocalFiringAngle(*BlockedThreat, Now);
+                }
+            }
             continue;
         }
 
@@ -3971,6 +4156,10 @@ void ARiverfrontController::ApplyCombatDamage(ARiverfrontUnit& Target, const ARi
         return;
     }
     UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_DEFEATED unit=%s"), *Target.GetCallsign());
+    if (Environment && IsVoiceDaemonConnected(Now))
+    {
+        SendVoiceDaemonJson(BuildBattlefieldStateJson(Now, TEXT("state_sync")));
+    }
     if (&Target == Selected)
     {
         Selected = nullptr;

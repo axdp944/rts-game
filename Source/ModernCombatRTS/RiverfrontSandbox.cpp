@@ -36,6 +36,7 @@ constexpr FSandboxUnitOption AlliedSpawnOptions[] = {
     {TEXT("Mortar"), ERiverfrontUnitType::Mortar},
     {TEXT("Black Hawk"), ERiverfrontUnitType::BlackHawk},
     {TEXT("Apache"), ERiverfrontUnitType::Apache},
+    {TEXT("TF Command"), ERiverfrontUnitType::TaskForceCommander},
 };
 
 constexpr FSandboxUnitOption OpforSpawnOptions[] = {
@@ -396,6 +397,29 @@ void ARiverfrontController::SetUpSandboxRoster()
         bSandboxAIEnabled = true;
         return;
     }
+    if (FParse::Param(FCommandLine::Get(), TEXT("RiverfrontTFSimTest")))
+    {
+        bTFSimTest = true;
+        TFSimPhase = 0;
+        TFSimStartAt = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+        TFSimNextStatAt = TFSimStartAt + 12.0;
+        bSandboxAIEnabled = true;
+        bOppositionAlerted = true;
+        ARiverfrontUnit* A1 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-157.8, 25.3));
+        ARiverfrontUnit* A2 = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-155.5, 46.0));
+        ARiverfrontUnit* HQ = SpawnSandboxUnit(ERiverfrontUnitType::TaskForceCommander, ERiverfrontSide::Allied, FVector2D(-151.3, 34.7));
+        ARiverfrontUnit* SN = SpawnSandboxUnit(ERiverfrontUnitType::SniperTeam, ERiverfrontSide::Allied, FVector2D(-162.3, 7.0));
+        ARiverfrontUnit* MT = SpawnSandboxUnit(ERiverfrontUnitType::Mortar, ERiverfrontSide::Allied, FVector2D(-173.5, 28.6));
+        TArray<ARiverfrontUnit*> TFMembers;
+        for (ARiverfrontUnit* M : {A1, A2, HQ, SN, MT}) { if (M) TFMembers.Add(M); }
+        AssignTaskForceSlot(1, TFMembers, TEXT("DELTA 1"));
+        SetMultiSelection(TFMembers);
+        Focus = FVector2D(40.0, 65.0);
+        bLowAngle = false;
+        Zoom = 1.05;
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_TFSIM_INIT members=%d"), TFMembers.Num());
+        return;
+    }
     if (IsNaturalValleyMode())
     {
         ARiverfrontUnit* Blue = SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Allied, FVector2D(-24.0, 20.0));
@@ -420,6 +444,72 @@ void ARiverfrontController::SetUpSandboxRoster()
     Notice = TEXT("Sandbox ready — drop Cover Walls, press G for Frag, V for Smoke, B to Bound, or spawn units");
 }
 
+void ARiverfrontController::TickTFSimTest(double Now)
+{
+    if (!bTFSimTest || !Environment) return;
+    const FBox2D Bounds = Environment->GetPlayableBounds();
+    const double Elapsed = Now - TFSimStartAt;
+    if (TFSimPhase == 0 && IsVoiceDaemonConnected(Now) && Elapsed >= 2.0)
+    {
+        // Phase 1: Issue MOVE 16 16 with ZERO enemies on map (reproduces blind Steel Rain & HQ-strand test!)
+        TFSimPhase = 1;
+        SendVoiceDaemonJson(BuildBattlefieldStateJson(Now, TEXT("state_sync")));
+        if (const FRiverfrontTaskForce* TF = GetTaskForceBySlot(1))
+        {
+            SendTaskForceCommandEvent(Now, *TF, TEXT("move"), TEXT("16 16"), TEXT(""));
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_TFSIM_PHASE phase=1 cmd=MOVE_16_16 t=%.1f"), Now);
+        }
+    }
+    else if (TFSimPhase == 1 && Elapsed >= 24.0)
+    {
+        // Phase 2: Spawn 4 Taliban squads in exact match formation after march begins
+        TFSimPhase = 2;
+        SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(186.6, 2.1));
+        SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(131.8, 11.6));
+        SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(180.2, 69.1));
+        SpawnSandboxUnit(ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor, FVector2D(188.7, 146.5));
+        UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_TFSIM_PHASE phase=2 cmd=SPAWN_4_OPFOR t=%.1f"), Now);
+    }
+    if (Now >= TFSimNextStatAt)
+    {
+        TFSimNextStatAt = Now + 15.0;
+        int32 OpforAlive = 0;
+        int32 AlliedAlive = 0;
+        for (const ARiverfrontUnit* U : Units)
+        {
+            if (!U || !U->IsAlive() || U->IsEmbarked()) continue;
+            if (U->GetSide() == ERiverfrontSide::Opfor) ++OpforAlive;
+            else ++AlliedAlive;
+            double MinEnemyM = 9999.0;
+            bool bLos = false;
+            if (U->GetSide() == ERiverfrontSide::Allied)
+            {
+                for (const ARiverfrontUnit* E : Units)
+                {
+                    if (!E || !E->IsAlive() || E->GetSide() != ERiverfrontSide::Opfor) continue;
+                    const double D = FVector2D::Distance(U->GetGroundPosition(), E->GetGroundPosition());
+                    if (D < MinEnemyM) MinEnemyM = D;
+                    if (!bLos && PersonallySpots(*U, *E) && U->CanDirectFire(*E)) bLos = true;
+                }
+            }
+            const FVector2D P = U->GetGroundPosition();
+            UE_LOG(LogTemp, Display,
+                TEXT("RIVERFRONT_TFSIM_STAT t=%.1f unit=%s grid=%s x=%.1f y=%.1f hp=%d/%d pos=%s disc=%s mov=%d fire=%d los=%d nearE=%.0fm"),
+                Now, *U->GetCallsign(), *RiverfrontGrid::WorldToGrid4(P, Bounds), P.X, P.Y,
+                U->GetCombat().Health, U->GetCombat().MaxHealth,
+                U->IsInfantry() ? ARiverfrontUnit::AttackPostureLabel(U->GetAttackPosture()) : TEXT("STD"),
+                U->DisciplineLabel(), U->IsMoving() ? 1 : 0, U->IsRecentlyFiring(Now) ? 1 : 0,
+                bLos ? 1 : 0, MinEnemyM < 9000.0 ? MinEnemyM : -1.0);
+        }
+        if ((TFSimPhase >= 2 && (OpforAlive == 0 || AlliedAlive == 0)) || Elapsed >= 210.0)
+        {
+            UE_LOG(LogTemp, Display, TEXT("RIVERFRONT_TFSIM_DONE t=%.1f elapsed=%.1f allied=%d opfor=%d"),
+                Now, Elapsed, AlliedAlive, OpforAlive);
+            UKismetSystemLibrary::QuitGame(GetWorld(), this, EQuitPreference::Quit, true);
+        }
+    }
+}
+
 ARiverfrontUnit* ARiverfrontController::SpawnSandboxUnit(ERiverfrontUnitType Type, ERiverfrontSide Side, FVector2D Position)
 {
     if (!Environment)
@@ -429,7 +519,7 @@ ARiverfrontUnit* ARiverfrontController::SpawnSandboxUnit(ERiverfrontUnitType Typ
     auto* House = Environment->HouseAt(Position);
     const bool RoofOnly = Side == ERiverfrontSide::Allied || IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift);
     const int Floor = House ? House->FreeFloor(RoofOnly) : INDEX_NONE;
-    if (House && ((Type != ERiverfrontUnitType::Infantry && Type != ERiverfrontUnitType::SniperTeam) || Floor == INDEX_NONE ||
+    if (House && ((Type != ERiverfrontUnitType::Infantry && Type != ERiverfrontUnitType::SniperTeam && Type != ERiverfrontUnitType::TaskForceCommander) || Floor == INDEX_NONE ||
         Algo::AnyOf(House->Occupants,[Side](const auto& U)
         { return U.IsValid() && !U->IsWiped() && U->GetSide() != Side; })))
     {
@@ -445,9 +535,10 @@ ARiverfrontUnit* ARiverfrontController::SpawnSandboxUnit(ERiverfrontUnitType Typ
         {
         case ERiverfrontUnitType::Infantry: Prefix = TEXT("ALPHA"); break;
         case ERiverfrontUnitType::SniperTeam: Prefix = TEXT("LONGBOW"); break;
+        case ERiverfrontUnitType::TaskForceCommander: Prefix = TEXT("HQ"); break;
         case ERiverfrontUnitType::Armor: Prefix = TEXT("ROVER"); break;
         case ERiverfrontUnitType::Humvee: Prefix = TEXT("JACKAL"); break;
-        case ERiverfrontUnitType::Mortar: Prefix = TEXT("MORTAR"); break;
+        case ERiverfrontUnitType::Mortar: Prefix = TEXT("REDLEG"); break;
         case ERiverfrontUnitType::BlackHawk: Prefix = TEXT("CHALK"); break;
         case ERiverfrontUnitType::Apache: Prefix = TEXT("VIPER"); break;
         default: break;
@@ -604,6 +695,8 @@ void ARiverfrontController::CancelSandboxPlacement()
 void ARiverfrontController::ClearAllSandboxUnits()
 {
     CancelMortarMission();
+    CancelOffMapArtillery(false);
+    OffMapArtyMission = FRiverfrontOffMapArtyMission();
     MortarAmmo = RiverfrontMortarDefaultAmmo;
     bMortarAreaOrderMode = false;
     bMortarTargetedOrderMode = false;

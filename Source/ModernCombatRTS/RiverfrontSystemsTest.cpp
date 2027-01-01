@@ -107,8 +107,40 @@ bool FRiverfrontUnitSpecTableTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Mortar wide area salvo fires more rounds than targeted salvo"),
         RiverfrontMortarAreaRounds > RiverfrontMortarTargetedRounds);
     TestEqual(TEXT("Mortar CFF radio pool has 10 full dialogues"), RiverfrontMortarDialogueCount, 10);
-    TestTrue(TEXT("Mortar salvos include 1 spotting round plus multi-round FFE"),
-        RiverfrontMortarTargetedRounds >= 5 && RiverfrontMortarAreaRounds >= 7);
+    TestTrue(TEXT("Mortar salvos include 2 spotting rounds plus multi-round FFE"),
+        RiverfrontMortarSpottingRounds == 2 && RiverfrontMortarTargetedRounds >= 6 && RiverfrontMortarAreaRounds >= 8);
+
+    // Task Force Commander HQ unit spec & 6-soldier roster (1 Officer + 1 JTAC + 4 security riflemen)
+    const FRiverfrontUnitSpec& TFHQ = GetRiverfrontUnitSpec(ERiverfrontUnitType::TaskForceCommander, ERiverfrontSide::Allied);
+    TestEqual(TEXT("Task Force Commander roster has exactly 6 soldiers"), static_cast<int32>(UE_ARRAY_COUNT(RiverfrontTaskForceCommandRoster)), 6);
+    TestTrue(TEXT("Soldier 0 is TF Officer"), RiverfrontTaskForceCommandRoster[0].Role == ERiverfrontSquadRole::Officer);
+    TestTrue(TEXT("Soldier 1 is JTAC radio operator"), RiverfrontTaskForceCommandRoster[1].Role == ERiverfrontSquadRole::JTAC);
+    TestEqual(TEXT("Soldiers 2..5 are 4-soldier security team"),
+        static_cast<int32>(RiverfrontTaskForceCommandRoster[2].Role == ERiverfrontSquadRole::Rifleman)
+        + static_cast<int32>(RiverfrontTaskForceCommandRoster[3].Role == ERiverfrontSquadRole::Rifleman)
+        + static_cast<int32>(RiverfrontTaskForceCommandRoster[4].Role == ERiverfrontSquadRole::Rifleman)
+        + static_cast<int32>(RiverfrontTaskForceCommandRoster[5].Role == ERiverfrontSquadRole::Rifleman), 4);
+    TestTrue(TEXT("Task Force Commander is softer than full rifle squad"), TFHQ.MaxHealth < USInf.MaxHealth && TFHQ.Damage < USInf.Damage);
+    // Off-map 155mm Heavy Artillery ("Steel Rain") balance & cadence invariants
+    TestEqual(TEXT("Off-map Steel Rain fires 2 spotting rounds"), RiverfrontOffMapArtySpottingRounds, 2);
+    TestEqual(TEXT("Off-map Steel Rain fires 6 rounds per barrage"), RiverfrontOffMapArtyBarrageRounds, 6);
+    TestEqual(TEXT("Off-map Steel Rain fires 2 full barrages after spotting"), RiverfrontOffMapArtyTotalBarrages, 2);
+    TestTrue(TEXT("Off-map 155mm blast radius is at least 2x light mortar"),
+        RiverfrontOffMapArtyEffectRadius >= RiverfrontMortarEffectRadius * 2.0);
+    TestTrue(TEXT("Off-map 155mm round damage vastly exceeds light mortar"),
+        RiverfrontOffMapArtyRoundDamage >= 80);
+    FRiverfrontShotEffect HeavyArtyFx;
+    HeavyArtyFx.Kind = ERiverfrontShotKind::HeavyArtillery;
+    TestTrue(TEXT("Off-map 155mm round follows high ballistic arc"), HeavyArtyFx.HasArc());
+    TestTrue(TEXT("Off-map 155mm round has longer default travel than mortar"), HeavyArtyFx.TravelTime() > RiverfrontMortarFlight);
+    FRiverfrontOffMapArtyMission ArtyState;
+    TestFalse(TEXT("Idle off-map artillery does not accept correction"), ArtyState.CanAcceptCorrection());
+    ArtyState.Phase = EOffMapArtyPhase::Barrage1;
+    TestTrue(TEXT("Barrage 1 off-map artillery accepts live next-barrage correction"), ArtyState.CanAcceptCorrection());
+    ArtyState.Phase = EOffMapArtyPhase::InterBarragePause;
+    TestTrue(TEXT("Inter-barrage window accepts live next-barrage correction"), ArtyState.CanAcceptCorrection());
+    ArtyState.Phase = EOffMapArtyPhase::AwaitingImpact;
+    TestFalse(TEXT("Awaiting final impact no longer accepts correction"), ArtyState.CanAcceptCorrection());
     // Per-tube staggered cadence invariants (6s +/- 2s, >= 4s min, never simultaneous with other tube)
     TestEqual(TEXT("Mortar min interval at u=0 is 4.0s"), ComputeNextMortarTubeFireTime(10.0, 0.0, 0.0), 14.0);
     TestEqual(TEXT("Mortar nominal interval at u=0.5 is 6.0s"), ComputeNextMortarTubeFireTime(10.0, 0.0, 0.5), 16.0);
@@ -478,6 +510,120 @@ bool FRiverfrontTacticalGridAndVoiceOrdersTest::RunTest(const FString& Parameter
     TestEqual(TEXT("RadioCaption action parsed"), RadioCap.Action, ERiverfrontVoiceAction::RadioCaption);
     TestTrue(TEXT("RadioCaption urgent flag parsed"), RadioCap.bRadioUrgent);
     TestTrue(TEXT("RadioCaption text preserved"), RadioCap.RadioCaption.Contains(TEXT("treeline")));
+
+    // Off-map heavy artillery ("Steel Rain") voice actions JSON parsing
+    FRiverfrontVoiceOrder ArtyFire;
+    TestTrue(TEXT("Parses artillery_fire JSON"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"artillery_fire\",\"callsign\":\"STEEL RAIN\",\"grid\":\"1614\",\"precision_m\":50,\"transcript\":\"Steel Rain, fire mission grid 16 14\"}"),
+        ArtyFire));
+    TestEqual(TEXT("Action is ArtilleryFire"), ArtyFire.Action, ERiverfrontVoiceAction::ArtilleryFire);
+    TestEqual(TEXT("Callsign is STEEL RAIN"), ArtyFire.Callsign, FString(TEXT("STEEL RAIN")));
+    TestEqual(TEXT("Grid is 1614"), ArtyFire.GridRaw, FString(TEXT("1614")));
+
+    FRiverfrontVoiceOrder ArtyAdj;
+    TestTrue(TEXT("Parses artillery_adjust JSON"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"artillery_adjust\",\"callsign\":\"STEEL RAIN\",\"grid\":\"1715\",\"precision_m\":50,\"transcript\":\"Steel Rain, shift fire to grid 17 15\"}"),
+        ArtyAdj));
+    TestEqual(TEXT("Action is ArtilleryAdjust"), ArtyAdj.Action, ERiverfrontVoiceAction::ArtilleryAdjust);
+
+    FRiverfrontVoiceOrder ArtyCancel;
+    TestTrue(TEXT("Parses artillery_cancel JSON"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"artillery_cancel\",\"callsign\":\"STEEL RAIN\",\"transcript\":\"Steel Rain, check fire\"}"),
+        ArtyCancel));
+    TestEqual(TEXT("Action is ArtilleryCancel"), ArtyCancel.Action, ERiverfrontVoiceAction::ArtilleryCancel);
+
+    // Observer-Target (OT) artillery adjustment math (each 100 = 1 minor 6-digit grid = 5m along observer's FOV!)
+    const FVector2D ObsEast(-100.0, 0.0);
+    const FVector2D TargetCenter(0.0, 0.0); // Looking +X (Forward=(1,0), UE Right=(0,1))
+    const FVector2D ShiftedR1A2 = RiverfrontGrid::ApplyObserverTargetCorrection(ObsEast, TargetCenter, +100, +200, Bounds);
+    TestTrue(TEXT("Right 100 (+Y +5m), Add 200 (+X +10m) along +X OT line"),
+        FMath::IsNearlyEqual(ShiftedR1A2.X, 10.0, 0.01) && FMath::IsNearlyEqual(ShiftedR1A2.Y, 5.0, 0.01));
+    const FVector2D ShiftedL2D1 = RiverfrontGrid::ApplyObserverTargetCorrection(ObsEast, TargetCenter, -200, -100, Bounds);
+    TestTrue(TEXT("Left 200 (-Y -10m), Drop 100 (-X -5m) along +X OT line"),
+        FMath::IsNearlyEqual(ShiftedL2D1.X, -5.0, 0.01) && FMath::IsNearlyEqual(ShiftedL2D1.Y, -10.0, 0.01));
+    // Perpendicular observer looking +Y (Forward=(0,1), UE Right=(-1,0)): Right 100 -> -X 5m, Add 100 -> +Y 5m
+    const FVector2D ShiftedNorth = RiverfrontGrid::ApplyObserverTargetCorrection(FVector2D(0.0, -100.0), TargetCenter, +100, +100, Bounds);
+    TestTrue(TEXT("OT line rotates with observer perspective (+Y look -> Right=-X, Add=+Y)"),
+        FMath::IsNearlyEqual(ShiftedNorth.X, -5.0, 0.01) && FMath::IsNearlyEqual(ShiftedNorth.Y, 5.0, 0.01));
+
+    // OT shift JSON & FFE JSON parsing
+    FRiverfrontVoiceOrder OTAdjust;
+    TestTrue(TEXT("Parses artillery_adjust with OT shift_right/shift_add"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"artillery_adjust\",\"callsign\":\"STEEL RAIN\",\"shift_right\":100,\"shift_add\":-200,\"transcript\":\"Steel Rain, right 100, drop 200\"}"),
+        OTAdjust));
+    TestEqual(TEXT("OT Adjust action"), OTAdjust.Action, ERiverfrontVoiceAction::ArtilleryAdjust);
+    TestTrue(TEXT("bHasOTShift is true"), OTAdjust.bHasOTShift);
+    TestEqual(TEXT("ShiftRight100 is +100"), OTAdjust.ShiftRight100, 100);
+    TestEqual(TEXT("ShiftAdd100 is -200"), OTAdjust.ShiftAdd100, -200);
+
+    FRiverfrontVoiceOrder FfeOrder;
+    TestTrue(TEXT("Parses mortar_ffe JSON"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"mortar_ffe\",\"callsign\":\"REDLEG\",\"transcript\":\"Redleg, fire for effect\"}"),
+        FfeOrder));
+    TestEqual(TEXT("Action is MortarFireForEffect"), FfeOrder.Action, ERiverfrontVoiceAction::MortarFireForEffect);
+
+    // Combined-arms Task Force JSON parsing (form, disband, batch mission)
+    TestEqual(TEXT("Slot 4 default callsign is DELTA 4"), RiverfrontGrid::DefaultTaskForceCallsign(4), FString(TEXT("DELTA 4")));
+
+    FRiverfrontVoiceOrder FormTF;
+    TestTrue(TEXT("Parses form_task_force JSON"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"form_task_force\",\"callsign\":\"DELTA 4\",\"slot\":1,\"members\":[\"ALPHA 1\",\"MORTAR 1\"]}"),
+        FormTF));
+    TestEqual(TEXT("Action is FormTaskForce"), FormTF.Action, ERiverfrontVoiceAction::FormTaskForce);
+    TestEqual(TEXT("Task Force callsign parsed"), FormTF.Callsign, FString(TEXT("DELTA 4")));
+    TestEqual(TEXT("Task Force slot parsed"), FormTF.TaskForceSlot, 1);
+    TestEqual(TEXT("Task Force has 2 members"), FormTF.MemberCallsigns.Num(), 2);
+
+    FRiverfrontVoiceOrder TFBatch;
+    TestTrue(TEXT("Parses Task Force batch with mission metadata"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"batch\",\"source\":\"commander\",\"task_force\":\"DELTA 4\",\"mission\":\"TAKE & HOLD 15 14\",\"orders\":[{\"callsign\":\"ALPHA 1\",\"action\":\"take_and_hold\",\"grid\":\"15 14\",\"feature\":\"treeline\",\"posture\":\"tactical\"},{\"callsign\":\"MORTAR 1\",\"action\":\"mortar_area\",\"grid\":\"16 14\",\"feature\":\"\",\"posture\":\"\"}]}"),
+        TFBatch));
+    TestEqual(TEXT("Batch task_force preserved"), TFBatch.TaskForceCallsign, FString(TEXT("DELTA 4")));
+    TestEqual(TEXT("Batch mission preserved"), TFBatch.MissionSummary, FString(TEXT("TAKE & HOLD 15 14")));
+    TestEqual(TEXT("Batch child orders parsed"), TFBatch.BatchOrders.Num(), 2);
+    if (TFBatch.BatchOrders.Num() == 2)
+    {
+        TestEqual(TEXT("Child 0 inherits batch task_force"), TFBatch.BatchOrders[0].TaskForceCallsign, FString(TEXT("DELTA 4")));
+        TestEqual(TEXT("Child 1 inherits batch task_force"), TFBatch.BatchOrders[1].TaskForceCallsign, FString(TEXT("DELTA 4")));
+    }
+
+    // Phase 4: Doctrine / Tactical Constraint Delegation JSON parsing & trust-boundary clamping
+    FRiverfrontVoiceOrder DocOrder;
+    TestTrue(TEXT("Parses order with doctrine constraints"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"move\",\"callsign\":\"LONGBOW 4\",\"grid\":\"14 16\",\"feature\":\"high_ground\",\"posture\":\"tactical\",\"doctrine\":\"overwatch\",\"leash_m\":42,\"pullback_m\":120,\"allow_flank\":true,\"allow_ordnance\":false,\"priority\":\"heavy\"}"),
+        DocOrder));
+    TestTrue(TEXT("bHasConstraints is true"), DocOrder.bHasConstraints);
+    TestEqual(TEXT("DoctrineName parsed"), DocOrder.Constraints.DoctrineName, FString(TEXT("overwatch")));
+    TestTrue(TEXT("LeashRadiusM parsed"), FMath::IsNearlyEqual(DocOrder.Constraints.LeashRadiusM, 42.0, 0.01));
+    TestTrue(TEXT("PullbackThreatM parsed"), FMath::IsNearlyEqual(DocOrder.Constraints.PullbackThreatM, 120.0, 0.01));
+    TestTrue(TEXT("bAllowLocalFlank is true"), DocOrder.Constraints.bAllowLocalFlank);
+    TestFalse(TEXT("bAllowAutoOrdnance is false"), DocOrder.Constraints.bAllowAutoOrdnance);
+    TestEqual(TEXT("TargetPriority is Heavy"), DocOrder.Constraints.TargetPriority, ERiverfrontTargetPriority::Heavy);
+
+    // Extreme constraint values clamp safely
+    FRiverfrontVoiceOrder ClampOrder;
+    TestTrue(TEXT("Parses out-of-range constraint values safely"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"hold_position\",\"callsign\":\"ALPHA 1\",\"doctrine\":\"hold_strict\",\"leash_m\":999,\"pullback_m\":-50,\"allow_flank\":false,\"priority\":\"sniper\"}"),
+        ClampOrder));
+    TestTrue(TEXT("LeashRadiusM clamped to 65m max"), FMath::IsNearlyEqual(ClampOrder.Constraints.LeashRadiusM, 65.0, 0.01));
+    TestTrue(TEXT("PullbackThreatM clamped to 0m min"), FMath::IsNearlyEqual(ClampOrder.Constraints.PullbackThreatM, 0.0, 0.01));
+    TestEqual(TEXT("TargetPriority is Sniper"), ClampOrder.Constraints.TargetPriority, ERiverfrontTargetPriority::Sniper);
+
+    // Task Force radio channel caption metadata parsing
+    FRiverfrontVoiceOrder TFChanCap;
+    TestTrue(TEXT("Parses TF radio_caption with channel and net metadata"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"radio_caption\",\"callsign\":\"DELTA 1 -> ALPHA 1\",\"caption\":\"Alpha 1, Delta 1, assault grid 17 15. Over.\",\"duration\":5.2,\"urgent\":true,\"channel\":\"DELTA 1\",\"net\":\"TF\"}"),
+        TFChanCap));
+    TestEqual(TEXT("RadioChannel parsed"), TFChanCap.RadioChannel, FString(TEXT("DELTA 1")));
+    TestEqual(TEXT("RadioNetTag parsed"), TFChanCap.RadioNetTag, FString(TEXT("TF")));
+
+    // Dynamic vocal dialogue feature-flag status sync JSON
+    FRiverfrontVoiceOrder DynStatus;
+    TestTrue(TEXT("Parses dynamic_dialogue status flag"), RiverfrontGrid::ParseVoiceCommandJson(
+        TEXT("{\"action\":\"status\",\"dynamic_dialogue\":true,\"transcript\":\"Dynamic Dialogue ON\"}"),
+        DynStatus));
+    TestTrue(TEXT("bHasDynamicDialogue is true"), DynStatus.bHasDynamicDialogue);
+    TestTrue(TEXT("bDynamicDialogue is true"), DynStatus.bDynamicDialogue);
     return true;
 }
 #endif

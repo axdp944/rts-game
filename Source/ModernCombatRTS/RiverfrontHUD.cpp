@@ -194,6 +194,176 @@ void ARiverfrontHUD::EnsureUnitIconsLoaded()
     }
 }
 
+void ARiverfrontHUD::EnsureHudThemeLoaded()
+{
+    if (bHudThemeLoaded)
+    {
+        return;
+    }
+    bHudThemeLoaded = true;
+    static const TCHAR* ThemeKeys[] = {
+        TEXT("T_HUD_PanelPlate"),
+        TEXT("T_HUD_ButtonNormal"),
+        TEXT("T_HUD_ButtonHover"),
+        TEXT("T_HUD_ButtonActive"),
+        TEXT("T_HUD_ButtonDisabled"),
+        TEXT("T_Cmd_Bound"),
+        TEXT("T_Cmd_Frag"),
+        TEXT("T_Cmd_Smoke"),
+        TEXT("T_Cmd_Suppress"),
+        TEXT("T_Cmd_AT4"),
+        TEXT("T_Cmd_Foxhole"),
+        TEXT("T_Cmd_Aid"),
+        TEXT("T_Cmd_FireManeuver"),
+        TEXT("T_Cmd_Def"),
+        TEXT("T_Cmd_Tac"),
+        TEXT("T_Cmd_Stealth"),
+        TEXT("T_Cmd_Agg"),
+        TEXT("T_Cmd_MortarArea"),
+        TEXT("T_Cmd_MortarTarget"),
+        TEXT("T_Cmd_MortarDeploy"),
+        TEXT("T_Cmd_FormAuto"),
+        TEXT("T_Cmd_FormWedge"),
+        TEXT("T_Cmd_FormLine"),
+        TEXT("T_Cmd_FormColumn"),
+        TEXT("T_Cmd_FormEchelon"),
+        TEXT("T_Cmd_FormOverwatch"),
+    };
+    for (const TCHAR* Key : ThemeKeys)
+    {
+        const FString AssetPath = FString::Printf(TEXT("/Game/Riverfront/UI/Theme/%s.%s"), Key, Key);
+        if (UTexture2D* Tex = LoadObject<UTexture2D>(nullptr, *AssetPath))
+        {
+            Tex->WaitForStreaming();
+            HudThemeTextures.Add(FName(Key), Tex);
+        }
+    }
+}
+
+UTexture2D* ARiverfrontHUD::ResolveHudTexture(FName Key) const
+{
+    if (const TObjectPtr<UTexture2D>* Found = HudThemeTextures.Find(Key))
+    {
+        UTexture2D* Tex = Found->Get();
+        if (Tex && Tex->GetResource() && !Tex->IsCompiling())
+        {
+            return Tex;
+        }
+    }
+    return nullptr;
+}
+
+void ARiverfrontHUD::DrawMilitaryPanel(float X, float Y, float W, float H, const FLinearColor& AccentColor, float Sf)
+{
+    if (UTexture2D* Plate = ResolveHudTexture(FName(TEXT("T_HUD_PanelPlate"))); Plate && Plate->GetResource())
+    {
+        DrawTexture(Plate, X, Y, W, H, 0.0f, 0.0f, 1.0f, 1.0f, FLinearColor::White, BLEND_Translucent);
+        // Subtle armored tactical accent rail along top bevel
+        DrawRect(FLinearColor(AccentColor.R, AccentColor.G, AccentColor.B, 0.88f), X + 10.0f * Sf, Y + 1.0f * Sf, FMath::Max(16.0f * Sf, W - 20.0f * Sf), 2.0f * Sf);
+    }
+    else
+    {
+        DrawRect(Slate, X, Y, W, H);
+        DrawRect(AccentColor, X, Y, 3.0f * Sf, H);
+    }
+}
+
+void ARiverfrontHUD::DrawMilitaryButton(const FBox2D& Bounds, FName IconKey, const FString& Label, const FString& Hotkey,
+    bool bActive, bool bEnabled, bool bHovered, const FLinearColor& ActiveTint, float Sf, float ProgressFill)
+{
+    const float X = static_cast<float>(Bounds.Min.X);
+    const float Y = static_cast<float>(Bounds.Min.Y);
+    const float W = static_cast<float>(Bounds.GetSize().X);
+    const float H = static_cast<float>(Bounds.GetSize().Y);
+
+    const FName PlateKey = !bEnabled ? FName(TEXT("T_HUD_ButtonDisabled"))
+        : (bActive ? FName(TEXT("T_HUD_ButtonActive"))
+            : (bHovered ? FName(TEXT("T_HUD_ButtonHover")) : FName(TEXT("T_HUD_ButtonNormal"))));
+    const FLinearColor PlateTint = (bActive && bEnabled)
+        ? FLinearColor(
+            FMath::Clamp(ActiveTint.R * 0.88f + 0.14f, 0.18f, 1.0f),
+            FMath::Clamp(ActiveTint.G * 0.88f + 0.14f, 0.18f, 1.0f),
+            FMath::Clamp(ActiveTint.B * 0.88f + 0.14f, 0.18f, 1.0f),
+            1.0f)
+        : FLinearColor::White;
+
+    if (UTexture2D* Plate = ResolveHudTexture(PlateKey); Plate && Plate->GetResource())
+    {
+        DrawTexture(Plate, X, Y, W, H, 0.0f, 0.0f, 1.0f, 1.0f, PlateTint, BLEND_Translucent);
+    }
+    else
+    {
+        const FLinearColor FallbackBg = !bEnabled ? FLinearColor(0.05f, 0.07f, 0.07f, 0.90f)
+            : (bActive ? FLinearColor(ActiveTint.R * 0.35f, ActiveTint.G * 0.35f, ActiveTint.B * 0.35f, 0.98f)
+                : (bHovered ? FLinearColor(0.11f, 0.18f, 0.18f, 0.98f) : FLinearColor(0.06f, 0.10f, 0.11f, 0.96f)));
+        DrawRect(FallbackBg, X, Y, W, H);
+    }
+
+    // Active / hover military LED bar along top bevel
+    if (bActive && bEnabled)
+    {
+        DrawRect(FLinearColor(ActiveTint.R, ActiveTint.G, ActiveTint.B, 0.96f), X + 5.0f * Sf, Y + 1.0f * Sf, FMath::Max(6.0f * Sf, W - 10.0f * Sf), 2.0f * Sf);
+    }
+    else if (bHovered && bEnabled)
+    {
+        DrawRect(FLinearColor(Cyan.R, Cyan.G, Cyan.B, 0.85f), X + 5.0f * Sf, Y + 1.0f * Sf, FMath::Max(6.0f * Sf, W - 10.0f * Sf), 1.5f * Sf);
+    }
+
+    // Optional live progress fill strip (e.g. Mortar 20s Deploy/Pack or Foxhole dig)
+    if (ProgressFill >= 0.0f)
+    {
+        const float Clamped = FMath::Clamp(ProgressFill, 0.0f, 1.0f);
+        const float BarW = FMath::Max(4.0f * Sf, W - 10.0f * Sf);
+        DrawRect(FLinearColor(0.02f, 0.04f, 0.04f, 0.85f), X + 5.0f * Sf, Y + H - 4.0f * Sf, BarW, 2.5f * Sf);
+        DrawRect(ActiveTint, X + 5.0f * Sf, Y + H - 4.0f * Sf, BarW * Clamped, 2.5f * Sf);
+    }
+
+    // Crisp left-aligned tactical icon silhouette
+    float TextLeft = X + 6.0f * Sf;
+    if (IconKey != NAME_None)
+    {
+        if (UTexture2D* IconTex = ResolveHudTexture(IconKey); IconTex && IconTex->GetResource())
+        {
+            const float IconSz = FMath::Clamp(H - 6.0f * Sf, 13.0f * Sf, 20.0f * Sf);
+            const float IconX = X + 5.0f * Sf;
+            const float IconY = Y + (H - IconSz) * 0.5f;
+            const FLinearColor IconCol = !bEnabled ? FLinearColor(0.45f, 0.52f, 0.50f, 0.72f)
+                : (bActive ? FLinearColor::White
+                    : (bHovered ? FLinearColor(0.92f, 1.0f, 0.98f, 1.0f) : FLinearColor(0.86f, 0.92f, 0.89f, 0.96f)));
+            DrawTexture(IconTex, IconX, IconY, IconSz, IconSz, 0.0f, 0.0f, 1.0f, 1.0f, IconCol, BLEND_Translucent);
+            TextLeft = IconX + IconSz + 4.0f * Sf;
+        }
+    }
+
+    // Compact right-corner military hotkey keycap pill (when button has horizontal room)
+    float TextRight = X + W - 4.0f * Sf;
+    if (!Hotkey.IsEmpty() && W >= 84.0f * Sf)
+    {
+        const float CapW = FMath::Max(14.0f * Sf, (Hotkey.Len() * 6.5f + 6.0f) * Sf);
+        const float CapH = 12.5f * Sf;
+        const float CapX = X + W - CapW - 4.0f * Sf;
+        const float CapY = Y + 3.0f * Sf;
+        DrawRect(FLinearColor(0.03f, 0.05f, 0.05f, 0.88f), CapX, CapY, CapW, CapH);
+        const FLinearColor CapRim = bActive ? ActiveTint : (bHovered ? Cyan : FLinearColor(0.42f, 0.52f, 0.49f, 0.85f));
+        DrawLine(CapX, CapY, CapX + CapW, CapY, CapRim, 1.0f);
+        DrawLine(CapX, CapY + CapH, CapX + CapW, CapY + CapH, CapRim, 1.0f);
+        DrawLine(CapX, CapY, CapX, CapY + CapH, CapRim, 1.0f);
+        DrawLine(CapX + CapW, CapY, CapX + CapW, CapY + CapH, CapRim, 1.0f);
+        Text(Hotkey, {CapX + CapW * 0.5, CapY + 1.0 * Sf}, bEnabled ? Cyan : Muted, 0.68f * Sf, true);
+        TextRight = CapX - 3.0f * Sf;
+    }
+
+    // Auto-fitted button label text (never overflows button or collides with icon/keycap)
+    const float AvailW = FMath::Max(12.0f * Sf, TextRight - TextLeft);
+    float RawW = 0.0f, RawH = 0.0f;
+    GetTextSize(Label, RawW, RawH, GEngine->GetSmallFont(), 1.0f);
+    const float BaseScale = (W < 76.0f * Sf ? 0.78f : 0.86f) * Sf;
+    const float FitScale = (RawW > 1.0f) ? FMath::Min(BaseScale, AvailW / RawW) : BaseScale;
+    const float TextH = RawH * FitScale;
+    const FLinearColor TxtCol = !bEnabled ? Muted : (bActive ? FLinearColor::White : (bHovered ? FLinearColor(0.95f, 1.0f, 0.98f, 1.0f) : Pale));
+    Text(Label, {(TextLeft + TextRight) * 0.5, Y + (H - TextH) * 0.5f - 0.5f * Sf}, TxtCol, FitScale, true);
+}
+
 UTexture2D* ARiverfrontHUD::ResolveUnitIcon(const ARiverfrontUnit& Unit) const
 {
     const bool bOpfor = Unit.GetSide() == ERiverfrontSide::Opfor;
@@ -307,6 +477,7 @@ void ARiverfrontHUD::DrawUnitIconBadge(const ARiverfrontUnit& Unit, FVector2D Ce
 void ARiverfrontHUD::DrawTactical(const ARiverfrontController& Controller)
 {
     EnsureUnitIconsLoaded();
+    EnsureHudThemeLoaded();
     const FLinearColor Allied(0.42f, 0.72f, 0.97f, 1.0f);
     const FLinearColor Opfor(1.0f, 0.34f, 0.28f, 1.0f);
     const ARiverfrontUnit* SelectedUnit = Controller.GetSelected();
@@ -1098,6 +1269,37 @@ void ARiverfrontHUD::DrawTacticalUnitOverlays(const ARiverfrontController& Contr
             const float CallsignOffsetY = Unit->IsBounding() ? -58.0f : (bLargeBadge ? -48.0f : -42.0f);
             Text(Unit->GetCallsign(), Point + FVector2D(0, CallsignOffsetY), Mark, 1.0f, true);
         }
+        if (!bEnemy)
+        {
+            if (const FRiverfrontTaskForce* UnitTF = Controller.FindTaskForceForUnit(*Unit))
+            {
+                const float TagY = (bSelected || Unit->IsHumvee() || Unit->IsMortar() || Unit->IsAircraft())
+                    ? (Unit->IsBounding() ? -72.0f : (bLargeBadge ? -62.0f : -55.0f))
+                    : -42.0f;
+                const FLinearColor TFCol = bSelected ? FLinearColor(0.32f, 0.98f, 0.86f, 1.0f) : FLinearColor(0.95f, 0.78f, 0.36f, 0.95f);
+                Text(FString::Printf(TEXT("[%d] %s"), UnitTF->Slot, *UnitTF->Callsign), Point + FVector2D(0, TagY), TFCol, 0.84f, true);
+
+                // Subtle dashed cohesion tether to Task Force lead unit when selected
+                if (bSelected)
+                {
+                    if (const ARiverfrontUnit* Lead = Controller.GetTaskForceLeadUnit(*UnitTF); Lead && Lead != Unit)
+                    {
+                        FVector2D LeadPt;
+                        if (Controller.ProjectWorldLocationToScreen(Lead->MarkerPosition(), LeadPt))
+                        {
+                            const FLinearColor LinkCol(0.22f, 0.92f, 0.82f, 0.42f);
+                            constexpr int32 DashN = 12;
+                            for (int32 d = 0; d < DashN; d += 2)
+                            {
+                                const FVector2D A = FMath::Lerp(Point, LeadPt, static_cast<double>(d) / DashN);
+                                const FVector2D B = FMath::Lerp(Point, LeadPt, static_cast<double>(d + 1) / DashN);
+                                DrawLine(A.X, A.Y, B.X, B.Y, LinkCol, 1.35f);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1297,6 +1499,97 @@ void ARiverfrontHUD::DrawTacticalCommandChrome(const ARiverfrontController& Cont
                 Text(TEXT("JTAC CAS ENGAGEMENT ZONE (52m) — LMB DESIGNATE"), Mouse + FVector2D(0.0, -24.0), AimCol, 0.94f, true);
             }
         }
+
+        // Draw live world-space Observer-Target (OT) sightline + L/R/ADD/DROP compass ticks for active Redleg & Steel Rain missions
+        auto DrawOTAdjustmentCompass = [&](FVector2D ObsPos, FVector2D RefPos, FLinearColor LineCol, const TCHAR* CallTag)
+        {
+            FVector2D Forward = (RefPos - ObsPos).GetSafeNormal();
+            if (Forward.IsNearlyZero()) Forward = FVector2D(1.0, 0.0);
+            const FVector2D Right(-Forward.Y, Forward.X);
+            const FVector ObsW(ObsPos.X * Metre, ObsPos.Y * Metre, Controller.GetSurfaceZ(ObsPos) * Metre + 120.0);
+            const FVector RefW(RefPos.X * Metre, RefPos.Y * Metre, Controller.GetSurfaceZ(RefPos) * Metre + 45.0);
+            FVector2D ObsSc, RefSc;
+            if (Controller.ProjectWorldLocationToScreen(ObsW, ObsSc) && Controller.ProjectWorldLocationToScreen(RefW, RefSc))
+            {
+                DrawLine(ObsSc.X, ObsSc.Y, RefSc.X, RefSc.Y, LineCol, 1.4f);
+            }
+            const double ArmM = 15.0; // 300 increment arm = 3 minor grids = 15 m
+            const struct FAxisTick { FVector2D Dir; const TCHAR* Label; } Ticks[4] = {
+                {Forward,  TEXT("ADD 100+")},
+                {-Forward, TEXT("DROP 100+")},
+                {Right,    TEXT("RIGHT 100+")},
+                {-Right,   TEXT("LEFT 100+")},
+            };
+            for (const FAxisTick& T : Ticks)
+            {
+                const FVector2D Tip2D = RefPos + T.Dir * ArmM;
+                const FVector TipW(Tip2D.X * Metre, Tip2D.Y * Metre, Controller.GetSurfaceZ(Tip2D) * Metre + 35.0);
+                FVector2D TipSc;
+                if (Controller.ProjectWorldLocationToScreen(RefW, RefSc) && Controller.ProjectWorldLocationToScreen(TipW, TipSc))
+                {
+                    DrawLine(RefSc.X, RefSc.Y, TipSc.X, TipSc.Y, LineCol, 1.6f);
+                    Text(T.Label, TipSc, LineCol, 0.78f, true);
+                }
+            }
+            if (Controller.ProjectWorldLocationToScreen(RefW + FVector(0, 0, 260.0), RefSc))
+            {
+                Text(FString::Printf(TEXT("%s // SAY 'FIRE FOR EFFECT' OR 'LEFT/RIGHT/ADD/DROP 100'"), CallTag),
+                    RefSc, FLinearColor(0.32f, 0.98f, 0.90f, 1.0f), 0.86f, true);
+            }
+        };
+
+        const FRiverfrontMortarMission& MortarM = Controller.GetMortarMission();
+        if (MortarM.Phase == EMortarMissionPhase::Spotting || MortarM.Phase == EMortarMissionPhase::AwaitingAdjustment)
+        {
+            const FLinearColor RLCol = MortarM.IsAwaitingAdjustment()
+                ? FLinearColor(0.28f, 0.98f, 0.88f, 0.92f) : FLinearColor(0.98f, 0.78f, 0.36f, 0.72f);
+            DrawKillboxRing(MortarM.ReferencePoint, MortarM.DispersionRadius, RLCol, 2.0f, 36);
+            DrawOTAdjustmentCompass(Controller.GetMortarObserverPos(), MortarM.ReferencePoint, RLCol, TEXT("REDLEG"));
+        }
+
+        // Draw live world-space Off-Map 155mm Artillery ("STEEL RAIN") impact zone & pending barrage shift preview
+        const FRiverfrontOffMapArtyMission& Arty = Controller.GetOffMapArtyMission();
+        if (Arty.bIsActive())
+        {
+            const float Pulse = 0.58f + 0.32f * FMath::Sin(static_cast<float>(GetWorld()->GetTimeSeconds() * 6.0));
+            const FLinearColor OuterCol(1.0f, 0.34f, 0.16f, Pulse);
+            const FLinearColor BlastCol(1.0f, 0.66f, 0.20f, 0.78f);
+            DrawKillboxRing(Arty.ActivePoint, RiverfrontOffMapArtyDispersion + RiverfrontOffMapArtyEffectRadius * 0.5, OuterCol, 2.4f, 48);
+            DrawKillboxRing(Arty.ActivePoint, RiverfrontOffMapArtyEffectRadius, BlastCol, 1.5f, 32);
+            if (Arty.Phase == EOffMapArtyPhase::Spotting || Arty.Phase == EOffMapArtyPhase::AwaitingAdjustment || Arty.Phase == EOffMapArtyPhase::InterBarragePause)
+            {
+                const FLinearColor OTCol = Arty.IsAwaitingAdjustment()
+                    ? FLinearColor(0.32f, 0.98f, 0.90f, 0.92f) : FLinearColor(1.0f, 0.76f, 0.36f, 0.76f);
+                DrawOTAdjustmentCompass(Controller.GetOffMapArtyObserverPos(), Arty.ReferencePoint, OTCol, TEXT("STEEL RAIN"));
+            }
+            FVector2D CenterSc;
+            const FVector CenterW(Arty.ActivePoint.X * Metre, Arty.ActivePoint.Y * Metre, Controller.GetSurfaceZ(Arty.ActivePoint) * Metre + 190.0);
+            if (Controller.ProjectWorldLocationToScreen(CenterW, CenterSc))
+            {
+                const FString ArtyTag = FString::Printf(TEXT("STEEL RAIN 155MM // %s"), *Controller.GetOffMapArtyStatus());
+                Text(ArtyTag, CenterSc, FLinearColor(1.0f, 0.72f, 0.36f, 1.0f), 0.92f, true);
+            }
+            if (Arty.bHasPendingCorrection)
+            {
+                const FLinearColor ShiftCol(0.24f, 0.96f, 0.88f, 0.92f);
+                DrawKillboxRing(Arty.PendingCorrectionPoint, RiverfrontOffMapArtyDispersion, ShiftCol, 2.0f, 40);
+                DrawKillboxRing(Arty.PendingCorrectionPoint, 3.0, ShiftCol, 1.5f, 16);
+                FVector2D ShiftSc;
+                const FVector ShiftW(Arty.PendingCorrectionPoint.X * Metre, Arty.PendingCorrectionPoint.Y * Metre,
+                    Controller.GetSurfaceZ(Arty.PendingCorrectionPoint) * Metre + 180.0);
+                if (Controller.ProjectWorldLocationToScreen(ShiftW, ShiftSc))
+                {
+                    if (Controller.ProjectWorldLocationToScreen(CenterW, CenterSc))
+                    {
+                        DrawLine(CenterSc.X, CenterSc.Y, ShiftSc.X, ShiftSc.Y, ShiftCol, 1.8f);
+                    }
+                    const FString ShiftGrid = Controller.GetEnvironment()
+                        ? RiverfrontGrid::WorldToGrid4(Arty.PendingCorrectionPoint, Controller.GetEnvironment()->GetPlayableBounds())
+                        : FString();
+                    Text(FString::Printf(TEXT("NEXT BARRAGE SHIFT -> AB %s"), *ShiftGrid), ShiftSc, ShiftCol, 0.90f, true);
+                }
+            }
+        }
     }
 
     // Draw marquee selection box while click-dragging
@@ -1329,36 +1622,139 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
     const int32 MultiCount = SelectedList.Num();
     const bool bMortarSelected = (MultiCount <= 1) && SelectedUnit && SelectedUnit->IsMortar();
     const bool bInspecting = bSquadSelected && Controller.IsInspectingSquad();
+    FVector2D CursorPos(-9999.0, -9999.0);
+    const bool bHasCursor = Controller.GetMousePosition(CursorPos.X, CursorPos.Y);
+    auto IsHover = [&](const FBox2D& Box) { return bHasCursor && Box.IsInsideOrOn(CursorPos); };
+
     if (MultiCount > 1)
     {
-        DrawRect(Slate, 17.0f * Sf, Height - 114.0f * Sf, 326.0f * Sf, 96.0f * Sf);
-        DrawRect(Cyan, 17.0f * Sf, Height - 114.0f * Sf, 2.0f * Sf, 96.0f * Sf);
-        Text(FString::Printf(TEXT("%d UNITS SELECTED"), MultiCount), {29.0 * S, Height - 106.0 * S}, Pale, 1.32f * Sf);
+        const FRiverfrontTaskForce* ActiveTF = Controller.FindActiveTaskForceForSelection();
+        const ARiverfrontUnit* SelInf = Controller.FindSelectedInfantry();
+        const ARiverfrontUnit* SelMortar = Controller.FindSelectedMortar();
+        const float CardH = (ActiveTF || SelInf || SelMortar) ? (180.0f * Sf) : (114.0f * Sf);
+        const float CardY = Height - CardH - 17.0f * Sf;
+        const float CardW = 434.0f * Sf;
+        DrawMilitaryPanel(17.0f * Sf, CardY, CardW, CardH, ActiveTF ? FLinearColor(0.26f, 0.98f, 0.86f, 1.0f) : Cyan, Sf);
+
+        if (ActiveTF)
+        {
+            Text(FString::Printf(TEXT("TASK FORCE %s  [%d]"), *ActiveTF->Callsign, ActiveTF->Slot),
+                {28.0 * S, CardY + 8.0 * S}, FLinearColor(0.36f, 1.0f, 0.88f, 1.0f), 1.20f * Sf);
+            const FString MissionTag = ActiveTF->MissionSummary.IsEmpty()
+                ? TEXT("TASK FORCE COMMANDER ACTIVE")
+                : FString::Printf(TEXT("MISSION: %s"), *ActiveTF->MissionSummary.Left(38));
+            Text(MissionTag, {28.0 * S, CardY + 29.0 * S}, Warm, 0.82f * Sf);
+        }
+        else
+        {
+            bool bHasHQInSel = false;
+            for (const ARiverfrontUnit* U : SelectedList)
+            {
+                if (U && U->IsTaskForceCommander()) { bHasHQInSel = true; break; }
+            }
+            Text(FString::Printf(TEXT("%d UNITS SELECTED"), MultiCount), {28.0 * S, CardY + 8.0 * S}, Pale, 1.20f * Sf);
+            Text(bHasHQInSel
+                ? TEXT("HQ READY — Press Ctrl+1..9 to form named AI Task Force")
+                : TEXT("Select a Task Force Commander (HQ) unit + Ctrl+1..9 to form Task Force"),
+                {28.0 * S, CardY + 29.0 * S}, bHasHQInSel ? Cyan : Warm, 0.82f * Sf);
+        }
+
         FString RosterLine;
         for (int32 i = 0; i < FMath::Min(MultiCount, 5); ++i)
         {
             if (SelectedList[i])
             {
-                if (!RosterLine.IsEmpty()) RosterLine += TEXT(", ");
-                RosterLine += SelectedList[i]->GetCallsign();
+                if (!RosterLine.IsEmpty()) RosterLine += TEXT(" · ");
+                const TCHAR* RoleTag = SelectedList[i]->IsTaskForceCommander() ? TEXT("[HQ]")
+                    : (SelectedList[i]->IsMortar() ? TEXT("[SUP]")
+                    : (SelectedList[i]->IsSniperTeam() ? TEXT("[REC]")
+                    : (SelectedList[i]->IsVehicle() ? TEXT("[ESC]") : TEXT("[FRT]"))));
+                RosterLine += FString::Printf(TEXT("%s %s"), *SelectedList[i]->GetCallsign(), RoleTag);
             }
         }
-        if (MultiCount > 5)
+        if (MultiCount > 5) RosterLine += FString::Printf(TEXT(" +%d"), MultiCount - 5);
+        Text(RosterLine, {28.0 * S, CardY + 47.0 * S}, Cyan, 0.84f * Sf);
+
+        // Row 1: Combined Infantry Capabilities Bar with bespoke military icons
+        if (SelInf)
         {
-            RosterLine += FString::Printf(TEXT(" +%d more"), MultiCount - 5);
+            const FName PostIcon = SelInf->GetAttackPosture() == ERiverfrontAttackPosture::Defensive ? FName(TEXT("T_Cmd_Def"))
+                : (SelInf->GetAttackPosture() == ERiverfrontAttackPosture::Aggressive ? FName(TEXT("T_Cmd_Agg"))
+                : (SelInf->GetAttackPosture() == ERiverfrontAttackPosture::Stealth ? FName(TEXT("T_Cmd_Stealth")) : FName(TEXT("T_Cmd_Tac"))));
+            const FString PostLbl = SelInf->GetAttackPosture() == ERiverfrontAttackPosture::Defensive ? TEXT("Def")
+                : (SelInf->GetAttackPosture() == ERiverfrontAttackPosture::Aggressive ? TEXT("Agg")
+                : (SelInf->GetAttackPosture() == ERiverfrontAttackPosture::Stealth ? TEXT("Stl") : TEXT("Tac")));
+            const FName InfIcons[6] = {
+                FName(TEXT("T_Cmd_Bound")), FName(TEXT("T_Cmd_Frag")), FName(TEXT("T_Cmd_Smoke")),
+                FName(TEXT("T_Cmd_Suppress")), FName(TEXT("T_Cmd_AT4")), PostIcon
+            };
+            const FString InfLbls[6] = {
+                TEXT("Bnd"),
+                FString::Printf(TEXT("Fr%d"), SelInf->GetHandGrenadeCount()),
+                FString::Printf(TEXT("Sm%d"), SelInf->GetSmokeGrenadeCount()),
+                TEXT("Sup"),
+                FString::Printf(TEXT("AT%d"), SelInf->GetAT4Count()),
+                PostLbl
+            };
+            const bool InfAct[6] = {
+                Controller.IsBoundOrderMode(), Controller.IsFragOrderMode(), Controller.IsSmokeOrderMode(),
+                Controller.IsSuppressOrderMode(), Controller.IsAT4OrderMode(), false
+            };
+            const bool InfEn[6] = {
+                true, SelInf->GetHandGrenadeCount() > 0, SelInf->GetSmokeGrenadeCount() > 0,
+                true, SelInf->GetAT4Count() > 0, true
+            };
+            const FLinearColor InfTint[6] = {Cyan, Warm, Cyan, Warm, Warm, Cyan};
+            for (int32 idx = 0; idx < 6; ++idx)
+            {
+                const FBox2D B = TaskForceInfantryActionBounds(Width, Height, idx);
+                DrawMilitaryButton(B, InfIcons[idx], InfLbls[idx], TEXT(""), InfAct[idx], InfEn[idx], IsHover(B), InfTint[idx], Sf);
+            }
         }
-        Text(RosterLine, {29.0 * S, Height - 78.0 * S}, Cyan, 0.96f * Sf);
-        Text(TEXT("RMB move / attack   |   Alt+RMB bound"), {29.0 * S, Height - 56.0 * S}, Muted, 0.92f * Sf);
-        Text(TEXT("X stop   |   Shift+click add/remove"), {29.0 * S, Height - 37.0 * S}, Muted, 0.90f * Sf);
+
+        // Row 3: Combined Mortar Capabilities Bar with bespoke military icons
+        if (SelMortar)
+        {
+            const EMortarDeployState DState = SelMortar->GetMortarDeployState();
+            const bool bDep = (DState == EMortarDeployState::Deployed);
+            const bool bTrans = (DState == EMortarDeployState::Deploying || DState == EMortarDeployState::Undeploying);
+            FString DepLbl = TEXT("Undeploy");
+            if (DState == EMortarDeployState::Packed) DepLbl = TEXT("Deploy");
+            else if (DState == EMortarDeployState::Deploying) DepLbl = FString::Printf(TEXT("Dep %.0fs"), SelMortar->GetMortarTransitionRemainingSec());
+            else if (DState == EMortarDeployState::Undeploying) DepLbl = FString::Printf(TEXT("Pack %.0fs"), SelMortar->GetMortarTransitionRemainingSec());
+            const FName MIcons[3] = {FName(TEXT("T_Cmd_MortarArea")), FName(TEXT("T_Cmd_MortarTarget")), FName(TEXT("T_Cmd_MortarDeploy"))};
+            const FString MLbls[3] = {
+                FString::Printf(TEXT("Area (%d)"), Controller.GetMortarAmmo()),
+                TEXT("Targeted"),
+                DepLbl
+            };
+            const FString MKeys[3] = {TEXT(""), TEXT(""), TEXT("U")};
+            const bool MAct[3] = {Controller.IsMortarAreaOrderMode(), Controller.IsMortarTargetedOrderMode(), !bDep};
+            const bool MEn[3] = {bDep && Controller.GetMortarAmmo() > 0, bDep && Controller.GetMortarAmmo() > 0, true};
+            const FLinearColor MTint[3] = {Cyan, Cyan, Warm};
+            for (int32 m = 0; m < 3; ++m)
+            {
+                const FBox2D B = TaskForceMortarActionBounds(Width, Height, m);
+                const float Prog = (m == 2 && bTrans) ? static_cast<float>(SelMortar->GetMortarDeployProgress()) : -1.0f;
+                DrawMilitaryButton(B, MIcons[m], MLbls[m], MKeys[m], MAct[m], MEn[m], IsHover(B), MTint[m], Sf, Prog);
+            }
+        }
+
+        const FString HintLine = ActiveTF
+            ? FString::Printf(TEXT("Voice: \"%s, move/attack/sitrep\"  |  RMB AI plan  |  X stop"), *ActiveTF->Callsign)
+            : TEXT("RMB move / attack  |  Alt+RMB bound  |  X stop  |  Shift+click edit");
+        Text(HintLine, {28.0 * S, Height - 42.0 * S}, Muted, 0.80f * Sf);
     }
     else
     {
-    DrawRect(Slate, 17.0f * Sf, Height - 91.0f * Sf - ScaledOff, 304.0f * Sf, 73.0f * Sf + ScaledOff);
-    DrawRect(Cyan, 17.0f * Sf, Height - 91.0f * Sf - ScaledOff, 2.0f * Sf, 73.0f * Sf + ScaledOff);
+    const float SingleCardW = (bSquadSelected || bMortarSelected) ? (434.0f * Sf) : (312.0f * Sf);
+    DrawMilitaryPanel(17.0f * Sf, Height - 91.0f * Sf - ScaledOff, SingleCardW, 73.0f * Sf + ScaledOff, Cyan, Sf);
     const FString SelectionLabel = bSquadSelected
-        ? SelectedUnit->GetCallsign() + (SelectedUnit->IsSniperTeam()
-            ? (SelectedUnit->GetSide() == ERiverfrontSide::Allied ? TEXT("  /  US SNIPER TEAM") : TEXT("  /  TALIBAN SNIPER"))
-            : (SelectedUnit->GetSide() == ERiverfrontSide::Allied ? TEXT("  /  US INFANTRY") : TEXT("  /  OPFOR SQUAD")))
+        ? SelectedUnit->GetCallsign() + (SelectedUnit->IsTaskForceCommander()
+            ? TEXT("  /  TF COMMAND (HQ + JTAC)")
+            : (SelectedUnit->IsSniperTeam()
+                ? (SelectedUnit->GetSide() == ERiverfrontSide::Allied ? TEXT("  /  US SNIPER TEAM") : TEXT("  /  TALIBAN SNIPER"))
+                : (SelectedUnit->GetSide() == ERiverfrontSide::Allied ? TEXT("  /  US INFANTRY") : TEXT("  /  OPFOR SQUAD"))))
         : (SelectedUnit ? SelectedUnit->GetCallsign() : (Controller.IsSandboxMode() ? TEXT("No unit selected") : TEXT("No Allied unit selected")));
     if (SelectedUnit)
     {
@@ -1382,29 +1778,27 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
         Text(FString::Printf(TEXT("ROUNDS %d   /   %s"), Controller.GetMortarAmmo(), *Controller.GetMortarDetail()),
             {29.0 * S, Height - 134.0 * S}, Pale, 0.88f * Sf);
 
-        FString DeployLabel = TEXT("[U] Undeploy");
-        if (DeployState == EMortarDeployState::Packed) DeployLabel = TEXT("[U] Deploy");
-        else if (DeployState == EMortarDeployState::Deploying) DeployLabel = FString::Printf(TEXT("[U] Deploy %.0fs"), SelectedUnit->GetMortarTransitionRemainingSec());
-        else if (DeployState == EMortarDeployState::Undeploying) DeployLabel = FString::Printf(TEXT("[U] Pack %.0fs"), SelectedUnit->GetMortarTransitionRemainingSec());
+        FString DeployLabel = TEXT("Undeploy");
+        if (DeployState == EMortarDeployState::Packed) DeployLabel = TEXT("Deploy");
+        else if (DeployState == EMortarDeployState::Deploying) DeployLabel = FString::Printf(TEXT("Deploy %.0fs"), SelectedUnit->GetMortarTransitionRemainingSec());
+        else if (DeployState == EMortarDeployState::Undeploying) DeployLabel = FString::Printf(TEXT("Pack %.0fs"), SelectedUnit->GetMortarTransitionRemainingSec());
 
-        const FString Actions[3] = {TEXT("[C] Area Fire"), TEXT("[T] Targeted"), DeployLabel};
+        const FName MortarIcons[3] = {FName(TEXT("T_Cmd_MortarArea")), FName(TEXT("T_Cmd_MortarTarget")), FName(TEXT("T_Cmd_MortarDeploy"))};
+        const FString Actions[3] = {TEXT("Area Fire"), TEXT("Targeted"), DeployLabel};
+        const FString Hotkeys[3] = {TEXT("C"), TEXT("T"), TEXT("U")};
         const bool ActiveFlags[3] = {
             Controller.IsMortarAreaOrderMode(),
             Controller.IsMortarTargetedOrderMode(),
             bTransitioning || DeployState == EMortarDeployState::Packed
         };
-        const bool EnabledFlags[3] = {bDeployed, bDeployed, true};
+        const bool EnabledFlags[3] = {bDeployed && Controller.GetMortarAmmo() > 0, bDeployed && Controller.GetMortarAmmo() > 0, true};
+        const FLinearColor Tints[3] = {Cyan, Cyan, Warm};
         for (int32 Index = 0; Index < 3; ++Index)
         {
             const FBox2D Bounds = MortarActionBounds(Width, Height, Index);
-            const bool bActive = ActiveFlags[Index];
-            const bool bEnabled = EnabledFlags[Index];
-            const FLinearColor Bg = bActive
-                ? (Index == 2 ? FLinearColor(0.32f, 0.24f, 0.09f, 0.97f) : FLinearColor(0.14f, 0.34f, 0.32f, 0.97f))
-                : (bEnabled ? FLinearColor(0.06f, 0.10f, 0.11f, 0.98f) : FLinearColor(0.04f, 0.05f, 0.06f, 0.85f));
-            const FLinearColor Fg = bActive ? (Index == 2 ? Warm : Cyan) : (bEnabled ? Pale : Muted);
-            DrawRect(Bg, Bounds.Min.X, Bounds.Min.Y, Bounds.GetSize().X, Bounds.GetSize().Y);
-            Text(Actions[Index], {Bounds.GetCenter().X, Bounds.Min.Y + 4.0 * S}, Fg, 0.90f * Sf, true);
+            const float Prog = (Index == 2 && bTransitioning) ? static_cast<float>(SelectedUnit->GetMortarDeployProgress()) : -1.0f;
+            DrawMilitaryButton(Bounds, MortarIcons[Index], Actions[Index], Hotkeys[Index],
+                ActiveFlags[Index], EnabledFlags[Index], IsHover(Bounds), Tints[Index], Sf, Prog);
         }
         if (bTransitioning)
         {
@@ -1630,10 +2024,8 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
         {
             const FBox2D BoundBtn = BoundButtonBounds(Width, Height);
             const bool bActive = Controller.IsBoundOrderMode() || SelectedUnit->IsBounding();
-            DrawRect(bActive ? FLinearColor(0.11f, 0.28f, 0.27f, 0.98f) : FLinearColor(0.06f, 0.10f, 0.11f, 0.98f),
-                BoundBtn.Min.X, BoundBtn.Min.Y, BoundBtn.GetSize().X, BoundBtn.GetSize().Y);
-            DrawRect(bActive ? Cyan : Muted, BoundBtn.Min.X, BoundBtn.Min.Y, 2.0f * Sf, BoundBtn.GetSize().Y);
-            Text(TEXT("B: Bound"), {BoundBtn.GetCenter().X, BoundBtn.Min.Y + 3.5 * S}, bActive ? Pale : Muted, 0.92f * Sf, true);
+            DrawMilitaryButton(BoundBtn, FName(TEXT("T_Cmd_Bound")), TEXT("Bound"), TEXT("B"),
+                bActive, true, IsHover(BoundBtn), Cyan, Sf);
 
             const double HudNowCard = GetWorld()->GetTimeSeconds();
             const int32 FragLeft = SelectedUnit->GetHandGrenadeCount();
@@ -1641,54 +2033,34 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
             const FBox2D FragBtn = FragButtonBounds(Width, Height);
             const bool bFragActive = Controller.IsFragOrderMode() || SelectedUnit->IsPreparingFragGrenade() || SelectedUnit->HasPendingFragGrenadeOrder();
             const bool bFragReady = FragLeft > 0 && FragCd <= 0.0;
-            const FLinearColor FragBg = bFragActive
-                ? FLinearColor(0.28f, 0.19f, 0.07f, 0.98f)
-                : (bFragReady ? FLinearColor(0.08f, 0.12f, 0.09f, 0.98f) : FLinearColor(0.05f, 0.07f, 0.07f, 0.92f));
-            const FLinearColor FragAccent = bFragActive ? Warm : (bFragReady ? FLinearColor(0.72f, 0.85f, 0.52f, 1.0f) : Muted);
             const FString FragLabel = FragCd > 0.0
-                ? FString::Printf(TEXT("Frag %.0fs (%d)"), FMath::CeilToDouble(FragCd), FragLeft)
-                : FString::Printf(TEXT("G: Frag (%d)"), FragLeft);
-            DrawRect(FragBg, FragBtn.Min.X, FragBtn.Min.Y, FragBtn.GetSize().X, FragBtn.GetSize().Y);
-            DrawRect(FragAccent, FragBtn.Min.X, FragBtn.Min.Y, 2.5f * Sf, FragBtn.GetSize().Y);
-            Text(FragLabel, {FragBtn.GetCenter().X, FragBtn.Min.Y + 3.5 * S},
-                bFragActive ? Pale : (bFragReady ? Pale : Muted), 0.90f * Sf, true);
+                ? FString::Printf(TEXT("Frag %.0fs"), FMath::CeilToDouble(FragCd))
+                : FString::Printf(TEXT("Frag (%d)"), FragLeft);
+            DrawMilitaryButton(FragBtn, FName(TEXT("T_Cmd_Frag")), FragLabel, TEXT("G"),
+                bFragActive, bFragReady || bFragActive, IsHover(FragBtn), Warm, Sf);
 
             const int32 SmokeLeft = SelectedUnit->GetSmokeGrenadeCount();
             const double SmokeCd = SelectedUnit->GetSmokeGrenadeCooldownRemaining(HudNowCard);
             const FBox2D SmokeBtn = SmokeButtonBounds(Width, Height);
             const bool bSmokeActive = Controller.IsSmokeOrderMode() || SelectedUnit->IsPreparingSmokeGrenade() || SelectedUnit->HasPendingSmokeGrenadeOrder();
             const bool bSmokeReady = SmokeLeft > 0 && SmokeCd <= 0.0;
-            const FLinearColor SmokeSilver(0.82f, 0.94f, 0.98f, 1.0f);
-            const FLinearColor SmokeBg = bSmokeActive
-                ? FLinearColor(0.14f, 0.25f, 0.29f, 0.98f)
-                : (bSmokeReady ? FLinearColor(0.07f, 0.11f, 0.13f, 0.98f) : FLinearColor(0.05f, 0.07f, 0.07f, 0.92f));
-            const FLinearColor SmokeAccent = bSmokeActive ? SmokeSilver : (bSmokeReady ? FLinearColor(0.66f, 0.84f, 0.90f, 1.0f) : Muted);
             const FString SmokeLabel = SmokeCd > 0.0
-                ? FString::Printf(TEXT("Smoke %.0fs (%d)"), FMath::CeilToDouble(SmokeCd), SmokeLeft)
-                : FString::Printf(TEXT("V: Smoke (%d)"), SmokeLeft);
-            DrawRect(SmokeBg, SmokeBtn.Min.X, SmokeBtn.Min.Y, SmokeBtn.GetSize().X, SmokeBtn.GetSize().Y);
-            DrawRect(SmokeAccent, SmokeBtn.Min.X, SmokeBtn.Min.Y, 2.5f * Sf, SmokeBtn.GetSize().Y);
-            Text(SmokeLabel, {SmokeBtn.GetCenter().X, SmokeBtn.Min.Y + 3.5 * S},
-                bSmokeActive ? Pale : (bSmokeReady ? Pale : Muted), 0.88f * Sf, true);
+                ? FString::Printf(TEXT("Smk %.0fs"), FMath::CeilToDouble(SmokeCd))
+                : FString::Printf(TEXT("Smoke (%d)"), SmokeLeft);
+            DrawMilitaryButton(SmokeBtn, FName(TEXT("T_Cmd_Smoke")), SmokeLabel, TEXT("V"),
+                bSmokeActive, bSmokeReady || bSmokeActive, IsHover(SmokeBtn), FLinearColor(0.56f, 0.88f, 0.96f, 1.0f), Sf);
 
             const bool bSupActive = Controller.IsSuppressOrderMode() || SelectedUnit->IsSuppressingFire(HudNowCard);
             const bool bSupReload = SelectedUnit->IsSuppressReloading(HudNowCard);
             const double SupCd = SelectedUnit->GetSuppressCooldownRemaining(HudNowCard);
             const bool bSupReady = SelectedUnit->CanSuppressiveFireNow(HudNowCard);
             const FBox2D SupBtn = SuppressButtonBounds(Width, Height);
-            const FLinearColor SupAmber(1.0f, 0.74f, 0.22f, 1.0f);
-            const FLinearColor SupBg = bSupActive
-                ? FLinearColor(0.32f, 0.20f, 0.05f, 0.98f)
-                : (bSupReady ? FLinearColor(0.11f, 0.09f, 0.06f, 0.98f) : FLinearColor(0.05f, 0.07f, 0.07f, 0.92f));
-            const FLinearColor SupAccent = bSupActive ? SupAmber : (bSupReady ? FLinearColor(0.92f, 0.68f, 0.26f, 1.0f) : Muted);
             const FString SupLabel = SelectedUnit->IsSuppressingFire(HudNowCard)
-                ? TEXT("SUPPRESSING!")
-                : (bSupReload ? TEXT("RELOADING...")
-                : (SupCd > 0.0 ? FString::Printf(TEXT("Suppress %.0fs"), FMath::CeilToDouble(SupCd)) : TEXT("C: Suppress")));
-            DrawRect(SupBg, SupBtn.Min.X, SupBtn.Min.Y, SupBtn.GetSize().X, SupBtn.GetSize().Y);
-            DrawRect(SupAccent, SupBtn.Min.X, SupBtn.Min.Y, 2.5f * Sf, SupBtn.GetSize().Y);
-            Text(SupLabel, {SupBtn.GetCenter().X, SupBtn.Min.Y + 3.5 * S},
-                bSupActive ? Pale : (bSupReady ? Pale : Muted), 0.88f * Sf, true);
+                ? TEXT("FIRING!")
+                : (bSupReload ? TEXT("RELOAD")
+                : (SupCd > 0.0 ? FString::Printf(TEXT("Sup %.0fs"), FMath::CeilToDouble(SupCd)) : TEXT("Suppress")));
+            DrawMilitaryButton(SupBtn, FName(TEXT("T_Cmd_Suppress")), SupLabel, TEXT("C"),
+                bSupActive, bSupReady || bSupActive, IsHover(SupBtn), FLinearColor(1.0f, 0.74f, 0.22f, 1.0f), Sf);
 
             if (SelectedUnit->GetSide() == ERiverfrontSide::Allied)
             {
@@ -1696,73 +2068,60 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
                 const bool bAT4Active = Controller.IsAT4OrderMode() || SelectedUnit->IsPreparingAT4() || SelectedUnit->HasPendingAT4Order();
                 const bool bAT4Ready = SelectedUnit->CanFireAT4Now(HudNowCard);
                 const FBox2D AT4Btn = AT4ButtonBounds(Width, Height);
-                const FLinearColor AT4Gold(0.96f, 0.78f, 0.22f, 1.0f);
-                const FLinearColor AT4Bg = bAT4Active
-                    ? FLinearColor(0.30f, 0.24f, 0.06f, 0.98f)
-                    : (bAT4Ready ? FLinearColor(0.10f, 0.13f, 0.07f, 0.98f) : FLinearColor(0.05f, 0.07f, 0.07f, 0.92f));
-                const FLinearColor AT4Accent = bAT4Active ? AT4Gold : (bAT4Ready ? FLinearColor(0.84f, 0.74f, 0.28f, 1.0f) : Muted);
                 const FString AT4Label = SelectedUnit->IsPreparingAT4()
-                    ? TEXT("AT4 AIMING!")
-                    : (AT4Left > 0 ? FString::Printf(TEXT("T: AT4 (%d)"), AT4Left) : TEXT("AT4 SPENT"));
-                DrawRect(AT4Bg, AT4Btn.Min.X, AT4Btn.Min.Y, AT4Btn.GetSize().X, AT4Btn.GetSize().Y);
-                DrawRect(AT4Accent, AT4Btn.Min.X, AT4Btn.Min.Y, 2.5f * Sf, AT4Btn.GetSize().Y);
-                Text(AT4Label, {AT4Btn.GetCenter().X, AT4Btn.Min.Y + 3.5 * S},
-                    (bAT4Active || bAT4Ready) ? Pale : Muted, 0.88f * Sf, true);
+                    ? TEXT("AIMING!")
+                    : (AT4Left > 0 ? FString::Printf(TEXT("AT4 (%d)"), AT4Left) : TEXT("SPENT"));
+                DrawMilitaryButton(AT4Btn, FName(TEXT("T_Cmd_AT4")), AT4Label, TEXT("T"),
+                    bAT4Active, bAT4Ready || bAT4Active, IsHover(AT4Btn), FLinearColor(0.96f, 0.78f, 0.22f, 1.0f), Sf);
             }
 
             const bool bDigging = SelectedUnit->IsDiggingFoxhole();
             const double DigRem = SelectedUnit->GetFoxholeDigRemaining(HudNowCard);
             const FBox2D FoxBtn = FoxholeButtonBounds(Width, Height);
-            const FLinearColor FoxBg = bDigging ? FLinearColor(0.28f, 0.21f, 0.08f, 0.98f) : FLinearColor(0.07f, 0.11f, 0.08f, 0.98f);
-            const FLinearColor FoxAccent = bDigging ? Warm : FLinearColor(0.68f, 0.56f, 0.34f, 1.0f);
             const FString FoxLabel = bDigging
-                ? FString::Printf(TEXT("Digging %.0fs"), FMath::CeilToDouble(DigRem))
-                : TEXT("K: Foxhole");
-            DrawRect(FoxBg, FoxBtn.Min.X, FoxBtn.Min.Y, FoxBtn.GetSize().X, FoxBtn.GetSize().Y);
-            DrawRect(FoxAccent, FoxBtn.Min.X, FoxBtn.Min.Y, 2.5f * Sf, FoxBtn.GetSize().Y);
-            Text(FoxLabel, {FoxBtn.GetCenter().X, FoxBtn.Min.Y + 3.5 * S}, Pale, 0.88f * Sf, true);
+                ? FString::Printf(TEXT("Dig %.0fs"), FMath::CeilToDouble(DigRem))
+                : TEXT("Foxhole");
+            const float FoxProg = bDigging ? FMath::Clamp(static_cast<float>(1.0 - DigRem / 4.5), 0.0f, 1.0f) : -1.0f;
+            DrawMilitaryButton(FoxBtn, FName(TEXT("T_Cmd_Foxhole")), FoxLabel, TEXT("K"),
+                bDigging, true, IsHover(FoxBtn), Warm, Sf, FoxProg);
 
             if (SelectedUnit->HasWoundedSoldiers() || SelectedUnit->IsRenderingAid())
             {
                 const FBox2D AidBtn = AidButtonBounds(Width, Height);
                 const bool bAidActive = SelectedUnit->IsRenderingAid();
-                DrawRect(bAidActive ? FLinearColor(0.11f, 0.28f, 0.27f, 0.98f) : FLinearColor(0.18f, 0.12f, 0.05f, 0.96f),
-                    AidBtn.Min.X, AidBtn.Min.Y, AidBtn.GetSize().X, AidBtn.GetSize().Y);
-                DrawRect(bAidActive ? Cyan : Warm, AidBtn.Min.X, AidBtn.Min.Y, 2.5f * Sf, AidBtn.GetSize().Y);
-                Text(bAidActive ? TEXT("Aiding...") : TEXT("H: Aid"),
-                    {AidBtn.GetCenter().X, AidBtn.Min.Y + 3.5 * S}, Pale, 0.92f * Sf, true);
+                const float AidProg = bAidActive ? static_cast<float>(SelectedUnit->GetAidProgress()) : -1.0f;
+                DrawMilitaryButton(AidBtn, FName(TEXT("T_Cmd_Aid")), bAidActive ? TEXT("Aiding...") : TEXT("Buddy Aid"), TEXT("H"),
+                    true, true, IsHover(AidBtn), bAidActive ? Cyan : Warm, Sf, AidProg);
             }
 
             if (SelectedUnit->GetSide() == ERiverfrontSide::Allied)
             {
                 const FBox2D PSec = PostureSectionBounds(Width, Height, PanelOffset);
                 const FBox2D ASec = ActionSectionBounds(Width, Height, PanelOffset);
-                const FLinearColor SecBg(0.032f, 0.052f, 0.062f, 0.94f);
 
-                // --- Dedicated POSTURE Section (persistent until changed: Defensive / Tactical) ---
-                DrawRect(SecBg, PSec.Min.X, PSec.Min.Y, PSec.GetSize().X, PSec.GetSize().Y);
-                DrawRect(FLinearColor(0.24f, 0.62f, 0.74f, 0.75f), PSec.Min.X, PSec.Min.Y, PSec.GetSize().X, 1.5f * Sf);
-                Text(FString::Printf(TEXT("%s  Shift+Y %s"), SelectedUnit->IsAmbushing(HudNowCard) ? TEXT("AMBUSH") : TEXT("POSTURE"), SelectedUnit->DisciplineLabel()), {PSec.Min.X + 7.0 * S, PSec.Min.Y + 2.5 * S}, Cyan, 0.74f * Sf, false);
-                Text(TEXT("[Y]"), {PSec.Max.X - 22.0 * S, PSec.Min.Y + 2.5 * S}, Muted, 0.72f * Sf, false);
+                // --- Military POSTURE Deck (Defensive / Tactical / Stealth / Aggressive) ---
+                DrawMilitaryPanel(static_cast<float>(PSec.Min.X), static_cast<float>(PSec.Min.Y),
+                    static_cast<float>(PSec.GetSize().X), static_cast<float>(PSec.GetSize().Y), Cyan, Sf);
+                Text(FString::Printf(TEXT("%s  Shift+Y %s"), SelectedUnit->IsAmbushing(HudNowCard) ? TEXT("AMBUSH") : TEXT("POSTURE"), SelectedUnit->DisciplineLabel()),
+                    {PSec.Min.X + 8.0 * S, PSec.Min.Y + 3.5 * S}, Cyan, 0.74f * Sf, false);
+                Text(TEXT("[Y]"), {PSec.Max.X - 24.0 * S, PSec.Min.Y + 3.5 * S}, Muted, 0.72f * Sf, false);
 
                 const ERiverfrontAttackPosture ActivePosture = SelectedUnit->GetAttackPosture();
-                static const TCHAR* PLabels[] = {TEXT("Def"), TEXT("Tac"), TEXT("Stlth"), TEXT("Agg")};
-                static const FLinearColor PAccents[] = {FLinearColor(0.42f, 0.72f, 0.97f), Cyan, FLinearColor(0.4f, 0.9f, 0.45f), Warm};
+                static const TCHAR* PLabels[] = {TEXT("Def"), TEXT("Tac"), TEXT("Stl"), TEXT("Agg")};
+                static const TCHAR* PIcons[] = {TEXT("T_Cmd_Def"), TEXT("T_Cmd_Tac"), TEXT("T_Cmd_Stealth"), TEXT("T_Cmd_Agg")};
+                static const FLinearColor PAccents[] = {FLinearColor(0.42f, 0.72f, 0.97f), Cyan, FLinearColor(0.40f, 0.90f, 0.45f), Warm};
                 for (int32 p = 0; p < 4; ++p)
                 {
                     const FBox2D PBtn = PostureButtonBounds(Width, Height, PanelOffset, p);
                     const bool bOn = (ActivePosture == static_cast<ERiverfrontAttackPosture>(p));
-                    DrawRect(bOn ? FLinearColor(0.07f, 0.26f, 0.28f, 0.98f) : FLinearColor(0.045f, 0.068f, 0.075f, 0.96f),
-                        PBtn.Min.X, PBtn.Min.Y, PBtn.GetSize().X, PBtn.GetSize().Y);
-                    DrawRect(bOn ? PAccents[p] : Muted, PBtn.Min.X, PBtn.Min.Y, PBtn.GetSize().X, (bOn ? 2.0f : 1.0f) * Sf);
-                    Text(PLabels[p], {PBtn.GetCenter().X, PBtn.Min.Y + 3.5 * S}, bOn ? Pale : Muted, 0.86f * Sf, true);
+                    DrawMilitaryButton(PBtn, FName(PIcons[p]), PLabels[p], TEXT(""), bOn, true, IsHover(PBtn), PAccents[p], Sf);
                 }
 
-                // --- Dedicated ACTION Section (one-shot lifecycle: Fire and Maneuver) ---
-                DrawRect(SecBg, ASec.Min.X, ASec.Min.Y, ASec.GetSize().X, ASec.GetSize().Y);
-                DrawRect(FLinearColor(0.95f, 0.56f, 0.24f, 0.85f), ASec.Min.X, ASec.Min.Y, ASec.GetSize().X, 1.5f * Sf);
-                Text(TEXT("ACTION"), {ASec.Min.X + 7.0 * S, ASec.Min.Y + 2.5 * S}, Warm, 0.74f * Sf, false);
-                Text(TEXT("[M]"), {ASec.Max.X - 24.0 * S, ASec.Min.Y + 2.5 * S}, Muted, 0.72f * Sf, false);
+                // --- Military ACTION Deck (Fire & Maneuver) ---
+                DrawMilitaryPanel(static_cast<float>(ASec.Min.X), static_cast<float>(ASec.Min.Y),
+                    static_cast<float>(ASec.GetSize().X), static_cast<float>(ASec.GetSize().Y), FLinearColor(0.95f, 0.56f, 0.24f, 1.0f), Sf);
+                Text(TEXT("TACTICAL ACTION"), {ASec.Min.X + 8.0 * S, ASec.Min.Y + 3.5 * S}, Warm, 0.74f * Sf, false);
+                Text(TEXT("[M]"), {ASec.Max.X - 24.0 * S, ASec.Min.Y + 3.5 * S}, Muted, 0.72f * Sf, false);
 
                 const FBox2D FMBtn = FireAndManeuverButtonBounds(Width, Height, PanelOffset);
                 const ERiverfrontFlankPhase FPhase = SelectedUnit->GetFlankPhase();
@@ -1771,17 +2130,13 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
                 const FString FMLabel = !bActionActive
                     ? TEXT("Fire & Maneuver")
                     : (bBurst
-                        ? FString::Printf(TEXT("FLANK BURST! (%.0fs)"), FMath::CeilToDouble(SelectedUnit->GetFlankBurstRemaining(HudNowCard)))
-                        : ((FPhase == ERiverfrontFlankPhase::Crossing) ? TEXT("M&F: FLANKING (Cancel)") : TEXT("M&F: SMOKE... (Cancel)")));
-                const FLinearColor FMBg = bBurst
-                    ? FLinearColor(0.38f, 0.22f, 0.05f, 0.98f)
-                    : (bActionActive ? FLinearColor(0.30f, 0.13f, 0.06f, 0.98f) : FLinearColor(0.08f, 0.09f, 0.08f, 0.96f));
+                        ? FString::Printf(TEXT("FLANK BURST! %.0fs"), FMath::CeilToDouble(SelectedUnit->GetFlankBurstRemaining(HudNowCard)))
+                        : ((FPhase == ERiverfrontFlankPhase::Crossing) ? TEXT("FLANKING (Cancel)") : TEXT("SMOKE... (Cancel)")));
                 const FLinearColor FMAccent = bBurst
                     ? FLinearColor(1.0f, 0.82f, 0.22f, 1.0f)
-                    : (bActionActive ? FLinearColor(1.0f, 0.48f, 0.22f, 1.0f) : FLinearColor(0.84f, 0.56f, 0.30f, 0.92f));
-                DrawRect(FMBg, FMBtn.Min.X, FMBtn.Min.Y, FMBtn.GetSize().X, FMBtn.GetSize().Y);
-                DrawRect(FMAccent, FMBtn.Min.X, FMBtn.Min.Y, FMBtn.GetSize().X, (bActionActive ? 2.5f : 1.0f) * Sf);
-                Text(FMLabel, {FMBtn.GetCenter().X, FMBtn.Min.Y + 3.5 * S}, bActionActive ? Pale : FLinearColor(0.92f, 0.84f, 0.72f, 1.0f), 0.84f * Sf, true);
+                    : FLinearColor(1.0f, 0.54f, 0.22f, 1.0f);
+                DrawMilitaryButton(FMBtn, FName(TEXT("T_Cmd_FireManeuver")), FMLabel, TEXT("M"),
+                    bActionActive, true, IsHover(FMBtn), FMAccent, Sf);
 
                 // --- Crisp Hover Tooltips matching exact Posture & Action definitions ---
                 FVector2D HoverMouse;
@@ -1828,12 +2183,11 @@ void ARiverfrontHUD::DrawTacticalSelectionPanel(const ARiverfrontController& Con
                     }
                     if (TipTitle)
                     {
-                        const double TipY = PSec.Min.Y - 56.0 * S;
-                        DrawRect(FLinearColor(0.025f, 0.042f, 0.050f, 0.96f), 17.0 * S, TipY, 399.0 * S, 50.0 * S);
-                        DrawRect(TipAccent, 17.0 * S, TipY, 399.0 * S, 2.0f * Sf);
-                        Text(TipTitle, {24.0 * S, TipY + 5.0 * S}, TipAccent, 0.80f * Sf, false);
-                        Text(TipLine1, {24.0 * S, TipY + 20.0 * S}, Pale, 0.78f * Sf, false);
-                        Text(TipLine2, {24.0 * S, TipY + 33.5 * S}, Muted, 0.78f * Sf, false);
+                        const double TipY = PSec.Min.Y - 58.0 * S;
+                        DrawMilitaryPanel(17.0f * Sf, static_cast<float>(TipY), 434.0f * Sf, 52.0f * Sf, TipAccent, Sf);
+                        Text(TipTitle, {26.0 * S, TipY + 6.0 * S}, TipAccent, 0.80f * Sf, false);
+                        Text(TipLine1, {26.0 * S, TipY + 21.0 * S}, Pale, 0.78f * Sf, false);
+                        Text(TipLine2, {26.0 * S, TipY + 34.5 * S}, Muted, 0.78f * Sf, false);
                     }
                 }
             }
@@ -2347,7 +2701,9 @@ void ARiverfrontHUD::DrawTacticalStatusAndCaptions(const ARiverfrontController& 
     const float ScaledOff = PanelOffset * Sf;
     if (!Controller.GetNotice().IsEmpty())
     {
-        const float NoticeLift = (bSquadSelected && SelectedUnit && SelectedUnit->GetSide() == ERiverfrontSide::Allied) ? (46.0f * Sf) : 0.0f;
+        const bool bMultiSel = Controller.GetSelectedUnits().Num() > 1;
+        const float NoticeLift = bMultiSel ? (108.0f * Sf)
+            : ((bSquadSelected && SelectedUnit && SelectedUnit->GetSide() == ERiverfrontSide::Allied) ? (46.0f * Sf) : 0.0f);
         Text(Controller.GetNotice(), {20.0 * S, Height - 114.0 * S - ScaledOff - NoticeLift}, Warm, 1.06f * Sf);
     }
 
@@ -2400,7 +2756,48 @@ void ARiverfrontHUD::DrawTacticalStatusAndCaptions(const ARiverfrontController& 
         DrawRect(Warm, RadioX, RadioY, 2.0f * Sf, 28.0f * Sf);
         Text(Caption, {RadioX + 12.0 * S, RadioY + 6.0 * S}, FLinearColor(1.0f, 0.90f, 0.62f, 1.0f), RadioScale);
     }
-    if (!Controller.GetLiveRadioCaption().IsEmpty())
+    // Multi-line Tactical Radio Chatter Feed (CMD NET + Tuned Task Force Channel, up to 3 recent transmissions)
+    const TArray<FRiverfrontRadioLogEntry>& RadioEntries = Controller.GetRadioLog();
+    if (!RadioEntries.IsEmpty())
+    {
+        const float RadioX = (Controller.IsSandboxMode() ? 240.0f : 17.0f) * Sf;
+        const int32 ActiveBars = (!Controller.GetMortarRadioCaption().IsEmpty() ? 1 : 0)
+            + (!Controller.GetApacheRadioCaption().IsEmpty() ? 1 : 0);
+        const float BaseRadioY = ((Controller.IsSandboxMode() ? 74.0f : 71.0f) + ActiveBars * 34.0f) * Sf;
+        const int32 StartIdx = FMath::Max(0, RadioEntries.Num() - 3);
+        const double NowSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+        for (int32 idx = StartIdx; idx < RadioEntries.Num(); ++idx)
+        {
+            const FRiverfrontRadioLogEntry& E = RadioEntries[idx];
+            const int32 Row = idx - StartIdx;
+            const bool bIsLatest = (idx == RadioEntries.Num() - 1);
+            const float Alpha = bIsLatest ? 1.0f : FMath::Clamp(static_cast<float>((E.ExpiresAt - NowSec) / 5.0), 0.42f, 0.80f);
+            const FString NetBadge = E.Channel.IsEmpty()
+                ? FString::Printf(TEXT("[%s] "), *E.NetTag)
+                : FString::Printf(TEXT("[%s NET] "), *E.Channel);
+            const FString Line = FString::Printf(TEXT("%s%s: \"%s\""), *NetBadge, *E.Speaker, *E.Caption);
+            float Width = 0.0f;
+            float LineHeight = 0.0f;
+            GetTextSize(Line, Width, LineHeight, GEngine->GetSmallFont(), 1.0f);
+            const float RadioY = BaseRadioY + Row * 29.0f * Sf;
+            const float RadioScale = FMath::Min(0.98f * Sf, FMath::Max(0.0f, Canvas->ClipX - RadioX - 245.0f * Sf) / FMath::Max(Width, 1.0f));
+            const bool bTFNet = !E.Channel.IsEmpty();
+            FLinearColor BarCol = E.bUrgent
+                ? Warm
+                : (bTFNet ? FLinearColor(0.32f, 0.96f, 0.56f, 1.0f) : FLinearColor(0.28f, 0.98f, 0.86f, 1.0f));
+            FLinearColor TxtCol = E.bUrgent
+                ? FLinearColor(1.0f, 0.88f, 0.64f, 1.0f)
+                : (bTFNet ? FLinearColor(0.84f, 1.00f, 0.88f, 1.0f) : FLinearColor(0.84f, 1.00f, 0.96f, 1.0f));
+            BarCol.A *= Alpha;
+            TxtCol.A *= Alpha;
+            FLinearColor BgCol = Slate;
+            BgCol.A *= (bIsLatest ? 1.0f : 0.78f * Alpha);
+            DrawRect(BgCol, RadioX, RadioY, Width * RadioScale + 24.0f * Sf, 26.0f * Sf);
+            DrawRect(BarCol, RadioX, RadioY, 3.0f * Sf, 26.0f * Sf);
+            Text(Line, {RadioX + 12.0 * S, RadioY + 5.0 * S}, TxtCol, RadioScale);
+        }
+    }
+    else if (!Controller.GetLiveRadioCaption().IsEmpty())
     {
         float Width = 0.0f;
         float LineHeight = 0.0f;
@@ -2437,6 +2834,21 @@ void ARiverfrontHUD::DrawTacticalStatusAndCaptions(const ARiverfrontController& 
             (OpforCount == 0 ? TEXT("ALLIED VICTORY") : TEXT("ALLIES DEFEATED"));
     }
     Text(EncounterStatus, {StatusX + 12.0 * S, 48.0 * S}, Pale, 0.96f * Sf);
+
+    // Read-only Off-Map 155mm Artillery ("Steel Rain") status indicator (voice / AI activated — no activation button!)
+    {
+        const FRiverfrontOffMapArtyMission& Arty = Controller.GetOffMapArtyMission();
+        const bool bArtyActive = Arty.bIsActive();
+        const bool bArtyReady = Controller.HasAvailableOffMapArty();
+        const float ArtyY = 114.0f * Sf;
+        const FLinearColor Accent = bArtyActive
+            ? FLinearColor(1.0f, 0.44f, 0.18f, 0.96f)
+            : (bArtyReady ? FLinearColor(0.98f, 0.76f, 0.41f, 0.90f) : Muted);
+        DrawRect(Slate, StatusX, ArtyY, 210.0f * Sf, 34.0f * Sf);
+        DrawRect(Accent, StatusX, ArtyY, 2.5f * Sf, 34.0f * Sf);
+        Text(TEXT("STEEL RAIN 155MM (OFF-MAP)"), {StatusX + 10.0 * S, ArtyY + 3.0 * S}, Accent, 0.78f * Sf);
+        Text(Controller.GetOffMapArtyStatus(), {StatusX + 10.0 * S, ArtyY + 17.0 * S}, bArtyActive ? Warm : Pale, 0.82f * Sf);
+    }
 
     const FString Controls = Controller.IsSandboxMode()
         ? TEXT("Ctrl Sight  Y Posture  Shift+Y Fire  C Suppress  L FoW  F1/F2 Cam")
@@ -2836,7 +3248,9 @@ void ARiverfrontHUD::DrawVoiceCommandHUD(const ARiverfrontController& Controller
     default:                                        GridTag = TEXT("GRID: OFF [F7]"); break;
     }
     const TCHAR* AiTag = Controller.IsMissionCommandInitiative() ? TEXT("AI: INIT [F9]") : TEXT("AI: STRICT [F9]");
-    const FString Pill = FString::Printf(TEXT("%s   |   %s   |   %s   |   %s"), *NetLabel, *ModeLabel, GridTag, AiTag);
+    const TCHAR* DlgTag = Controller.IsDynamicVocalDialogueEnabled() ? TEXT("DLG: DYN [F10]") : TEXT("DLG: FAST [F10]");
+    const FString ChanTag = Controller.GetTunedRadioChannelLabel();
+    const FString Pill = FString::Printf(TEXT("%s   |   %s   |   %s   |   %s   |   %s   |   %s"), *NetLabel, *ModeLabel, GridTag, AiTag, DlgTag, *ChanTag);
 
     float PillW = 0.0f, PillH = 0.0f;
     GetTextSize(Pill, PillW, PillH, GEngine->GetSmallFont(), 0.84f * Sf);
@@ -2868,6 +3282,32 @@ void ARiverfrontHUD::DrawVoiceCommandHUD(const ARiverfrontController& Controller
         DrawRect(Slate, BX, BY, FinalW, 25.0f * Sf);
         DrawRect(BAccent, BX, BY, 3.0f * Sf, 25.0f * Sf);
         Text(Banner, {BX + 12.0 * S, BY + 5.0 * S}, Controller.IsVoiceBannerError() ? BAccent : Pale, Scale);
+    }
+
+    // Bottom-center military radio-tab Task Force Roster Pills ([1] DELTA 4 (2)) — zero overlap with console or minimap!
+    const TArray<const FRiverfrontTaskForce*> ActiveTFs = Controller.GetActiveTaskForces();
+    if (!ActiveTFs.IsEmpty() && Canvas->ClipX > 920.0 * S)
+    {
+        const FRiverfrontTaskForce* SelectedTF = Controller.FindActiveTaskForceForSelection();
+        const FRiverfrontTaskForce* TunedTF = Controller.GetTunedRadioTaskForce();
+        FVector2D PillCursor(-9999.0, -9999.0);
+        const bool bHasPillCursor = Controller.GetMousePosition(PillCursor.X, PillCursor.Y);
+        for (int32 i = 0; i < ActiveTFs.Num(); ++i)
+        {
+            const FRiverfrontTaskForce* TF = ActiveTFs[i];
+            const FBox2D PillBox = TaskForceRosterPillBounds(Canvas->ClipX, Canvas->ClipY, i, ActiveTFs.Num());
+            if (PillBox.Max.X > Canvas->ClipX - 224.0 * S) break;
+            const bool bActive = (SelectedTF == TF);
+            const bool bTuned = (TunedTF == TF);
+            const bool bHov = bHasPillCursor && PillBox.IsInsideOrOn(PillCursor);
+            const int32 Count = Controller.GetTaskForceAliveMembers(*TF).Num();
+            const FString Label = bTuned
+                ? FString::Printf(TEXT("RX %s (%d)"), *TF->Callsign.Left(9), Count)
+                : FString::Printf(TEXT("%s (%d)"), *TF->Callsign.Left(10), Count);
+            const FString SlotKey = FString::Printf(TEXT("CH%d"), TF->Slot);
+            const FLinearColor PillAccent = bTuned ? FLinearColor(0.32f, 0.96f, 0.56f, 1.0f) : FLinearColor(0.24f, 0.94f, 0.84f, 1.0f);
+            DrawMilitaryButton(PillBox, FName(TEXT("T_Cmd_Tac")), Label, SlotKey, bActive || bTuned, true, bHov, PillAccent, Sf);
+        }
     }
 }
 

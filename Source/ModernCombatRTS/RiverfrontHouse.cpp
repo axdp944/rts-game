@@ -545,6 +545,7 @@ void ARiverfrontEnvironment::DamageHouse(FVector ImpactCm, ERiverfrontShotKind K
         case ERiverfrontShotKind::AT4: Force = 2.f; break;
         case ERiverfrontShotKind::Mortar:
         case ERiverfrontShotKind::HydraRocket: Force = 1.6f; break;
+        case ERiverfrontShotKind::HeavyArtillery: Force = 6.5f; break;
         case ERiverfrontShotKind::Hellfire:
         case ERiverfrontShotKind::Armor: Force = 4.f; break;
         default: return;

@@ -61,7 +61,8 @@ void ARiverfrontGameMode::BeginPlay()
     {
         FString CaptureDir;
         if (FParse::Value(FCommandLine::Get(), TEXT("RiverfrontCaptureDir="), CaptureDir)
-            || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontNaturalValley")))
+            || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontNaturalValley"))
+            || FParse::Param(FCommandLine::Get(), TEXT("RiverfrontTFSimTest")))
         {
             UGameplayStatics::OpenLevel(this, FName(TEXT("/Game/Maps/NaturalValley")));
             return;
@@ -126,13 +127,14 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
             ERiverfrontSide Side = ERiverfrontSide::Allied;
             bool bOnlyLegacyProof = false;
         } Placements[] = {
+            {TEXT("HQ 1"), {-98.0, -4.0}, ERiverfrontUnitType::TaskForceCommander},
             {TEXT("ALPHA"), {-86.0, 2.0}, ERiverfrontUnitType::Infantry},
             {TEXT("BRAVO"), {-56.5, -4.5}, ERiverfrontUnitType::Infantry},
             {TEXT("CHARLIE"), {-94.0, -14.0}, ERiverfrontUnitType::Infantry},
             {TEXT("LONGBOW 1"), {-102.0, 18.0}, ERiverfrontUnitType::SniperTeam},
             {TEXT("JACKAL 1"), {-108.0, 0.0}, ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, true},
             {TEXT("ROVER 1"), {-114.0, -8.0}, ERiverfrontUnitType::Armor},
-            {TEXT("MORTAR 1"), {-118.0, 14.0}, ERiverfrontUnitType::Mortar},
+            {TEXT("REDLEG 1"), {-118.0, 14.0}, ERiverfrontUnitType::Mortar},
             {TEXT("CHALK 1"), {-124.0, -24.0}, ERiverfrontUnitType::BlackHawk},
             {TEXT("VIPER 1"), {-126.0, 24.0}, ERiverfrontUnitType::Apache, ERiverfrontSide::Allied, true},
             {TEXT("CINDER"), {40.0, 2.0}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
@@ -172,6 +174,7 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
             ERiverfrontSide Side = ERiverfrontSide::Allied;
             bool bOnlyLegacyProof = false;
         } Placements[] = {
+            {TEXT("HQ 1"), {-42.0, -14.0}, ERiverfrontUnitType::TaskForceCommander},
             {TEXT("ALPHA"), {-57, -16}, ERiverfrontUnitType::Infantry},
             {TEXT("BRAVO"), {-29, -2}, ERiverfrontUnitType::Infantry},
             {TEXT("CHARLIE"), {-5, -28}, ERiverfrontUnitType::Infantry},
@@ -181,7 +184,7 @@ void ARiverfrontController::SetUpRiverfront(ARiverfrontEnvironment* InEnvironmen
             {TEXT("FLINT"), {24, -34}, ERiverfrontUnitType::Infantry, ERiverfrontSide::Opfor},
             {TEXT("LANCER"), {60, -12}, ERiverfrontUnitType::Armor, ERiverfrontSide::Opfor},
             {TEXT("JACKAL 1"), {-13, -11}, ERiverfrontUnitType::Humvee, ERiverfrontSide::Allied, true},
-            {TEXT("MORTAR 1"), {-25, -33}, ERiverfrontUnitType::Mortar},
+            {TEXT("REDLEG 1"), {-25, -33}, ERiverfrontUnitType::Mortar},
             {TEXT("CHALK 1"), {-34, -17}, ERiverfrontUnitType::BlackHawk},
             {TEXT("VIPER 1"), {-48, -25}, ERiverfrontUnitType::Apache, ERiverfrontSide::Allied, true},
             {TEXT("DSHK 1"), {34, -12}, ERiverfrontUnitType::DShK, ERiverfrontSide::Opfor},
@@ -301,6 +304,7 @@ void ARiverfrontController::SetupInputComponent()
     InputComponent->BindKey(EKeys::F7, IE_Pressed, this, &ARiverfrontController::ToggleTacticalGridOverlay);
     InputComponent->BindKey(EKeys::F8, IE_Pressed, this, &ARiverfrontController::ToggleVoiceCommanderMode);
     InputComponent->BindKey(EKeys::F9, IE_Pressed, this, &ARiverfrontController::ToggleMissionCommandAutonomy);
+    InputComponent->BindKey(EKeys::F10, IE_Pressed, this, &ARiverfrontController::ToggleDynamicVocalDialogue);
 }
 
 void ARiverfrontController::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -432,53 +436,56 @@ void ARiverfrontController::SetSelectedCommanderIntent(ERiverfrontCommanderInten
 
 void ARiverfrontController::CycleSelectedAttackPosture()
 {
-    if (!Selected || !Selected->IsAlive() || !Selected->IsInfantry() || Selected->GetSide() != ERiverfrontSide::Allied)
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (!Inf || Inf->GetSide() != ERiverfrontSide::Allied)
     {
         return;
     }
     if (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift))
     {
-        Selected->CycleDiscipline();
-        Notice = FString::Printf(TEXT("Fire discipline / %s"), Selected->DisciplineLabel());
+        Inf->CycleDiscipline();
+        Notice = FString::Printf(TEXT("Fire discipline / %s"), Inf->DisciplineLabel());
         return;
     }
-    const auto Next = static_cast<ERiverfrontAttackPosture>((static_cast<int>(Selected->GetAttackPosture()) + 1) % 4);
+    const auto Next = static_cast<ERiverfrontAttackPosture>((static_cast<int>(Inf->GetAttackPosture()) + 1) % 4);
     SetSelectedAttackPosture(Next);
 }
 
 void ARiverfrontController::SetSelectedAttackPosture(ERiverfrontAttackPosture Posture)
 {
-    if (!Selected || !Selected->IsAlive() || !Selected->IsInfantry() || Selected->GetSide() != ERiverfrontSide::Allied)
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (!Inf || Inf->GetSide() != ERiverfrontSide::Allied)
     {
         return;
     }
     const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
     for (ARiverfrontUnit* Squad : SelectedUnits)
     {
-        if (Squad && Squad != Selected && Squad->IsAlive() && Squad->IsInfantry() && Squad->GetSide() == ERiverfrontSide::Allied)
+        if (Squad && Squad != Inf && Squad->IsAlive() && Squad->IsInfantry() && Squad->GetSide() == ERiverfrontSide::Allied)
             Squad->SetAttackPosture(Posture, Now);
     }
-    Selected->SetAttackPosture(Posture, Now);
-    Notice = FString::Printf(TEXT("%s / %s / %s"), *Selected->GetCallsign(),
+    Inf->SetAttackPosture(Posture, Now);
+    Notice = FString::Printf(TEXT("%s / %s / %s"), *Inf->GetCallsign(),
         ARiverfrontUnit::AttackPostureLabel(Posture), RiverfrontPostureRules(Posture).Description);
 }
 
 void ARiverfrontController::InvokeSelectedFireAndManeuver()
 {
-    if (!Selected || !Selected->IsAlive() || !Selected->IsInfantry() || Selected->GetSide() != ERiverfrontSide::Allied)
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (!Inf || Inf->GetSide() != ERiverfrontSide::Allied)
     {
         return;
     }
     const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-    ARiverfrontUnit* Threat = Selected->GetEffectiveEngagementTarget();
+    ARiverfrontUnit* Threat = Inf->GetEffectiveEngagementTarget();
     if (!Threat || !Threat->IsAlive() || Threat->IsEmbarked())
     {
         Threat = nullptr;
         double BestDistSq = FMath::Square(48.0);
-        const FVector2D MyPos = Selected->GetGroundPosition();
+        const FVector2D MyPos = Inf->GetGroundPosition();
         for (ARiverfrontUnit* Cand : Units)
         {
-            if (!Cand || !Cand->IsAlive() || Cand->IsEmbarked() || !Selected->IsOpponent(*Cand) || Cand->IsAircraft() || !PersonallySpots(*Selected, *Cand))
+            if (!Cand || !Cand->IsAlive() || Cand->IsEmbarked() || !Inf->IsOpponent(*Cand) || Cand->IsAircraft() || !PersonallySpots(*Inf, *Cand))
             {
                 continue;
             }
@@ -491,7 +498,7 @@ void ARiverfrontController::InvokeSelectedFireAndManeuver()
         }
     }
     FString Reason;
-    Selected->OrderFireAndManeuver(Now, Threat, Reason);
+    Inf->OrderFireAndManeuver(Now, Threat, Reason);
     Notice = Reason;
 }
 
@@ -1109,6 +1116,7 @@ void ARiverfrontController::SetSingleSelection(ARiverfrontUnit* Unit)
     {
         Selected = nullptr;
     }
+    SyncTunedRadioChannelFromSelection();
 }
 
 void ARiverfrontController::SetMultiSelection(const TArray<ARiverfrontUnit*>& NewUnits)
@@ -1122,6 +1130,7 @@ void ARiverfrontController::SetMultiSelection(const TArray<ARiverfrontUnit*>& Ne
         }
     }
     Selected = SelectedUnits.IsEmpty() ? nullptr : SelectedUnits[0].Get();
+    SyncTunedRadioChannelFromSelection();
 }
 
 void ARiverfrontController::BeginSelectionDrag()
@@ -1221,7 +1230,27 @@ void ARiverfrontController::BeginSelectionDrag()
             return;
         }
     }
-    if (Selected && Selected->IsInfantry())
+    if (!bOperational && !bHudCollapsed)
+    {
+        FVector2D TFMouse;
+        int32 TFWidth = 0, TFHeight = 0;
+        GetViewportSize(TFWidth, TFHeight);
+        if (GetMousePosition(TFMouse.X, TFMouse.Y) && HandleTaskForceHudClick(TFMouse, TFWidth, TFHeight))
+        {
+            return;
+        }
+    }
+    if (FindSelectedInfantry() != nullptr && (bAT4OrderMode || bSuppressOrderMode || bSmokeOrderMode || bFragOrderMode || bBoundOrderMode))
+    {
+        SelectUnit();
+        return;
+    }
+    if (FindSelectedMortar() != nullptr && (bMortarAreaOrderMode || bMortarTargetedOrderMode))
+    {
+        SelectUnit();
+        return;
+    }
+    if (SelectedUnits.Num() <= 1 && Selected && Selected->IsInfantry())
     {
         FVector2D Mouse;
         int32 Width = 0, Height = 0;
@@ -1254,7 +1283,7 @@ void ARiverfrontController::BeginSelectionDrag()
             return;
         }
     }
-    if (Selected && Selected->IsMortar())
+    if (SelectedUnits.Num() <= 1 && Selected && Selected->IsMortar())
     {
         FVector2D Mouse;
         int32 Width = 0, Height = 0;
@@ -1604,67 +1633,71 @@ void ARiverfrontController::SelectUnit()
             return;
         }
     }
-    if (Selected && Selected->IsInfantry())
+    if (ARiverfrontUnit* ActiveInf = FindSelectedInfantry())
     {
+        const bool bSingleInfCard = (SelectedUnits.Num() <= 1 && Selected == ActiveInf);
         FVector2D Mouse;
         int32 Width = 0, Height = 0;
         GetViewportSize(Width, Height);
-        if (GetMousePosition(Mouse.X, Mouse.Y) && FragButtonBounds(Width, Height).IsInsideOrOn(Mouse))
+        if (bSingleInfCard)
         {
-            ToggleFragOrderMode();
-            return;
-        }
-        if (GetMousePosition(Mouse.X, Mouse.Y) && SmokeButtonBounds(Width, Height).IsInsideOrOn(Mouse))
-        {
-            ToggleSmokeOrderMode();
-            return;
-        }
-        if (GetMousePosition(Mouse.X, Mouse.Y) && SuppressButtonBounds(Width, Height).IsInsideOrOn(Mouse))
-        {
-            ToggleSuppressOrderMode();
-            return;
-        }
-        if (Selected->GetSide() == ERiverfrontSide::Allied && GetMousePosition(Mouse.X, Mouse.Y) && AT4ButtonBounds(Width, Height).IsInsideOrOn(Mouse))
-        {
-            ToggleAT4OrderMode();
-            return;
-        }
-        if (GetMousePosition(Mouse.X, Mouse.Y) && BoundButtonBounds(Width, Height).IsInsideOrOn(Mouse))
-        {
-            ToggleBoundOrderMode();
-            return;
-        }
-        if (Selected->HasWoundedSoldiers() && GetMousePosition(Mouse.X, Mouse.Y) && AidButtonBounds(Width, Height).IsInsideOrOn(Mouse))
-        {
-            OrderSelectedBuddyAid();
-            return;
-        }
-        if (GetMousePosition(Mouse.X, Mouse.Y) && FoxholeButtonBounds(Width, Height).IsInsideOrOn(Mouse))
-        {
-            OrderSelectedDigFoxhole();
-            return;
-        }
-        if (Selected->GetSide() == ERiverfrontSide::Allied && GetMousePosition(Mouse.X, Mouse.Y))
-        {
-            const double PanelOffset = IsInspectingSquad() ? 114.0 : 96.0;
-            static const ERiverfrontAttackPosture PostureOpts[] = {
-                ERiverfrontAttackPosture::Defensive,
-                ERiverfrontAttackPosture::Tactical,
-                ERiverfrontAttackPosture::Stealth,
-                ERiverfrontAttackPosture::Aggressive
-            };
-            for (int32 p = 0; p < 4; ++p)
+            if (GetMousePosition(Mouse.X, Mouse.Y) && FragButtonBounds(Width, Height).IsInsideOrOn(Mouse))
             {
-                if (PostureButtonBounds(Width, Height, PanelOffset, p).IsInsideOrOn(Mouse))
+                ToggleFragOrderMode();
+                return;
+            }
+            if (GetMousePosition(Mouse.X, Mouse.Y) && SmokeButtonBounds(Width, Height).IsInsideOrOn(Mouse))
+            {
+                ToggleSmokeOrderMode();
+                return;
+            }
+            if (GetMousePosition(Mouse.X, Mouse.Y) && SuppressButtonBounds(Width, Height).IsInsideOrOn(Mouse))
+            {
+                ToggleSuppressOrderMode();
+                return;
+            }
+            if (ActiveInf->GetSide() == ERiverfrontSide::Allied && GetMousePosition(Mouse.X, Mouse.Y) && AT4ButtonBounds(Width, Height).IsInsideOrOn(Mouse))
+            {
+                ToggleAT4OrderMode();
+                return;
+            }
+            if (GetMousePosition(Mouse.X, Mouse.Y) && BoundButtonBounds(Width, Height).IsInsideOrOn(Mouse))
+            {
+                ToggleBoundOrderMode();
+                return;
+            }
+            if (ActiveInf->HasWoundedSoldiers() && GetMousePosition(Mouse.X, Mouse.Y) && AidButtonBounds(Width, Height).IsInsideOrOn(Mouse))
+            {
+                OrderSelectedBuddyAid();
+                return;
+            }
+            if (GetMousePosition(Mouse.X, Mouse.Y) && FoxholeButtonBounds(Width, Height).IsInsideOrOn(Mouse))
+            {
+                OrderSelectedDigFoxhole();
+                return;
+            }
+            if (ActiveInf->GetSide() == ERiverfrontSide::Allied && GetMousePosition(Mouse.X, Mouse.Y))
+            {
+                const double PanelOffset = IsInspectingSquad() ? 114.0 : 96.0;
+                static const ERiverfrontAttackPosture PostureOpts[] = {
+                    ERiverfrontAttackPosture::Defensive,
+                    ERiverfrontAttackPosture::Tactical,
+                    ERiverfrontAttackPosture::Stealth,
+                    ERiverfrontAttackPosture::Aggressive
+                };
+                for (int32 p = 0; p < 4; ++p)
                 {
-                    SetSelectedAttackPosture(PostureOpts[p]);
+                    if (PostureButtonBounds(Width, Height, PanelOffset, p).IsInsideOrOn(Mouse))
+                    {
+                        SetSelectedAttackPosture(PostureOpts[p]);
+                        return;
+                    }
+                }
+                if (FireAndManeuverButtonBounds(Width, Height, PanelOffset).IsInsideOrOn(Mouse))
+                {
+                    InvokeSelectedFireAndManeuver();
                     return;
                 }
-            }
-            if (FireAndManeuverButtonBounds(Width, Height, PanelOffset).IsInsideOrOn(Mouse))
-            {
-                InvokeSelectedFireAndManeuver();
-                return;
             }
         }
         if (bAT4OrderMode)
@@ -1673,7 +1706,7 @@ void ARiverfrontController::SelectUnit()
             FVector2D Ground;
             TOptional<double> HouseZ;
             const bool HasGround = GetGroundPointAtCursor(Ground, &HouseZ);
-            if (TargetUnit && Selected->IsOpponent(*TargetUnit) && !(HouseZ.IsSet() && TargetUnit->IsGarrisoned()))
+            if (TargetUnit && ActiveInf->IsOpponent(*TargetUnit) && !(HouseZ.IsSet() && TargetUnit->IsGarrisoned()))
             {
                 IssueAT4Fire(TargetUnit->GetGroundPosition(), TargetUnit);
             }
@@ -1694,7 +1727,7 @@ void ARiverfrontController::SelectUnit()
             FVector2D Ground;
             TOptional<double> HouseZ;
             const bool HasGround = GetGroundPointAtCursor(Ground, &HouseZ);
-            if (TargetUnit && Selected->IsOpponent(*TargetUnit) && !(HouseZ.IsSet() && TargetUnit->IsGarrisoned()))
+            if (TargetUnit && ActiveInf->IsOpponent(*TargetUnit) && !(HouseZ.IsSet() && TargetUnit->IsGarrisoned()))
             {
                 IssueSuppressiveFire(TargetUnit->GetGroundPosition(), TargetUnit);
             }
@@ -1747,27 +1780,30 @@ void ARiverfrontController::SelectUnit()
             return;
         }
     }
-    if (Selected && Selected->IsMortar())
+    if (ARiverfrontUnit* ActiveMortar = FindSelectedMortar())
     {
-        FVector2D Mouse;
-        int32 Width = 0, Height = 0;
-        GetViewportSize(Width, Height);
-        if (GetMousePosition(Mouse.X, Mouse.Y))
+        if (SelectedUnits.Num() <= 1 && Selected == ActiveMortar)
         {
-            if (MortarActionBounds(Width, Height, 0).IsInsideOrOn(Mouse))
+            FVector2D Mouse;
+            int32 Width = 0, Height = 0;
+            GetViewportSize(Width, Height);
+            if (GetMousePosition(Mouse.X, Mouse.Y))
             {
-                ToggleMortarAreaOrderMode();
-                return;
-            }
-            if (MortarActionBounds(Width, Height, 1).IsInsideOrOn(Mouse))
-            {
-                ToggleMortarTargetedOrderMode();
-                return;
-            }
-            if (MortarActionBounds(Width, Height, 2).IsInsideOrOn(Mouse))
-            {
-                ToggleSelectedMortarDeploy();
-                return;
+                if (MortarActionBounds(Width, Height, 0).IsInsideOrOn(Mouse))
+                {
+                    ToggleMortarAreaOrderMode();
+                    return;
+                }
+                if (MortarActionBounds(Width, Height, 1).IsInsideOrOn(Mouse))
+                {
+                    ToggleMortarTargetedOrderMode();
+                    return;
+                }
+                if (MortarActionBounds(Width, Height, 2).IsInsideOrOn(Mouse))
+                {
+                    ToggleSelectedMortarDeploy();
+                    return;
+                }
             }
         }
         if (bMortarAreaOrderMode || bMortarTargetedOrderMode)
@@ -1776,13 +1812,14 @@ void ARiverfrontController::SelectUnit()
                 ? ERiverfrontMortarFireKind::AreaFire : ERiverfrontMortarFireKind::TargetedArea;
             ARiverfrontUnit* TargetUnit = FindUnitAtCursor();
             FVector2D Ground;
-            if (TargetUnit && Selected->IsOpponent(*TargetUnit))
+            ARiverfrontUnit* SpotterInf = FindSelectedInfantry();
+            if (TargetUnit && ActiveMortar->IsOpponent(*TargetUnit))
             {
-                RequestMortarFire(TargetUnit->GetGroundPosition(), FireKind, TargetUnit);
+                RequestMortarFire(TargetUnit->GetGroundPosition(), FireKind, TargetUnit, SpotterInf);
             }
             else if (GetGroundPointAtCursor(Ground))
             {
-                RequestMortarFire(Ground, FireKind);
+                RequestMortarFire(Ground, FireKind, nullptr, SpotterInf);
             }
             else
             {
@@ -2030,7 +2067,8 @@ void ARiverfrontController::OrderAtCursor()
 
 void ARiverfrontController::ToggleBoundOrderMode()
 {
-    if (bOperational || !Selected || !Selected->IsInfantry())
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (bOperational || !Inf)
     {
         bBoundOrderMode = false;
         return;
@@ -2045,7 +2083,7 @@ void ARiverfrontController::ToggleBoundOrderMode()
     bCASZoneOrderMode = false;
     bBoundOrderMode = !bBoundOrderMode;
     Notice = bBoundOrderMode
-        ? FString::Printf(TEXT("Bounding Overwatch armed for %s — click ground destination (Esc cancels)"), *Selected->GetCallsign())
+        ? FString::Printf(TEXT("Bounding Overwatch armed for %s — click ground destination (Esc cancels)"), *Inf->GetCallsign())
         : FString();
 }
 
@@ -2102,7 +2140,8 @@ void ARiverfrontController::IssueBoundMove(FVector2D Destination)
 
 void ARiverfrontController::ToggleFragOrderMode()
 {
-    if (bOperational || bEncounterEnded || !Selected || !Selected->IsInfantry())
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (bOperational || bEncounterEnded || !Inf)
     {
         bFragOrderMode = false;
         return;
@@ -2114,15 +2153,15 @@ void ARiverfrontController::ToggleFragOrderMode()
         return;
     }
     const double Now = GetWorld()->GetTimeSeconds();
-    if (Selected->GetHandGrenadeCount() <= 0)
+    if (Inf->GetHandGrenadeCount() <= 0)
     {
-        Notice = FString::Printf(TEXT("%s has no frag grenades remaining"), *Selected->GetCallsign());
+        Notice = FString::Printf(TEXT("%s has no frag grenades remaining"), *Inf->GetCallsign());
         return;
     }
-    const double Cooldown = Selected->GetHandGrenadeCooldownRemaining(Now);
+    const double Cooldown = Inf->GetHandGrenadeCooldownRemaining(Now);
     if (Cooldown > 0.0)
     {
-        Notice = FString::Printf(TEXT("%s frag cooldown: %.1fs"), *Selected->GetCallsign(), Cooldown);
+        Notice = FString::Printf(TEXT("%s frag cooldown: %.1fs"), *Inf->GetCallsign(), Cooldown);
         return;
     }
     bSandboxPlacing = false;
@@ -2135,38 +2174,40 @@ void ARiverfrontController::ToggleFragOrderMode()
     bCASZoneOrderMode = false;
     bFragOrderMode = true;
     Notice = FString::Printf(TEXT("Frag Target Mode (%d left) — click ground within %.0fm (Esc cancels)"),
-        Selected->GetHandGrenadeCount(), RiverfrontHandGrenadeMaxRange);
+        Inf->GetHandGrenadeCount(), RiverfrontHandGrenadeMaxRange);
 }
 
 void ARiverfrontController::IssueHandGrenade(FVector2D TargetGround)
 {
     bFragOrderMode = false;
     bSmokeOrderMode = false;
-    if (!Selected || !Selected->IsInfantry())
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (!Inf)
     {
         return;
     }
     const double Now = GetWorld()->GetTimeSeconds();
     FString Reason;
-    if (!Selected->OrderThrowHandGrenade(TargetGround, Now, Reason))
+    if (!Inf->OrderThrowHandGrenade(TargetGround, Now, Reason))
     {
         Notice = Reason.IsEmpty() ? TEXT("Unable to throw frag grenade") : Reason;
         return;
     }
-    if (Selected->HasPendingFragGrenadeOrder())
+    if (Inf->HasPendingFragGrenadeOrder())
     {
-        Notice = FString::Printf(TEXT("%s closing into frag range (<= %.0fm)"), *Selected->GetCallsign(), RiverfrontHandGrenadeMaxRange);
+        Notice = FString::Printf(TEXT("%s closing into frag range (<= %.0fm)"), *Inf->GetCallsign(), RiverfrontHandGrenadeMaxRange);
     }
     else
     {
-        const double Dist = FVector2D::Distance(Selected->GetGroundPosition(), TargetGround);
-        Notice = FString::Printf(TEXT("%s frag out! (%.0fm lob)"), *Selected->GetCallsign(), Dist);
+        const double Dist = FVector2D::Distance(Inf->GetGroundPosition(), TargetGround);
+        Notice = FString::Printf(TEXT("%s frag out! (%.0fm lob)"), *Inf->GetCallsign(), Dist);
     }
 }
 
 void ARiverfrontController::ToggleSmokeOrderMode()
 {
-    if (bOperational || bEncounterEnded || !Selected || !Selected->IsInfantry())
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (bOperational || bEncounterEnded || !Inf)
     {
         bSmokeOrderMode = false;
         return;
@@ -2178,15 +2219,15 @@ void ARiverfrontController::ToggleSmokeOrderMode()
         return;
     }
     const double Now = GetWorld()->GetTimeSeconds();
-    if (Selected->GetSmokeGrenadeCount() <= 0)
+    if (Inf->GetSmokeGrenadeCount() <= 0)
     {
-        Notice = FString::Printf(TEXT("%s has no M18 smoke grenades remaining"), *Selected->GetCallsign());
+        Notice = FString::Printf(TEXT("%s has no M18 smoke grenades remaining"), *Inf->GetCallsign());
         return;
     }
-    const double Cooldown = Selected->GetSmokeGrenadeCooldownRemaining(Now);
+    const double Cooldown = Inf->GetSmokeGrenadeCooldownRemaining(Now);
     if (Cooldown > 0.0)
     {
-        Notice = FString::Printf(TEXT("%s smoke cooldown: %.1fs"), *Selected->GetCallsign(), Cooldown);
+        Notice = FString::Printf(TEXT("%s smoke cooldown: %.1fs"), *Inf->GetCallsign(), Cooldown);
         return;
     }
     bSandboxPlacing = false;
@@ -2199,44 +2240,51 @@ void ARiverfrontController::ToggleSmokeOrderMode()
     bCASZoneOrderMode = false;
     bSmokeOrderMode = true;
     Notice = FString::Printf(TEXT("M18 Smoke Target Mode (%d left) — click ground within %.0fm (RMB/Esc cancels)"),
-        Selected->GetSmokeGrenadeCount(), RiverfrontSmokeGrenadeMaxRange);
+        Inf->GetSmokeGrenadeCount(), RiverfrontSmokeGrenadeMaxRange);
 }
 
 void ARiverfrontController::IssueSmokeGrenade(FVector2D TargetGround)
 {
     bSmokeOrderMode = false;
     bFragOrderMode = false;
-    if (!Selected || !Selected->IsInfantry())
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (!Inf)
     {
         return;
     }
     const double Now = GetWorld()->GetTimeSeconds();
     FString Reason;
-    if (!Selected->OrderThrowSmokeGrenade(TargetGround, Now, Reason))
+    if (!Inf->OrderThrowSmokeGrenade(TargetGround, Now, Reason))
     {
         Notice = Reason.IsEmpty() ? TEXT("Unable to throw smoke grenade") : Reason;
         return;
     }
-    if (Selected->HasPendingSmokeGrenadeOrder())
+    if (Inf->HasPendingSmokeGrenadeOrder())
     {
-        Notice = FString::Printf(TEXT("%s closing into smoke range (<= %.0fm)"), *Selected->GetCallsign(), RiverfrontSmokeGrenadeMaxRange);
+        Notice = FString::Printf(TEXT("%s closing into smoke range (<= %.0fm)"), *Inf->GetCallsign(), RiverfrontSmokeGrenadeMaxRange);
     }
     else
     {
-        const double Dist = FVector2D::Distance(Selected->GetGroundPosition(), TargetGround);
-        Notice = FString::Printf(TEXT("%s smoke out! (%.0fm screen)"), *Selected->GetCallsign(), Dist);
+        const double Dist = FVector2D::Distance(Inf->GetGroundPosition(), TargetGround);
+        Notice = FString::Printf(TEXT("%s smoke out! (%.0fm screen)"), *Inf->GetCallsign(), Dist);
     }
 }
 
 void ARiverfrontController::ToggleSuppressOrderMode()
 {
-    if (!bOperational && !bEncounterEnded && Selected && Selected->IsMortar())
+    if (!bOperational && !bEncounterEnded && SelectedUnits.Num() <= 1 && Selected && Selected->IsMortar())
     {
         ToggleMortarAreaOrderMode();
         return;
     }
-    if (bOperational || bEncounterEnded || !Selected || !Selected->IsInfantry())
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (bOperational || bEncounterEnded || !Inf)
     {
+        if (!bOperational && !bEncounterEnded && FindSelectedMortar())
+        {
+            ToggleMortarAreaOrderMode();
+            return;
+        }
         bSuppressOrderMode = false;
         return;
     }
@@ -2255,20 +2303,20 @@ void ARiverfrontController::ToggleSuppressOrderMode()
     bMortarAreaOrderMode = false;
     bMortarTargetedOrderMode = false;
     const double Now = GetWorld()->GetTimeSeconds();
-    if (Selected->IsSuppressingFire(Now))
+    if (Inf->IsSuppressingFire(Now))
     {
-        Notice = FString::Printf(TEXT("%s is already laying down suppressive fire"), *Selected->GetCallsign());
+        Notice = FString::Printf(TEXT("%s is already laying down suppressive fire"), *Inf->GetCallsign());
         return;
     }
-    if (Selected->IsSuppressReloading(Now))
+    if (Inf->IsSuppressReloading(Now))
     {
-        Notice = FString::Printf(TEXT("%s reloading after suppressive volley"), *Selected->GetCallsign());
+        Notice = FString::Printf(TEXT("%s reloading after suppressive volley"), *Inf->GetCallsign());
         return;
     }
-    const double Cooldown = Selected->GetSuppressCooldownRemaining(Now);
+    const double Cooldown = Inf->GetSuppressCooldownRemaining(Now);
     if (Cooldown > 0.0)
     {
-        Notice = FString::Printf(TEXT("%s suppressive fire cooldown: %.1fs"), *Selected->GetCallsign(), Cooldown);
+        Notice = FString::Printf(TEXT("%s suppressive fire cooldown: %.1fs"), *Inf->GetCallsign(), Cooldown);
         return;
     }
     bSandboxPlacing = false;
@@ -2287,7 +2335,8 @@ void ARiverfrontController::ToggleSuppressOrderMode()
 void ARiverfrontController::IssueSuppressiveFire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, TOptional<double> HouseZ)
 {
     bSuppressOrderMode = false;
-    if (!Selected || !Selected->IsInfantry())
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (!Inf)
     {
         return;
     }
@@ -2295,7 +2344,7 @@ void ARiverfrontController::IssueSuppressiveFire(FVector2D TargetGround, ARiverf
     FString Reason;
     for (const auto& Friendly : Units)
     {
-        if (Friendly && Friendly->IsAlive() && !Friendly->IsEmbarked() && !Selected->IsOpponent(*Friendly)
+        if (Friendly && Friendly->IsAlive() && !Friendly->IsEmbarked() && !Inf->IsOpponent(*Friendly)
             && FVector2D::Distance(Friendly->GetGroundPosition(), TargetGround) <= RiverfrontSuppressRadius + 2)
         {
             Notice = TEXT("Suppressive fire withheld / friendlies in the beaten zone");
@@ -2303,43 +2352,49 @@ void ARiverfrontController::IssueSuppressiveFire(FVector2D TargetGround, ARiverf
         }
     }
     const ARiverfrontUnit* Contact = TargetUnit;
-    if (TargetUnit && !PersonallySpots(*Selected, *TargetUnit)) TargetUnit = nullptr;
-    if (!Selected->OrderSuppressiveFire(TargetGround, TargetUnit, Now, Reason, false, HouseZ))
+    if (TargetUnit && !PersonallySpots(*Inf, *TargetUnit)) TargetUnit = nullptr;
+    if (!Inf->OrderSuppressiveFire(TargetGround, TargetUnit, Now, Reason, false, HouseZ))
     {
         Notice = Reason.IsEmpty() ? TEXT("Unable to initiate suppressive fire") : Reason;
         return;
     }
     if (Contact && !TargetUnit)
     {
-        Selected->SetReportFireEnd(Now + RiverfrontSuppressDuration, Contact);
+        Inf->SetReportFireEnd(Now + RiverfrontSuppressDuration, Contact);
         if (const auto* Shared = EnemyIntel.Find(Contact))
         {
             auto Report = *Shared;
             if (Report.State == ERiverfrontContact::Spotted) Report.State = ERiverfrontContact::Lost;
-            Selected->RefreshSuppression(*Contact, Report, Now);
+            Inf->RefreshSuppression(*Contact, Report, Now);
         }
     }
     if (TargetUnit && TargetUnit->IsAlive())
     {
         Notice = FString::Printf(TEXT("%s laying down SUPPRESSIVE FIRE on %s! (%.0fs cyclic volley)"),
-            *Selected->GetCallsign(), *TargetUnit->GetCallsign(), RiverfrontSuppressDuration);
+            *Inf->GetCallsign(), *TargetUnit->GetCallsign(), RiverfrontSuppressDuration);
     }
     else
     {
         Notice = FString::Printf(TEXT("%s suppressing sector (%.0f, %.0f)! (%.0fs cyclic volley)"),
-            *Selected->GetCallsign(), TargetGround.X, TargetGround.Y, RiverfrontSuppressDuration);
+            *Inf->GetCallsign(), TargetGround.X, TargetGround.Y, RiverfrontSuppressDuration);
     }
 }
 
 void ARiverfrontController::ToggleAT4OrderMode()
 {
-    if (!bOperational && !bEncounterEnded && Selected && Selected->IsMortar())
+    if (!bOperational && !bEncounterEnded && SelectedUnits.Num() <= 1 && Selected && Selected->IsMortar())
     {
         ToggleMortarTargetedOrderMode();
         return;
     }
-    if (bOperational || bEncounterEnded || !Selected || !Selected->IsInfantry() || Selected->GetSide() != ERiverfrontSide::Allied)
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (bOperational || bEncounterEnded || !Inf || Inf->GetSide() != ERiverfrontSide::Allied)
     {
+        if (!bOperational && !bEncounterEnded && FindSelectedMortar())
+        {
+            ToggleMortarTargetedOrderMode();
+            return;
+        }
         bAT4OrderMode = false;
         return;
     }
@@ -2351,19 +2406,19 @@ void ARiverfrontController::ToggleAT4OrderMode()
     }
     bMortarAreaOrderMode = false;
     bMortarTargetedOrderMode = false;
-    if (Selected->GetAT4Count() <= 0)
+    if (Inf->GetAT4Count() <= 0)
     {
-        Notice = FString::Printf(TEXT("%s has already expended its disposable AT4"), *Selected->GetCallsign());
+        Notice = FString::Printf(TEXT("%s has already expended its disposable AT4"), *Inf->GetCallsign());
         return;
     }
-    if (Selected->IsPreparingAT4())
+    if (Inf->IsPreparingAT4())
     {
-        Notice = FString::Printf(TEXT("%s is already shouldering the AT4"), *Selected->GetCallsign());
+        Notice = FString::Printf(TEXT("%s is already shouldering the AT4"), *Inf->GetCallsign());
         return;
     }
-    if (Selected->GetAT4CarrierIndex() == INDEX_NONE)
+    if (Inf->GetAT4CarrierIndex() == INDEX_NONE)
     {
-        Notice = FString::Printf(TEXT("%s AT4 gunner is down"), *Selected->GetCallsign());
+        Notice = FString::Printf(TEXT("%s AT4 gunner is down"), *Inf->GetCallsign());
         return;
     }
     bSandboxPlacing = false;
@@ -2382,19 +2437,20 @@ void ARiverfrontController::ToggleAT4OrderMode()
 void ARiverfrontController::IssueAT4Fire(FVector2D TargetGround, ARiverfrontUnit* TargetUnit, TOptional<double> HouseZ)
 {
     bAT4OrderMode = false;
-    if (!Selected || !Selected->IsInfantry())
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (!Inf)
     {
         return;
     }
     const double Now = GetWorld()->GetTimeSeconds();
     FString Reason;
     const ARiverfrontUnit* Contact = TargetUnit;
-    if (TargetUnit && !PersonallySpots(*Selected, *TargetUnit))
+    if (TargetUnit && !PersonallySpots(*Inf, *TargetUnit))
     {
         Notice = TEXT("AT4 requires a direct sighting");
         return;
     }
-    if (!Selected->OrderFireAT4(TargetGround, TargetUnit, Now, Reason, HouseZ))
+    if (!Inf->OrderFireAT4(TargetGround, TargetUnit, Now, Reason, HouseZ))
     {
         Notice = Reason.IsEmpty() ? TEXT("Unable to deploy AT4") : Reason;
         return;
@@ -2402,28 +2458,29 @@ void ARiverfrontController::IssueAT4Fire(FVector2D TargetGround, ARiverfrontUnit
     if (TargetUnit && TargetUnit->IsAlive())
     {
         Notice = FString::Printf(TEXT("%s deploying M136 AT4 on %s — CLEAR BACKBLAST!"),
-            *Selected->GetCallsign(), *TargetUnit->GetCallsign());
+            *Inf->GetCallsign(), *TargetUnit->GetCallsign());
     }
     else
     {
-        const double Dist = FVector2D::Distance(Selected->GetGroundPosition(), TargetGround);
+        const double Dist = FVector2D::Distance(Inf->GetGroundPosition(), TargetGround);
         Notice = FString::Printf(TEXT("%s deploying M136 AT4 (%.0fm direct HEAT) — CLEAR BACKBLAST!"),
-            *Selected->GetCallsign(), Dist);
+            *Inf->GetCallsign(), Dist);
     }
 }
 
 void ARiverfrontController::OrderSelectedBuddyAid()
 {
-    if (bOperational || !Selected || !Selected->IsInfantry())
+    ARiverfrontUnit* Inf = FindSelectedInfantry();
+    if (bOperational || !Inf)
     {
         return;
     }
     bBoundOrderMode = false;
     bFragOrderMode = false;
     bSmokeOrderMode = false;
-    if (Selected->OrderBuddyAid())
+    if (Inf->OrderBuddyAid())
     {
-        Notice = FString::Printf(TEXT("%s rendering Buddy Aid — squad holding position"), *Selected->GetCallsign());
+        Notice = FString::Printf(TEXT("%s rendering Buddy Aid — squad holding position"), *Inf->GetCallsign());
     }
     else
     {
@@ -2562,6 +2619,20 @@ void ARiverfrontController::IssueMove(FVector2D Destination, bool bDirect)
         return;
     }
 
+    // When an active Task Force is selected and local AI Brain is online, hand combined-arms planning to Qwen3-4B!
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    if (Environment && IsVoiceDaemonConnected(Now))
+    {
+        if (const FRiverfrontTaskForce* TF = FindActiveTaskForceForSelection())
+        {
+            const FString GridLbl = RiverfrontGrid::WorldToGrid4(Destination, Environment->GetPlayableBounds());
+            SendTaskForceCommandEvent(Now, *TF, TEXT("move"), GridLbl);
+            Notice = FString::Printf(TEXT("TASK FORCE %s // Commander planning route & maneuver to AB %s..."),
+                *TF->Callsign, *GridLbl);
+            return;
+        }
+    }
+
     FVector2D AvgCenter = FVector2D::ZeroVector;
     bool bHasVehicle = false;
     for (const ARiverfrontUnit* U : SelectedUnits)
@@ -2585,6 +2656,10 @@ void ARiverfrontController::IssueMove(FVector2D Destination, bool bDirect)
         if (!Unit || !Unit->IsAlive())
         {
             continue;
+        }
+        if (Unit->IsMortar() && !Unit->IsMortarPacked())
+        {
+            continue; // Don't fail multi-unit move because an attached mortar pit is still deployed
         }
         const double Offset = (double(i) - 0.5 * double(SelectedUnits.Num() - 1)) * Spacing;
         FVector2D Dest = Destination + Right * Offset;
@@ -2749,7 +2824,12 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
     Super::PlayerTick(DeltaSeconds);
     if (GetWorld())
     {
-        TickVoiceCommands(GetWorld()->GetTimeSeconds());
+        const double SimNow = GetWorld()->GetTimeSeconds();
+        TickVoiceCommands(SimNow);
+        if (bTFSimTest)
+        {
+            TickTFSimTest(SimNow);
+        }
     }
     // Sync 3D holographic grid meshes (Major, Minor, Hover spotlight, and visual Dragged Grid Area)
     if (bDraggingSelection && bHoverBoxDragArmed)
@@ -2817,6 +2897,7 @@ void ARiverfrontController::PlayerTick(float DeltaSeconds)
     {
         const double Now = GetWorld()->GetTimeSeconds();
         UpdateFogOfWar(Now);
+        UpdateTaskForceCohesionSpeeds(Now);
         if (Now >= NextVoiceLineAt && Now >= MortarRadioUntil && Now >= ApacheRadioUntil)
         {
             for (const ARiverfrontUnit* Squad : Units)
@@ -2981,27 +3062,36 @@ void ARiverfrontController::HandleNumberKey(int32 Slot)
     if (bCtrl)
     {
         PruneInvalidSelections();
-        ControlGroups[Idx].Reset();
+        TArray<ARiverfrontUnit*> AliveSel;
         for (ARiverfrontUnit* U : SelectedUnits)
         {
-            if (U && U->IsAlive())
+            if (U && U->IsAlive() && !U->IsEmbarked() && U->GetSide() == ERiverfrontSide::Allied && !U->IsAIControlledAsset())
             {
-                ControlGroups[Idx].Add(U);
+                AliveSel.AddUnique(U);
             }
         }
-        Notice = FString::Printf(TEXT("Control Group %d assigned (%d units)"), Slot, ControlGroups[Idx].Num());
+        if (AliveSel.IsEmpty())
+        {
+            if (DisbandTaskForceSlot(Slot))
+            {
+                Notice = FString::Printf(TEXT("Task Force slot [%d] disbanded"), Slot);
+            }
+            return;
+        }
+        if (FRiverfrontTaskForce* TF = AssignTaskForceSlot(Slot, AliveSel))
+        {
+            Notice = FString::Printf(TEXT("TASK FORCE %s [%d] formed (%d units) — Commander active, say \"%s...\" on radio!"),
+                *TF->Callsign, Slot, AliveSel.Num(), *TF->Callsign);
+        }
+        else if (Notice.IsEmpty())
+        {
+            Notice = TEXT("Task Force requires a Task Force Commander (HQ) unit in the selection!");
+        }
         return;
     }
 
-    // Recall non-empty control group (double-tap centers camera)
-    TArray<ARiverfrontUnit*> AliveGroup;
-    for (const TWeakObjectPtr<ARiverfrontUnit>& Weak : ControlGroups[Idx])
-    {
-        if (ARiverfrontUnit* U = Weak.Get(); U && U->IsAlive() && !U->IsEmbarked())
-        {
-            AliveGroup.Add(U);
-        }
-    }
+    // Recall non-empty Task Force / Control Group (double-tap centers camera)
+    const TArray<ARiverfrontUnit*> AliveGroup = GetTaskForceAliveMembers(TaskForces[Idx]);
     if (!AliveGroup.IsEmpty())
     {
         const double RealNow = FPlatformTime::Seconds();
@@ -3015,7 +3105,9 @@ void ARiverfrontController::HandleNumberKey(int32 Slot)
             for (const ARiverfrontUnit* U : AliveGroup) Avg += U->GetGroundPosition();
             Focus = Avg / double(AliveGroup.Num());
         }
-        Notice = FString::Printf(TEXT("Control Group %d selected"), Slot);
+        const FString& Name = TaskForces[Idx].Callsign.IsEmpty() ? RiverfrontGrid::DefaultTaskForceCallsign(Slot) : TaskForces[Idx].Callsign;
+        Notice = FString::Printf(TEXT("TASK FORCE %s [%d] selected (%d units)"),
+            *Name, Slot, AliveGroup.Num());
         return;
     }
 

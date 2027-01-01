@@ -104,13 +104,41 @@ def build_specs() -> list[AckSpec]:
         AckSpec("ROVER", "say_again", 1, False, "Actual, Rover, say again last. Over."),
     ])
 
-    # Mortar FDC (STEEL_RAIN)
+    # Organic Light Mortar FDC (REDLEG) + Off-Map Heavy Artillery FDC (STEEL_RAIN) — both reuse locked F6_Deep_Command_FDC!
     specs.extend([
+        AckSpec("REDLEG", "mortar_deploy", 1, False, "Actual, Redleg, setting up mortar tubes now, twenty seconds to hot. Out."),
+        AckSpec("REDLEG", "mortar_undeploy", 1, False, "Actual, Redleg, packing mortar tubes for transport, twenty seconds. Out."),
+        AckSpec("REDLEG", "move_calm", 1, False, "Redleg, solid copy, displacing mortar pit now. Out."),
+        AckSpec("REDLEG", "hold", 1, False, "Redleg, copy, holding mortar position. Out."),
         AckSpec("STEEL_RAIN", "mortar_deploy", 1, False, "Actual, Steel Rain, setting up tubes now, twenty seconds to hot. Out."),
         AckSpec("STEEL_RAIN", "mortar_undeploy", 1, False, "Actual, Steel Rain, packing tubes for transport, twenty seconds. Out."),
         AckSpec("STEEL_RAIN", "move_calm", 1, False, "Steel Rain, solid copy, displacing gun line now. Out."),
         AckSpec("STEEL_RAIN", "hold", 1, False, "Steel Rain, copy, holding position. Out."),
+        AckSpec("STEEL_RAIN", "artillery_adjust", 1, True, "Actual, Steel Rain, solid copy shift fire, next heavy barrage locked on corrected grid. Out."),
+        AckSpec("STEEL_RAIN", "artillery_cancel", 1, False, "Actual, Steel Rain, check fire, check fire, heavy battery standing down. Out."),
     ])
+
+    # Callsign-neutral Combined-Arms Task Force instant acks (spoken in lead unit's exact locked Qwen3-1.7B voice
+    # so ANY custom Task Force callsign like Delta 4, Echo 2, Dagger 1 gets <20 ms zero-GPU acks with zero wrong callsign!)
+    for sq in ("ALPHA", "BRAVO", "CHARLIE", "LONGBOW", "ROVER"):
+        specs.extend([
+            AckSpec(sq, "tf_move", 1, False, "Solid copy Actual, task force moving out. Out."),
+            AckSpec(sq, "tf_assault", 1, True, "Roger Actual, task force moving to engage now! Out."),
+            AckSpec(sq, "tf_take_and_hold", 1, False, "Solid copy Actual, moving to take and hold objective. Out."),
+            AckSpec(sq, "tf_hold", 1, False, "Roger Actual, holding formation here. Out."),
+            AckSpec(sq, "tf_withdraw", 1, True, "Copy Actual, breaking contact and falling back! Out."),
+            AckSpec(sq, "tf_formed", 1, False, "Actual, task force linked up and on net. Over."),
+            AckSpec(sq, "tf_flank", 1, True, "Actual, fixing contact, flanking element moving now. Out."),
+            AckSpec(sq, "tf_reposition", 1, False, "Actual, shifting elements for better firing angles. Out."),
+            AckSpec(sq, "tf_support_fire", 1, True, "Actual, bringing organic fire support onto target now. Out."),
+            AckSpec(sq, "tf_arty_call", 1, True, "Actual, calling Steel Rain heavy artillery on hostile grid now! Out."),
+            AckSpec(sq, "tf_arty_shift", 1, True, "Actual, shifting Steel Rain next heavy barrage onto surviving hostiles! Out."),
+            AckSpec(sq, "tf_screen", 1, True, "Actual, threat to support element, escorts shifting to screen! Over."),
+            AckSpec(sq, "tf_mortar_pack", 1, False, "Actual, mortars packing up to displace behind frontline. Out."),
+            AckSpec(sq, "tf_mortar_move", 1, False, "Actual, mortars displacing to rear cover position. Out."),
+            AckSpec(sq, "tf_mortar_deploy", 1, False, "Actual, mortars in rear cover, laying tubes now. Out."),
+            AckSpec(sq, "tf_breaking_contact", 1, True, "Actual, heavy pressure, popping smoke and breaking contact! Over."),
+        ])
     return specs
 
 
@@ -131,6 +159,7 @@ def load_persona_configs() -> dict[str, tuple[str, str, tuple[float, ...], int]]
         "CHARLIE": (cff["voices"]["O5_Southern_JTAC"]["instruct"], squad["VOICE_CHARLIE"], hs_charlie, 8105),
         "LONGBOW": (spotter, spotter, hs_obs, 8301),
         "ROVER": (cff["voices"]["O4_Deep_Senior_NCO"]["instruct"], cff["voices"]["O4_Deep_Senior_NCO"]["instruct"], hs_fdc, 8401),
+        "REDLEG": (cff["voices"]["F6_Deep_Command_FDC"]["instruct"], cff["voices"]["F6_Deep_Command_FDC"]["instruct"], hs_fdc, 8207),
         "STEEL_RAIN": (cff["voices"]["F6_Deep_Command_FDC"]["instruct"], cff["voices"]["F6_Deep_Command_FDC"]["instruct"], hs_fdc, 8206),
     }
 
